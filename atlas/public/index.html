@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Praxisatlas Berlin</title>
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/leaflet.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#karte"><span class="brand-mark" aria-hidden="true">✦</span>Praxisatlas <span>Berlin</span></a>
+      <nav aria-label="Ansichten">
+        <a id="nav-map" href="#karte" aria-current="page">Karte</a>
+        <a id="nav-archive" href="#daten">Datenarchiv</a>
+      </nav>
+      <span class="edition" id="edition" hidden></span>
+    </div>
+  </header>
+  <main>
+    <p id="load-status" role="status">Die Recherche wird geladen …</p>
+    <div id="map-view" hidden>
+      <section class="intro">
+        <div>
+          <p class="eyebrow"><span></span> ZAHNMEDIZIN IN BERLIN</p>
+          <h1>Praxisatlas Berlin</h1>
+          <p class="intro-text">Zahnarztpraxen, Prüffälle und Versorgungsdaten aus acht Berliner Bezirken.</p>
+        </div>
+        <dl class="overview" id="overview"></dl>
+      </section>
+      <section class="workspace" aria-label="Interaktive Berlin-Karte">
+        <div class="map-column">
+          <div class="map-head">
+            <div class="layers" aria-label="Kartenebenen">
+              <button type="button" class="layer" data-layer="practice" aria-pressed="true"><i></i>Praxen</button>
+              <button type="button" class="layer" data-layer="coverage" aria-pressed="false"><i></i>Versorgung</button>
+              <button type="button" class="layer" data-layer="review" aria-pressed="false"><i></i>Prüffälle</button>
+            </div>
+            <button type="button" class="outline reset-map" id="reset-map"><span aria-hidden="true">⌖</span> Ganz Berlin</button>
+          </div>
+          <div id="map" aria-label="Karte von Berlin"></div>
+          <div class="legend" id="legend"></div>
+        </div>
+        <aside class="sidebar" aria-label="Karteneinträge">
+          <div class="side-head">
+            <h2>Einträge erkunden</h2>
+            <label class="sr-only" for="map-search">Karteneinträge suchen</label>
+            <input id="map-search" type="search" placeholder="Praxis, Adresse oder PLZ suchen">
+            <div class="filters">
+              <label>Bezirk<select id="map-district"></select></label>
+              <label>Postleitzahl<select id="map-postcode"></select></label>
+            </div>
+          </div>
+          <div class="results-head">
+            <strong id="map-count" aria-live="polite"></strong>
+            <button type="button" class="plain" id="unmapped" aria-pressed="false" hidden>Ohne Marker</button>
+            <button type="button" class="plain" id="clear-cluster" hidden>Alle Treffer</button>
+          </div>
+          <ul class="map-results" id="map-results"></ul>
+          <div class="side-foot">
+            <button type="button" class="plain" id="map-prev">← Zurück</button>
+            <span id="map-page"></span>
+            <button type="button" class="plain" id="map-next">Weiter →</button>
+          </div>
+        </aside>
+      </section>
+      <div class="map-notes">
+        <p>Die Recherche deckt acht Bezirke ab. Die Praxisliste ist eine Bestandsaufnahme der Recherche.</p>
+        <button type="button" class="plain" id="open-notes">Quellen und Methodik →</button>
+      </div>
+    </div>
+    <section id="archive-view" hidden>
+      <div class="intro archive-intro">
+        <div>
+          <p class="eyebrow"><span></span> RECHERCHEDATEN</p>
+          <h1>Datenarchiv</h1>
+          <p class="intro-text" id="archive-intro"></p>
+        </div>
+      </div>
+      <div class="archive-panel">
+        <form id="archive-filters">
+          <label class="archive-search">Volltextsuche<input type="search" name="q" placeholder="Name, Merkmal, Quelle oder Datensatz-ID"></label>
+          <label>Datensatzart<select name="kind"></select></label>
+          <label>Bezirk<select name="district"></select></label>
+          <label>Postleitzahl<select name="postcode"></select></label>
+          <label>Version<select name="version"></select></label>
+          <button type="submit" class="solid">Suchen</button>
+        </form>
+        <div class="archive-summary">
+          <strong id="archive-count" aria-live="polite"></strong>
+          <span id="archive-scope"></span>
+          <button type="button" class="plain" id="archive-clear">Filter zurücksetzen</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Datensatz</th><th scope="col">Art</th><th scope="col">Bezirk / PLZ</th><th scope="col">Version</th></tr></thead>
+            <tbody id="archive-results"></tbody>
+          </table>
+        </div>
+        <div class="archive-pages">
+          <button type="button" class="outline" id="archive-prev">← Zurück</button>
+          <form id="jump-form"><label>Seite <input type="number" id="jump-page" min="1" required></label> <span id="archive-pages"></span><button type="submit" class="plain">Öffnen</button></form>
+          <button type="button" class="outline" id="archive-next">Weiter →</button>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <span>PRAXISATLAS BERLIN</span>
+    <button class="plain" type="button" id="credits">Daten- und Kartenquellen</button>
+  </footer>
+  <dialog id="detail">
+    <div class="dialog-heading">
+      <div><p class="eyebrow" id="detail-kind"></p><h2 id="detail-title"></h2><p id="detail-location"></p></div>
+      <button type="button" class="outline close-dialog" aria-label="Schließen">×</button>
+    </div>
+    <div class="dialog-body" id="detail-body"></div>
+  </dialog>
+  <dialog id="sources">
+    <div class="dialog-heading">
+      <div><p class="eyebrow">DATENGRUNDLAGE</p><h2>Quellen und Methodik</h2></div>
+      <button type="button" class="outline close-dialog" aria-label="Schließen">×</button>
+    </div>
+    <div class="dialog-body sources">
+      <h3>Berliner Praxisrecherche</h3>
+      <p id="source-name"></p>
+      <p>Ein Marker zeigt die zugeordnete amtliche Hausadresse. Bei Adressbereichen liegt der Marker an einer der angegebenen Hausnummern. Einträge ohne eindeutige Adresse erscheinen in der Ergebnisliste. Mehrere Praxiseinträge können zum selben Standort gehören.</p>
+      <p>Die Versorgungsflächen sind der Schnitt aus Bezirk und Postleitzahlgebiet. Der Recherche-Modellindex vergleicht die Modellzählung mit einem rechnerischen Richtbedarf. Amtliche Quoten, Quellennachweise und Modellgrenzen stehen in den Datensatzdetails.</p>
+      <button class="outline" id="reading-notes" type="button">Lesehinweise der Tabelle öffnen →</button>
+      <h3>Geodaten</h3>
+      <ul>
+        <li><a href="https://daten.berlin.de/datensaetze/adressen-berlin-wfs-634ab8ba">Amt für Statistik Berlin-Brandenburg · Adressen Berlin</a> (DL-DE Zero 2.0)</li>
+        <li><a href="https://daten.berlin.de/datensaetze/alkis-berlin-bezirke-wfs-ced31d7d">Senatsverwaltung für Stadtentwicklung, Bauen und Wohnen · ALKIS-Bezirksgrenzen</a> (DL-DE Zero 2.0)</li>
+        <li><a href="https://daten.berlin.de/datensaetze/postleitzahlen-wfs-ac0f18fd">Amt für Statistik Berlin-Brandenburg 2026 / Postleitzahlen</a> (<a href="https://creativecommons.org/licenses/by/3.0/de/">CC BY 3.0 DE</a>, für Versorgungsflächen mit Bezirksgrenzen verschnitten)</li>
+        <li>basemap.de Web Raster · © GeoBasis-DE / <a href="https://www.bkg.bund.de">BKG</a> (2026), <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Kartenausschnitt mit angepasster Farbdarstellung.</li>
+      </ul>
+    </div>
+  </dialog>
+</body>
+</html>

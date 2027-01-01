@@ -13,6 +13,7 @@ import {
 } from './domain.mjs';
 import { buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,hkpFirstIssueDate,prepareHkp } from './ebz.mjs';
 import { hkpEbzContent } from './hkp-ebz-compare.mjs';
+import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
 import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { bemaCatalog,gkvCase,gkvService,coverageIssues,duplicateKey,quarterId,quarterOf,
@@ -801,8 +802,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         data.mkv = {gross,baselines:baselines.map(patientMkvBaseline)};
       }
       if (account.role === 'patient' && data.hkpBilling) {
-        const {gross,credit,funding,mode,completed} = data.hkpBilling;
-        data.hkpBilling = {gross,credit,funding,mode,completed};
+        const {gross,credit,funding,mode,completed,repairWaiver} = data.hkpBilling;
+        data.hkpBilling = {gross,credit,funding,mode,completed,...(repairWaiver ? {repairWaiver:true} : {})};
       }
       if (account.role === 'patient') delete data.kva;
       if (account.role === 'patient') delete data.labSupport;
@@ -862,6 +863,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           data:{...publicEstimate(data),receivedAt:receipt?.timestamp || ''}};
       }
       if (row.kind === 'plan' && data.type === 'HKP' && data.hkp) {
+        if (data.hkp.approvalWaiver) data.hkp.approvalWaiver = true;
+        else delete data.hkp.approvalWaiver;
         delete data.hkp.decision;
         delete data.hkp.discussion;
         delete data.hkp.revisionReason;
@@ -2852,6 +2855,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(kind !== 'diagnosis','Verwenden Sie das Diagnosenregister in der Patientenakte.',409);
     check(kind !== 'privatecharge','Erfassen Sie Privatleistungen im zugehörigen Behandlungseintrag.',409);
     check(kind !== 'payerdocument','Legen Sie Kostenträgernachweise im zugehörigen Vorgang ab.',409);
+    check(kind !== 'hkpabort','Verwenden Sie den Abbruch-Prüfstand am Heil- und Kostenplan.',409);
     check(kind !== 'letter','Verwenden Sie die Praxisbriefe in der Patientenakte.',409);
     check(kind !== 'paymentnotice','Verwenden Sie den Forderungsverlauf an der Rechnung.',409);
     check(kind !== 'calendarblock','Verwenden Sie die Erfassung im Terminkalender.',409);
@@ -2939,6 +2943,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(previous.kind !== 'diagnosis','Verwenden Sie das Diagnosenregister in der Patientenakte.',409);
       check(previous.kind !== 'privatecharge','Verwenden Sie den Berichtigungsablauf der Privatleistung.',409);
       check(previous.kind !== 'payerdocument','Der Kostenträgernachweis ist an seine Dokumentfassung gebunden.',409);
+      check(previous.kind !== 'hkpabort','Verwenden Sie den Aufhebungsablauf am Heil- und Kostenplan.',409);
       check(previous.kind !== 'letter','Bearbeiten Sie das Dokument in den Praxisbriefen.',409);
       check(previous.kind !== 'calendarblock','Öffnen Sie die Sperrzeit im Terminkalender.',409);
       if (previous.kind === 'plan') {
@@ -4524,12 +4529,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row.kind === 'plan' && row.data.hkp,'Strukturierter Heil- und Kostenplan nicht gefunden.',404);
     return row;
   }
-  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-subsidy$/, clinicalRoles, async ({req,account,match}) => {
-    const input = await requestBody(req);
-    const plan = hkpInformationPlan(account,match[1]);
-    check(plan.data.type === 'HKP' && plan.data.status === 'Angenommen','Für den Prüfstand ist ein angenommener HKP erforderlich.',409);
-    check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
-    check(input.confirmed === true,'Bestätigen Sie den Abgleich der Einzelbeträge mit der Kassenentscheidung.');
+  function hkpPartialCalculation(plan,input) {
     check(Array.isArray(input.rows) && input.rows.length >= 1 && input.rows.length <= 99,'Erfassen Sie ein bis 99 Teilleistungszeilen.');
     const used = new Map();
     const lines = input.rows.map(row => {
@@ -4548,12 +4548,25 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     });
     const quarterCents = lines.reduce((sum,line) => sum + line.quarterCents,0);
     check(Number.isSafeInteger(quarterCents) && Number.isSafeInteger(quarterCents + 2),'Der berechnete Gesamtbetrag ist zu groß.');
-    audit(account.id,'hkp.partial-subsidy.preview',plan.id + ':' + plan.version);
     return {planVersion:plan.version,lines,quarterCents,roundedEstimate:Math.floor((quarterCents + 2) / 4)};
+  }
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-subsidy$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const plan = hkpInformationPlan(account,match[1]);
+    check(plan.data.type === 'HKP' && plan.data.status === 'Angenommen','Für den Prüfstand ist ein angenommener HKP erforderlich.',409);
+    check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+    check(input.confirmed === true,'Bestätigen Sie den Abgleich der Einzelbeträge mit der Kassenentscheidung.');
+    const result = hkpPartialCalculation(plan,input);
+    audit(account.id,'hkp.partial-subsidy.preview',plan.id + ':' + plan.version);
+    return result;
   });
   function hkpCurrentInvoice(id) {
     return parseRecord(get(`SELECT * FROM current_records WHERE kind='invoice' AND json_extract(data,'$.hkpBilling.plan')=?
       AND json_extract(data,'$.status') IN ('Entwurf','Freigegeben','Bereitgestellt') ORDER BY created DESC LIMIT 1`,id));
+  }
+  function hkpActiveAbort(id) {
+    return parseRecord(get(`SELECT * FROM current_records WHERE kind='hkpabort' AND json_extract(data,'$.plan.id')=?
+      AND json_extract(data,'$.status')='Aktiv' ORDER BY created DESC LIMIT 1`,id));
   }
   function hkpBillingApproval(plan,payerId,version) {
     const payer = readRecord(payerId);
@@ -4567,21 +4580,99 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Für diesen Rechnungsablauf ist ein zugeordneter vollständiger Bewilligungsbescheid erforderlich.',409);
     return {payer,decision,event};
   }
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/partial-review$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpInformationPlan(account,match[1]);
+    const rows = all(`SELECT * FROM current_records WHERE kind='hkpabort' AND patient=?
+      AND json_extract(data,'$.plan.id')=? ORDER BY created DESC,id DESC`,plan.patient,plan.id).map(parseRecord);
+    audit(account.id,'hkp.partial-review.read',plan.id);
+    return {active:rows.find(row => row.data.status === 'Aktiv') || null,history:rows};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-review$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.confirmed === true,'Bestätigen Sie den fachlichen Abgleich von Behandlung, Bescheid und Teilzuschüssen.');
+    return transaction(db,() => {
+      const plan = hkpInformationPlan(account,match[1]);
+      check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+      check(!hkpActiveAbort(plan.id),'Zu diesem HKP ist bereits ein aktiver Abbruch-Prüfstand vorhanden.',409);
+      check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
+      const payerId = field(input.payer,'Kostenträgervorgang',36,true);
+      const {decision,event} = hkpBillingApproval(plan,payerId,input.payerVersion);
+      check(event.document,'Für den Prüfstand muss der schriftliche Bewilligungsbescheid als PDF vorliegen.',409);
+      const evidence = readRecord(event.document.id);
+      check(evidence?.kind === 'payerdocument' && evidence.patient === plan.patient && evidence.version === event.document.version &&
+        evidence.data.payerRecord === payerId && evidence.data.payerVersion === input.payerVersion &&
+        event.recordedVersion === input.payerVersion,'Der schriftliche Bewilligungsbescheid passt nicht zum Vorgang.',409);
+      const evidenceBytes = get('SELECT content FROM attachments WHERE record=?',evidence.id)?.content;
+      check(evidenceBytes && sha(evidenceBytes) === event.document.digest,'Die Prüfsumme des Bewilligungsbescheids stimmt nicht.',503);
+      const note = recordAccess(account,field(input.note,'Behandlungseintrag',36,true));
+      check(note.kind === 'note' && note.patient === plan.patient && note.version === input.noteVersion &&
+        note.data.treatmentPlan?.id === plan.id && note.data.treatmentPlan.version === plan.version,
+      'Wählen Sie einen aktuellen Behandlungseintrag zur angenommenen Planfassung.',409);
+      check(note.data.date >= decision.noticeDate && note.data.date <= localDay(),
+        'Der dokumentierte Abbruch muss nach dem Bescheid und bis heute liegen.',409);
+      const result = hkpPartialCalculation(plan,input);
+      const lines = result.lines.map((line,index) => ({...line,
+        confirmedAmount:decimal(input.rows[index].confirmedAmount,'Geprüfter Teilzuschuss',0,9999999999)}));
+      const confirmedTotal = lines.reduce((sum,line) => sum + line.confirmedAmount,0);
+      check(Number.isSafeInteger(confirmedTotal),'Die Summe der geprüften Teilzuschüsse ist zu groß.');
+      check(confirmedTotal <= decision.subsidy,'Die geprüften Teilzuschüsse dürfen den Festzuschuss laut Bescheid nicht überschreiten.',409);
+      const data = {title:'Prüfstand zum Behandlungsabbruch',date:note.data.date,status:'Aktiv',
+        plan:{id:plan.id,version:plan.version},payer:{id:payerId,version:input.payerVersion},
+        treatment:{id:note.id,version:note.version},reason:field(input.reason,'Grund des Behandlungsabbruchs',2000,true),
+        treatmentState:field(input.treatmentState,'Tatsächlich erbrachter Behandlungsstand',4000,true),
+        insurerInformation:field(input.insurerInformation,'Kasseninformation und Prüfvermerk',4000,true),
+        lines,confirmedTotal,quarterCents:result.quarterCents};
+      const saved = saveRecord('hkpabort',plan.patient,data,account.id);
+      audit(account.id,'hkp.partial-review.create',saved.id + ':' + plan.id);
+      return saved;
+    });
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-review\/([0-9a-f-]+)\/revoke$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    return transaction(db,() => {
+      const plan = hkpInformationPlan(account,match[1]);
+      const review = recordAccess(account,match[2]);
+      check(review.kind === 'hkpabort' && review.patient === plan.patient && review.data.plan.id === plan.id &&
+        review.data.status === 'Aktiv' && review.version === input.version,'Der aktive Prüfstand wurde inzwischen geändert.',409);
+      const reason = field(input.reason,'Grund der Aufhebung',2000,true);
+      const saved = saveRecord('hkpabort',plan.patient,{...review.data,status:'Aufgehoben',revocation:{reason,date:localDay()}},account.id,review);
+      audit(account.id,'hkp.partial-review.revoke',review.id);
+      return saved;
+    });
+  });
   function hkpBillingDates(completed,decision) {
     check(completed >= decision.noticeDate && completed <= localDay() && completed <= hkpApprovalEnd(decision),
       'Das dokumentierte Abschlussdatum muss im nachgewiesenen Zeitraum des Bescheids liegen.',409);
   }
+  function hkpRepairBillingBasis(plan,completed,payer) {
+    check(plan.data.status === 'Angenommen' && plan.data.hkp.approvalWaiver && plan.data.hkp.decision,
+      'Für die Akutreparatur ist eine angenommene, als genehmigungsfrei geprüfte Planfassung erforderlich.',409);
+    check(!hkpTherapyMember(plan.id),
+      'Dieser HKP ist mit einer Therapieschrittgruppe verbunden. Erfassen Sie die eigenständige Akutreparatur in einem eigenen Plan.',409);
+    check(completed >= plan.data.hkp.decision.date && completed <= localDay(),
+      'Die Wiederherstellung muss nach der Zustimmung und bis heute dokumentiert sein.',409);
+    const person = readPatient(plan.patient);
+    check(person.details.insurance === 'Gesetzlich' && person.details.payer && (!payer || payer === person.details.payer),
+      'Prüfen Sie den gesetzlichen Versicherungsnachweis und die zuständige Krankenkasse erneut.',409);
+    return person.details.payer;
+  }
   function validateHkpInvoice(invoice) {
     const source = invoice.data.hkpBilling;
     if (!source) return;
+    check(!hkpActiveAbort(source.plan),'Für diesen HKP besteht ein aktiver Abbruch-Prüfstand. Klären Sie ihn vor der Vollabrechnung.',409);
     const plan = readRecord(source.plan);
     check(plan?.version === source.planVersion && plan.patient === invoice.patient,
       'Die HKP-Fassung wurde inzwischen geändert. Prüfen Sie die Abrechnungsgrundlage erneut.',409);
-    const {decision} = hkpBillingApproval(plan,source.payer,source.payerVersion);
-    hkpBillingDates(source.completed,decision);
-    check(invoice.data.items.length && source.completed <= invoice.data.date &&
-      invoice.data.items.some(item => !['Labor','Material','Auslage'].includes(item.type)),
+    if (source.repairWaiver) hkpRepairBillingBasis(plan,source.completed,source.repairWaiver.payer);
+    else {
+      const {decision} = hkpBillingApproval(plan,source.payer,source.payerVersion);
+      hkpBillingDates(source.completed,decision);
+    }
+    const clinicalItems = invoice.data.items.filter(item => !['Labor','Material','Auslage'].includes(item.type));
+    check(source.completed <= invoice.data.date && clinicalItems.length,
     'Erfassen Sie die tatsächlich erbrachten Gebührenpositionen und ein Rechnungsdatum ab Behandlungsabschluss.',409);
+    check(clinicalItems.every(item => item.date <= source.completed),
+      'Eine zahnärztliche Gebührenposition liegt nach dem dokumentierten Behandlungsabschluss.',409);
     if (source.copy) patientAttachment(invoice.patient,source.copy);
     const bema = new Map();
     const bemaItems = invoice.data.items.filter(item => item.type === 'BEMA');
@@ -4628,6 +4719,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+      check(!plan.data.hkp.approvalWaiver,'Verwenden Sie für die geprüfte Akutreparatur den Abrechnungsweg ohne Kassenbewilligung.',409);
+      check(!hkpActiveAbort(plan.id),'Für diesen HKP besteht ein aktiver Abbruch-Prüfstand. Klären Sie ihn vor der Vollabrechnung.',409);
       check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
       const {payer,decision,event} = hkpBillingApproval(plan,payerId,input.payerVersion);
       hkpBillingDates(completed,decision);
@@ -4647,6 +4740,28 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         date:localDay(),due:'',body:'',items:[],amount:0,billingAddress:null,status:'Entwurf',hkpBilling:source,
       },account.id);
       audit(account.id,'hkp.invoice',plan.id + ':' + saved.id);
+      return {id:saved.id};
+    });
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/repair-invoice$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const completed = day(input.completed,'Datum der Wiederherstellung');
+    const reference = field(input.reference,'Nachweis zum Behandlungsabschluss',1200,true);
+    const subsidyReference = field(input.subsidyReference,'Nachweis des geprüften Festzuschusses',1200,true);
+    const funding = decimal(input.subsidy,'Geprüfter Festzuschuss',0,9999999999);
+    check(input.confirmed === true,'Bestätigen Sie den Abschluss, den Versicherungsnachweis und den geprüften Festzuschuss.');
+    return transaction(db,() => {
+      const plan = hkpInformationPlan(account,match[1]);
+      check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+      check(!hkpActiveAbort(plan.id),'Für diesen HKP besteht ein aktiver Abbruch-Prüfstand.',409);
+      check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
+      const payer = hkpRepairBillingBasis(plan,completed);
+      const hkpBilling = {plan:plan.id,planVersion:plan.version,mode:'copayment',completed,reference,
+        repairWaiver:{payer,subsidyReference},funding,credit:0,gross:0};
+      const saved = saveRecord('invoice',plan.patient,{
+        title:'Zahnersatz · Akutreparatur',date:localDay(),due:'',body:'',items:[],amount:0,billingAddress:null,status:'Entwurf',hkpBilling,
+      },account.id);
+      audit(account.id,'hkp.repair_invoice',plan.id + ':' + saved.id);
       return {id:saved.id};
     });
   });
@@ -4723,6 +4838,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const {amount,subsidy,hkp,date} = basis.data;
       const form = hkp.care === 'Regelversorgung' ? '3c' : '3d';
       const euro = cents => hkpEuro.format(cents / 100);
+      const approvalNote = hkp.approvalWaiver ?
+        'Für diese Wiederherstellung ist keine vorherige Kassenbewilligung erforderlich. Der Festzuschuss wird bei der Abrechnung geprüft.' :
+        'Der Kostenträger entscheidet über den Zuschuss.';
       const body = [
         'Behandlungsplanung\nVersorgungsart: ' + hkp.care + (hkp.labLocation ? '\nVoraussichtlicher Herstellungsort: ' + hkp.labLocation : '') +
           '\nBesprochener Heil- und Kostenplan vom ' + date.split('-').reverse().join('.') + ' · Fassung ' + basis.version,
@@ -4731,7 +4849,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           '\nMaterial und Labor: ' + euro(hkp.materials) + '\nGesamtkosten: ' + euro(amount) +
           '\nGeschätzter Festzuschuss: ' + euro(subsidy) + '\nVoraussichtlicher Eigenanteil: ' + euro(amount - subsidy),
         'Unterlagen und weitere Schritte\nDiese Besprechungsunterlage ergänzt die schriftliche Patienteninformation zum Zahnersatz (Formular ' +
-          form + '). Der Kostenträger entscheidet über den Zuschuss.',
+          form + '). ' + approvalNote,
       ].join('\n\n');
       const data = validateRecord('patientinfo',{title:'Zahnersatz · Besprochene Behandlung und Kosten',date:localDay(),
         body,copy,copyLabel:copy ? 'Extern erstellte Patienteninformation · Formular ' + form : '',language:'de'});
@@ -6952,12 +7070,19 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(plan.kind === 'plan' && plan.data.type === 'HKP' && plan.data.hkp,'Heil- und Kostenplan nicht gefunden.',404);
     return plan;
   }
+  function hkpTherapyMember(id) {
+    return get('SELECT group_id FROM ebz_hkp_therapy_members WHERE plan=?',id);
+  }
   function currentHkpAmendment(plan) {
     return get(`SELECT e.id,e.order_number,e.simulated_date,h.original_export,h.reason FROM ebz_exports e
       JOIN ebz_hkp_amendments h ON h.amendment=e.id WHERE e.plan=? AND e.plan_version=?`,plan.id,plan.version);
   }
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-amendment$/, clinicalRoles, ({account,match}) => {
     const plan = hkpAmendmentPlan(account,match[1]);
+    if (hkpTherapyMember(plan.id)) {
+      audit(account.id,'ebz.hkp_amendment.read',plan.id);
+      return {origin:null,blocked:'Ein Plan aus einer Therapieschrittgruppe benötigt einen eigenen Gruppenänderungsablauf.',existing:null};
+    }
     const found = plan.data.status === 'Angenommen' ? hkpAmendmentOrigin(plan) : null;
     audit(account.id,'ebz.hkp_amendment.read',plan.id);
     if (!found?.original) return {origin:null,blocked:found?.blocked || null,existing:currentHkpAmendment(plan) || null};
@@ -6974,6 +7099,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const submission = day(input.submissionDate,'Simuliertes Erstellungsdatum');
     return transaction(db,() => {
       const plan = hkpAmendmentPlan(account,match[1]);
+      check(!hkpTherapyMember(plan.id),'Ein Plan aus einer Therapieschrittgruppe benötigt einen eigenen Gruppenänderungsablauf.',409);
       check(plan.version === input.version && plan.data.status === 'Angenommen' && plan.data.hkp.decision,
         'Wählen Sie die aktuelle angenommene HKP-Fassung.',409);
       const previous = get('SELECT plan FROM ebz_exports WHERE id=?',originalId);
@@ -7016,6 +7142,61 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       VALUES (?,?,?,?,?,?,?,?,?,?)`,id,source.id,source.version,account.id,now(),artifact.orderNumber,artifact.schema,artifact.submissionDate,artifact.filename,artifact.xml);
     return id;
   }
+  function therapyGroupItems(id) {
+    return all(`SELECT m.export AS id,m.plan,m.plan_version AS version,m.number,e.order_number AS orderNumber,
+      e.schema_version AS schema FROM ebz_hkp_therapy_members m JOIN ebz_exports e ON e.id=m.export
+      WHERE m.group_id=? ORDER BY m.number`,id).map(item => ({...item,download:'/api/ebz/' + item.id + '/download'}));
+  }
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-therapy-steps$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpAmendmentPlan(account,match[1]);
+    const groups = all(`SELECT g.id,g.reason,g.total_subsidy AS totalSubsidy,g.subsidy_reference AS totalSubsidyReference,
+      g.submission_date AS submissionDate FROM ebz_hkp_therapy_groups g JOIN ebz_hkp_therapy_members m ON m.group_id=g.id
+      WHERE m.plan=? ORDER BY g.created,g.id`,plan.id).map(group => ({...group,items:therapyGroupItems(group.id)}));
+    audit(account.id,'ebz.hkp_therapy.read',plan.id);
+    return {groups};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-therapy-steps$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.synthetic === true && input.patientAgreement === true,'Bestätigen Sie fiktive Daten und die dokumentierte Zustimmung.');
+    check(Array.isArray(input.steps) && input.steps.length >= 2 && input.steps.length <= 4,
+      'Wählen Sie zwei bis vier Therapieschritte.');
+    const submissionDate = day(input.submissionDate,'Simuliertes Erstellungsdatum');
+    const ceiling = decimal(input.totalSubsidy,'Geprüfte Gesamtobergrenze',0,9999999999);
+    return transaction(db,() => {
+      const selected = hkpAmendmentPlan(account,match[1]);
+      const plans = input.steps.map(item => {
+        check(item && typeof item === 'object' && !Array.isArray(item),'Ungültige Planfassung.');
+        const plan = hkpAmendmentPlan(account,field(item.id,'Plankennung',36,true));
+        check(plan.version === item.version && plan.data.status === 'Angenommen' && plan.data.hkp.decision,
+          'Alle Therapieschritte benötigen eine aktuelle angenommene Planfassung.',409);
+        check(!hkpTherapyMember(plan.id),'Dieser Plan gehört bereits zu einer Therapieschrittgruppe.',409);
+        check(!get("SELECT 1 FROM ebz_exports e WHERE e.plan=? AND substr(e.order_number,14,2)='ZE'",plan.id),
+        'Für diesen Plan besteht bereits ein EBZ-Testvorgang.',409);
+        check(!currentHkpAmendment(plan) && !hkpAmendmentOrigin(plan),
+          'Ein bestehender Änderungsfall kann nicht als neue Therapieschrittgruppe exportiert werden.',409);
+        return plan;
+      });
+      check(plans.some(plan => plan.id === selected.id),'Der geöffnete Plan muss zur Therapieschrittgruppe gehören.');
+      const patient = readPatient(selected.patient);
+      const assessment = reviewHkpTherapySteps({reason:input.reason,totalSubsidyReference:input.totalSubsidyReference,
+        reviewConfirmed:input.reviewConfirmed,totalSubsidy:ceiling,steps:plans.map((plan,index) => ({
+          id:plan.id,patient:plan.patient,payer:patient.details.payer,submissionDate,number:index+1,count:plans.length,
+          teeth:plan.data.hkp.teeth,findings:plan.data.hkp.findings,subsidy:plan.data.subsidy,
+        }))});
+      const artifacts = plans.map((plan,index) => buildEbzTestHkp({plan,patient,practice:profile(),input,
+        therapyStep:{count:plans.length,number:index+1}}));
+      const groupId = randomUUID();
+      run('INSERT INTO ebz_hkp_therapy_groups VALUES (?,?,?,?,?,?,?,?,?)',groupId,selected.patient,account.id,now(),submissionDate,
+        plans.length,assessment.reason,ceiling,assessment.totalSubsidyReference);
+      for (let index=0; index<plans.length; index++) {
+        const id = saveEbzArtifact(plans[index],account,artifacts[index]);
+        run('INSERT INTO ebz_hkp_therapy_members VALUES (?,?,?,?,?)',groupId,index+1,plans[index].id,plans[index].version,id);
+        audit(account.id,'ebz.export.create',id);
+      }
+      audit(account.id,'ebz.hkp_therapy.create',groupId);
+      return {groupId,items:therapyGroupItems(groupId)};
+    });
+  });
   route('POST', /^\/api\/ebz\/([0-9a-f-]+)\/hkp-extension$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     return transaction(db, () => {
@@ -7256,6 +7437,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Zugehöriger Testbefund nicht gefunden.',404);
       check(source.version === input.version,'Der Befundstand hat sich geändert. Öffnen Sie die Akte erneut.',409);
       if (hkp) check(source.data.status === 'Angenommen' && source.data.hkp?.decision,'Dokumentieren Sie im Test-HKP zuerst die Zustimmung.',409);
+      if (hkp) check(!hkpTherapyMember(source.id),'Ein Plan aus einer Therapieschrittgruppe benötigt einen eigenen Gruppenänderungsablauf.',409);
       if (hkp) check(!currentHkpAmendment(source) && !hkpAmendmentOrigin(source),
         'Verwenden Sie für die geänderte HKP-Fassung den EBZ-Änderungsantrag.',409);
       if (upt) check(source.data.type === 'UPT','Wählen Sie eine UPT-Erhebung.',409);

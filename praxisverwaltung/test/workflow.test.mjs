@@ -1011,6 +1011,40 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   await team(partialPath,{...partial,rows:[{...partialRow,caseNumber:'8.3'}]},400);
   await team(partialPath,{...partial,rows:[{...partialRow,findingIndex:99}]},400);
   await portal(partialPath,partial,403);
+  const payer = await team('records/payer',{patient:own.id,date,title:'Fiktive Bewilligung',status:'Offen',body:'Test',
+    category:'Zahnersatz und HKP',plan:plan.id});
+  const payerEvent = {version:payer.version,action:'approve',date,note:'Bewilligung',channel:'Post',reference:'Bescheid',
+    hkpConfirmed:true,noticeDate:date,subsidy:'750',document:attached};
+  const approval = await team('payers/' + payer.id + '/events',payerEvent);
+  const note = await team('records/note',{patient:own.id,title:'Abbruch',date,body:'Fiktiver Behandlungsabbruch und Stand',
+    treatmentPlan:{id:plan.id,version:accepted.version}});
+  const reviewPath = path + '/partial-review';
+  const reviewInput = {...partial,payer:payer.id,payerVersion:approval.version,note:note.id,noteVersion:note.version,
+    reason:'Abbruch dokumentiert',treatmentState:'Präparation erfolgt',insurerInformation:'Kasse anhand des Bescheids informiert',
+    rows:[{...partialRow,confirmedAmount:'119,52'}]};
+  await portal(reviewPath,reviewInput,403);
+  const payerWithoutPdf = await team('records/payer',{patient:own.id,date,title:'Nur Referenz',status:'Offen',body:'Test',
+    category:'Zahnersatz und HKP',plan:plan.id});
+  const approvalWithoutPdf = await team('payers/' + payerWithoutPdf.id + '/events',
+    {...payerEvent,version:payerWithoutPdf.version,document:undefined});
+  await team(reviewPath,{...reviewInput,payer:payerWithoutPdf.id,payerVersion:approvalWithoutPdf.version},409);
+  await team(reviewPath,{...reviewInput,noteVersion:note.version+1},409);
+  await team(reviewPath,{...reviewInput,rows:[{...partialRow,confirmedAmount:'750,01'}]},409);
+  const review = await team(reviewPath,reviewInput);
+  assert.equal(review.data.confirmedTotal,11952);
+  assert.equal((await team(reviewPath)).active.id,review.id);
+  await team(reviewPath,reviewInput,409);
+  const invoiceInput = {version:accepted.version,payer:payer.id,payerVersion:approval.version,completed:date,
+    reference:'Fiktiver Abschluss',confirmed:true};
+  await team(path + '/invoice',invoiceInput,409);
+  await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:''},400);
+  const cancelled = await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:'Irrtum fachlich geklärt'});
+  assert.equal(cancelled.data.status,'Aufgehoben');
+  assert.equal((await team(reviewPath)).active,null);
+  const fullInvoice = await team(path + '/invoice',invoiceInput);
+  await team(reviewPath,reviewInput,409);
+  const invoiceDraft = await team('records/' + fullInvoice.id);
+  await team('invoices/' + fullInvoice.id + '/action',{version:invoiceDraft.version,action:'Verwerfen',reason:'Fiktiver Test'});
   const {basisVersion} = await team(infoPath);
   assert.equal(basisVersion,discussed.version);
   await team(infoPath,{...input,version:accepted.version,explanation:'Zweite Fassung'},409);
@@ -1030,6 +1064,11 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   await portal(hPath(corrected.version),undefined,404);
   await team('publications/' + first.id,{publish:true,version:corrected.version,sharedVersion:null,patientFacing:true},409);
   const files = unzipSync(await team('patients/' + own.id + '/archive'));
+  const archived = JSON.parse(Buffer.from(files['Akte.json']).toString('utf8'));
+  const abortRecord = archived.entries.find(record => record.id === review.id);
+  assert.equal(abortRecord.versions.length,2);
+  assert.equal(abortRecord.versions[0].data.confirmedTotal,11952);
+  assert.equal(abortRecord.versions[1].data.revocation.reason,'Irrtum fachlich geklärt');
   assert.deepEqual(Buffer.from(files['Patientenunterlagen/Unterlage-' + first.id + '-V' + first.version + '.pdf']),pdf1);
   await saveBackup(database,join(directory,'snapshot.sqlite'));
 });
@@ -1102,6 +1141,32 @@ test('HKP invoices use actual costs and the verified decision for both payment p
   const shared = await portal('records/' + id);
   assert.equal(shared.data.amount,reviewed.data.amount);
   assert.equal(shared.data.hkpBilling.reference,undefined);
+  const repairInput = {...hkpInput,patient:own.id,planType:'08',care:'Regelversorgung',teeth:[],
+    findings:[{number:'6.8',regions:'16',count:'1'}],bema:[{number:'24a',count:'1'}],goz:[],hBema:'40',hGoz:'0',
+    materials:'0',subsidy:'15',remarks:'Krone erneut einsetzen.',repairWaiver:true,repairWaiverConfirmed:true,
+    repairWaiverReference:'Fiktiver Nachweis zur Genehmigungsfreiheit'};
+  await team('records/plan',{...repairInput,hardship:true},400);
+  const repair = await team('records/plan',repairInput);
+  const repairPath = 'hkp/' + repair.id;
+  const repairDiscussed = await team(repairPath + '/action',{version:repair.version,action:'discuss',date,confirmed:true});
+  const repairAccepted = await team(repairPath + '/action',{version:repairDiscussed.version,action:'accept',date,confirmed:true,reference:'Fiktive Zustimmung'});
+  await team('publications/' + repair.id,{version:repairAccepted.version,sharedVersion:null,publish:true,patientFacing:true});
+  assert.equal((await portal('records/' + repair.id)).data.hkp.approvalWaiver,true);
+  const repairBill = {version:repairAccepted.version,completed:date,subsidy:'15',subsidyReference:'Geprüfter Beispielbetrag',
+    reference:'Dokumentierte Wiederherstellung',confirmed:true};
+  await portal(repairPath + '/repair-invoice',repairBill,403);
+  await team(repairPath + '/repair-invoice',{...repairBill,completed:'2026-12-30'},409);
+  const repairDraft = await team(repairPath + '/repair-invoice',repairBill);
+  await team(repairPath + '/repair-invoice',repairBill,409);
+  const repairInvoice = await actual(await team('records/' + repairDraft.id),[{...bema,code:'24a',fee:'40'}]);
+  assert.equal(repairInvoice.data.amount,2500);
+  assert.equal(repairInvoice.data.hkpBilling.noticeDate,undefined);
+  const repairIssued = await action(repairInvoice,'Freigeben');
+  const repairPdf = await extract(repairIssued);
+  assert.match(repairPdf,/Abzüglich anrechenbarer Festzuschuss/);
+  assert.doesNotMatch(repairPdf,/laut Bescheid/);
+  await action(repairIssued,'Bereitstellen');
+  assert.equal((await portal('records/' + repairDraft.id)).data.hkpBilling.repairWaiver,true);
   const direct = await advise({care:'Andersartige Versorgung',bema:[],hBema:'0'});
   await create(direct,{},400);
   const pdf = spawnSync(pdfPython(),['-I','-B','-c',
@@ -1150,7 +1215,9 @@ test('HKP invoices use actual costs and the verified decision for both payment p
   const timed = await advise({date:'2026-06-30'},'approve',{noticeDate:'2026-06-30'});
   await create(timed,{completed:'2026-12-31'},409);
   const boundary = await create(timed,{completed:'2026-12-30'});
-  await action(await team('records/' + boundary.id),'Verwerfen',200,'Fiktiver Grenzfall geprüft');
+  const afterCompletion = await actual(await team('records/' + boundary.id),[bema]);
+  await action(afterCompletion,'Freigeben',409);
+  await action(afterCompletion,'Verwerfen',200,'Fiktiver Grenzfall geprüft');
 
   // Ein Zuschuss, der die tatsächlichen Kosten übersteigt, darf keinen negativen Eigenanteil erzeugen.
   const fullyCovered = await advise({});

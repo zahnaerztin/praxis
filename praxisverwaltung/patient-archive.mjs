@@ -14,7 +14,7 @@ const kinds = {
   gkvcase:'Kassenfall',gkvservice:'Kassenleistung',anamnesis:'Anamnesebogen',
   instrumentuse:'Instrumentenanwendung',incomingdocument:'Eingereichte Unterlage',followup:'Wiedervorlage',
   healthprofile:'Medikation und Allergien',letter:'Praxisbrief',psi:'Parodontaler Screening-Index',
-  radiograph:'Röntgenaufnahme',diagnosis:'Diagnose',privatecharge:'Privatleistung',
+  radiograph:'Röntgenaufnahme',diagnosis:'Diagnose',privatecharge:'Privatleistung',hkpabort:'Prüfstand zum Behandlungsabbruch',
 };
 const labels = {
   first:'Vorname',last:'Nachname',birth:'Geburtsdatum',insurance:'Versicherungsart',payer:'Kostenträger',
@@ -51,6 +51,10 @@ const labels = {
   insurer:'Zuständiger Kostenträger',responsible:'Verantwortlich',payerRecord:'Kostenträgervorgang',
   payerVersion:'Zugehörige Vorgangsfassung',recordedVersion:'Fassung des Verlaufseintrags',planBasis:'Bezugsfassung des Plans',
   hkpDecision:'Kassenentscheidung zum Zahnersatz',hkpDecisionVersion:'Fassung des aktuell zugeordneten Bescheids',
+  treatmentState:'Tatsächlich erbrachter Behandlungsstand',insurerInformation:'Kasseninformation und Prüfvermerk',
+  confirmedAmount:'Geprüfter Teilzuschuss in Cent',confirmedTotal:'Summe der geprüften Teilzuschüsse in Cent',quarterCents:'Exakter Rechenwert in Viertelcent',
+  caseNumber:'Teilleistungsbefund',baseFinding:'Basisbefund',baseAmount:'Festzuschuss je Basisbefund in Cent',percent:'Teilzuschuss in Prozent',
+  findingIndex:'Position des Befunds in der Planfassung',regions:'Zähne oder Kiefer',lines:'Geprüfte Teilzuschüsse',revocation:'Aufhebung',
   noticeDate:'Datum des Kassenbescheids',conditions:'Bewilligter Umfang oder Auflagen',
   caseBasis:'Bezugsfassung des Kassenfalls',document:'PDF-Nachweis',before:'Vorheriger Stand',corrects:'Berichtigte Fassung',
   visit:'Besuchsablauf',visitAppointment:'Terminbezug des Behandlungseintrags',stage:'Besuchsstand',

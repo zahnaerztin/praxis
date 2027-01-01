@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { check, day, decimal, field, one } from './domain.mjs';
 import { estimateHkpSubsidy,isHkpSubsidyFinding } from './hkp-subsidy.mjs';
+import { prepareHkpRepairWaiver } from './hkp-repair-waiver.mjs';
 import { supportsUptExtension } from './periodontal.mjs';
 
 const ns = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-';
@@ -135,6 +136,7 @@ export function prepareHkp(input) {
   return {type:'HKP',status:'Entwurf',title:field(input.title,'Bezeichnung',200,true),date:day(input.date,'Datum des HKP'),
     body:field(input.body,'Beschreibung der geplanten Versorgung',8000,true),amount:clinical.total,
     subsidy,hkp:{...clinical,care,mixedDifferentFee,directBilling,regularReferenceAmount,
+      approvalWaiver:prepareHkpRepairWaiver(input,clinical,directBilling),
       regularReferenceSource:regularReferenceAmount === null ? null : manualReference ? 'manual' : 'table',
       ...(estimate ? {subsidyBasis:{approvalDate,amount:estimate.amount,rate:estimate.rate,provisional:estimate.provisional,source:estimate.source}} : {}),
       standard:field(input.standard,'Erläuterung zur Regelversorgung',8000,true),
@@ -246,8 +248,13 @@ export function hkpFirstIssueDate(origin,previous) {
   }
 }
 
-export function buildEbzTestHkp({plan,patient,practice,input,original=null,now}) {
+export function buildEbzTestHkp({plan,patient,practice,input,original=null,therapyStep=null,now}) {
   check(plan.data.type === 'HKP' && plan.data.hkp,'Der EBZ-Testdatensatz benötigt einen strukturierten Heil- und Kostenplan.');
+  check(!plan.data.hkp.approvalWaiver,'Für die dokumentierte genehmigungsfreie Wiederherstellung wird kein EBZ-Antrag erstellt.',409);
+  if (therapyStep !== null) check(therapyStep && typeof therapyStep === 'object' && !Array.isArray(therapyStep) &&
+    Number.isInteger(therapyStep.count) && therapyStep.count >= 2 && therapyStep.count <= 4 &&
+    Number.isInteger(therapyStep.number) && therapyStep.number >= 1 && therapyStep.number <= therapyStep.count,
+  'Anzahl und Nummer des Therapieschritts sind ungültig.');
   const issued = day(plan.data.date,'Ausstellungsdatum des HKP');
   let originalNumber = '';
   if (original) {
@@ -307,6 +314,9 @@ export function buildEbzTestHkp({plan,patient,practice,input,original=null,now})
         Art_des_Behandlungsplans:planType,Krankenkassenwechsel_Behandlerwechsel:'0',
         Antragsnummer_urspruenglicher_Behandlungsplan:originalNumber,
       }),
+      ...(therapyStep ? [block('zer','Therapieschritt',tags('zer',{
+        Anzahl_Therapieschritte:therapyStep.count,Nummer_Therapieschritt:therapyStep.number,
+      }))] : []),
       scope,block('zer','Befunde_fuer_Festzuschuesse',subsidyFindings),costPlan,
       ...tags('zer',{
         Zuschusshoehe:subsidyKey,Haertefall:hardship ? '1' : '',Herstellungsort:labLocation,

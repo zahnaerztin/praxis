@@ -396,6 +396,8 @@ def render(payload):
             if direct:
                 story += [para("Festzuschuss laut Bescheid zur Beantragung bei der Krankenkasse: " + euro(billing["funding"])),
                           para("Für die Auszahlung reichen Sie den beigefügten Vordruck 3e zusammen mit der Rechnung bei Ihrer Krankenkasse ein.")]
+            elif billing.get("repairWaiver"):
+                story.append(para("Abzüglich anrechenbarer Festzuschuss: " + euro(billing["credit"])))
             elif billing.get("coveredCost") is not None:
                 story += [para("Festzuschuss laut Bescheid: " + euro(billing["funding"])),
                           para("Abzüglich nachgewiesene Kostenübernahme: " + euro(billing["credit"]))]

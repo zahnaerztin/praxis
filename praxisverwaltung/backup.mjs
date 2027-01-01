@@ -142,6 +142,18 @@ function summary(db) {
         OR coalesce(json_extract(r.message,'$.outcome'),'') NOT IN ('Genehmigt','Genehmigung geändert') LIMIT 1`).get();
     assert(!invalid,'Ein EBZ-Zahnersatz-Änderungsantrag hat einen widersprüchlichen Genehmigungsbezug.');
   }
+  if (tables.has('ebz_hkp_therapy_groups')) {
+    const invalid = db.prepare(`SELECT g.id FROM ebz_hkp_therapy_groups g
+      LEFT JOIN ebz_hkp_therapy_members m ON m.group_id=g.id
+      LEFT JOIN ebz_exports e ON e.id=m.export LEFT JOIN records r ON r.id=m.plan
+      LEFT JOIN revisions v ON v.record=m.plan AND v.version=m.plan_version
+      GROUP BY g.id HAVING count(m.number)<>g.step_count OR min(m.number)<>1 OR max(m.number)<>g.step_count
+        OR sum(CASE WHEN e.plan IS NOT m.plan OR e.plan_version IS NOT m.plan_version OR e.simulated_date IS NOT g.submission_date
+          OR r.patient IS NOT g.patient OR r.kind<>'plan' OR json_extract(v.data,'$.type')<>'HKP'
+          OR json_extract(v.data,'$.status')<>'Angenommen' THEN 1 ELSE 0 END)>0
+        OR sum(coalesce(json_extract(v.data,'$.subsidy'),0))>g.total_subsidy LIMIT 1`).get();
+    assert(!invalid,'Eine EBZ-Therapieschrittgruppe ist unvollständig oder widersprüchlich.');
+  }
   if (tables.has('gkv_submission_events')) {
     const incomplete = db.prepare(`SELECT e.submission FROM gkv_submission_events e
       JOIN gkv_submission_events root ON root.id=e.submission
@@ -229,6 +241,31 @@ function summary(db) {
       coalesce(json_extract(v.data,'$.event.hkpDecision.planVersion'),0)<>b.version)
     LIMIT 1`).get();
   assert(!invalidHkpDecision,'Mindestens ein zugeordneter Zahnersatzbescheid verweist auf eine abweichende Planfassung.');
+  const invalidHkpAbort = db.prepare(`SELECT r.id FROM records r JOIN revisions a ON a.record=r.id
+    LEFT JOIN records p ON p.id=json_extract(a.data,'$.plan.id')
+    LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(a.data,'$.plan.version')
+    LEFT JOIN records n ON n.id=json_extract(a.data,'$.treatment.id')
+    LEFT JOIN revisions nv ON nv.record=n.id AND nv.version=json_extract(a.data,'$.treatment.version')
+    LEFT JOIN records k ON k.id=json_extract(a.data,'$.payer.id')
+    LEFT JOIN revisions kv ON kv.record=k.id AND kv.version=json_extract(a.data,'$.payer.version')
+    WHERE r.kind='hkpabort' AND (p.kind IS NOT 'plan' OR p.patient IS NOT r.patient OR pv.record IS NULL OR
+      json_extract(pv.data,'$.type') IS NOT 'HKP' OR json_extract(pv.data,'$.status') IS NOT 'Angenommen' OR
+      n.kind IS NOT 'note' OR n.patient IS NOT r.patient OR nv.record IS NULL OR
+      json_extract(nv.data,'$.treatmentPlan.id') IS NOT p.id OR
+      json_extract(nv.data,'$.treatmentPlan.version') IS NOT pv.version OR
+      k.kind IS NOT 'payer' OR k.patient IS NOT r.patient OR kv.record IS NULL OR
+      json_extract(kv.data,'$.event.hkpDecision.planVersion') IS NOT pv.version OR
+      json_extract(kv.data,'$.event.hkpDecision.status') IS NOT 'Genehmigt' OR
+      json_type(kv.data,'$.event.document') IS NOT 'object') LIMIT 1`).get();
+  assert(!invalidHkpAbort,'Ein Abbruch-Prüfstand verweist nicht auf seine gesicherten Plan-, Behandlungs- und Bescheidfassungen.');
+  const duplicateHkpAbort = db.prepare(`SELECT json_extract(data,'$.plan.id') AS plan FROM current_records
+    WHERE kind='hkpabort' AND json_extract(data,'$.status')='Aktiv'
+    GROUP BY plan HAVING count(*)>1 LIMIT 1`).get();
+  const conflictingHkpInvoice = db.prepare(`SELECT a.id FROM current_records a JOIN current_records i
+    ON i.kind='invoice' AND json_extract(i.data,'$.hkpBilling.plan')=json_extract(a.data,'$.plan.id')
+    WHERE a.kind='hkpabort' AND json_extract(a.data,'$.status')='Aktiv'
+      AND json_extract(i.data,'$.status') IN ('Entwurf','Freigegeben','Bereitgestellt') LIMIT 1`).get();
+  assert(!duplicateHkpAbort && !conflictingHkpInvoice,'Ein aktiver Abbruch-Prüfstand ist doppelt angelegt oder überschneidet sich mit einer Vollrechnung.');
   if (tables.has('patientinfo_handouts')) {
     const invalidHkp = db.prepare(`SELECT n.id FROM current_records n
       LEFT JOIN records p ON p.id=json_extract(n.data,'$.hkpSource.id')

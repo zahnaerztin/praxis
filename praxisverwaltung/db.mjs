@@ -382,6 +382,17 @@ export function openDatabase(path) {
       reason TEXT NOT NULL CHECK(length(reason)>0),
       CHECK(amendment<>original_export)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_groups (
+      id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id), actor TEXT NOT NULL REFERENCES accounts(id),
+      created TEXT NOT NULL, submission_date TEXT NOT NULL, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 2 AND 4),
+      reason TEXT NOT NULL CHECK(length(reason)>0), total_subsidy INTEGER NOT NULL CHECK(total_subsidy>=0),
+      subsidy_reference TEXT NOT NULL CHECK(length(subsidy_reference)>0)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_members (
+      group_id TEXT NOT NULL REFERENCES ebz_hkp_therapy_groups(id), number INTEGER NOT NULL CHECK(number BETWEEN 1 AND 4),
+      plan TEXT NOT NULL UNIQUE, plan_version INTEGER NOT NULL, export TEXT NOT NULL UNIQUE REFERENCES ebz_exports(id),
+      PRIMARY KEY(group_id,number), FOREIGN KEY(plan,plan_version) REFERENCES revisions(record,version)
+    ) STRICT;
     CREATE INDEX IF NOT EXISTS ebz_hkp_amendment_original ON ebz_hkp_amendments(original_export);
     CREATE UNIQUE INDEX IF NOT EXISTS ebz_hkp_extension_initial ON ebz_hkp_extensions(original_export) WHERE previous_notice IS NULL;
     CREATE INDEX IF NOT EXISTS ebz_hkp_extension_original ON ebz_hkp_extensions(original_export);
@@ -767,7 +778,7 @@ export function openDatabase(path) {
     } finally { db.exec('PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;'); }
   }
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
-    'ebz_hkp_amendments',
+    'ebz_hkp_amendments','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',
     'case_copy_requests','case_copy_events','case_copy_files','case_copy_receipts']) {
     db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_no_update BEFORE UPDATE ON ${table}

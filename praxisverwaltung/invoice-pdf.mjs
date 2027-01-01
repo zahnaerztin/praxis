@@ -19,7 +19,8 @@ export function renderInvoicePdf({invoice,cancellation=null,annexes=[]}) {
     invoice:{number,date,due,sender,recipient,items:items.map(({type,code,description,reason,tooth,quantity,fee,factor,date,amount,minutes}) =>
       ({type,code,description,reason,tooth,quantity,fee,factor,date,amount,minutes})),mkv,body,amount,replacementOf,
       hkpBilling:hkpBilling ? {gross:hkpBilling.gross,funding:hkpBilling.funding,credit:hkpBilling.credit,
-        mode:hkpBilling.mode,completed:hkpBilling.completed,coveredCost:hkpBilling.coveredCost} : null},
+        mode:hkpBilling.mode,completed:hkpBilling.completed,coveredCost:hkpBilling.coveredCost,
+        repairWaiver:Boolean(hkpBilling.repairWaiver)} : null},
     cancellation:cancellation ? {number:cancellation.number,date:cancellation.date,reason:cancellation.reason} : null,
     annexes:annexes.map(({filename}) => filename),
     payment:cancellation ? null : paymentPdfBlock(sender,number,amount),

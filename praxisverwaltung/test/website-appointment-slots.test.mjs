@@ -114,6 +114,21 @@ test('öffentliche Terminwünsche bleiben unverbindlich und werden erst nach Kon
   assert.equal(alternateRecord.data.date,alternative.date);
   assert.deepEqual(alternateRecord.data.websiteRequest.requestedSlot,
     {id:created.id,title:slot.title,date:slot.date,start:slot.start,end:slot.end});
+  async function rejectMissingOriginalSlot(label) {
+    const sourcePath = join(directory,`${label}-ohne-wunsch.sqlite`);
+    await saveBackup(database,sourcePath);
+    const altered = new DatabaseSync(sourcePath);
+    try {
+      const saved = altered.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(alternateBooking.appointment);
+      const data = JSON.parse(saved.data);
+      assert.ok(data.websiteRequest.requestedSlot);
+      delete data.websiteRequest.requestedSlot;
+      altered.exec('DROP TRIGGER revision_no_update');
+      altered.prepare('UPDATE revisions SET data=? WHERE record=? AND version=1').run(JSON.stringify(data),alternateBooking.appointment);
+    } finally { altered.close(); }
+    await assert.rejects(saveBackup(sourcePath,join(directory,`${label}-ungueltig.sqlite`)),/Terminwunsch|Terminangebot/i);
+  }
+  await rejectMissingOriginalSlot('vor-bereinigung');
   const blockingSlot = (await api(slotsPath,{cookie:admin,body:{...slot,title:'Fiktiver Sperrtest',date:'2027-01-08'}})).data;
   await api('calendar/blocks',{cookie:office,body:{title:'Interne Wartung',category:'Wartung',scope:'room',room,
     date:'2027-01-08',until:'2027-01-08',start:'13:45',end:'14:15',wholeDay:false,body:'Vertraulicher Sperrgrund'}});
@@ -135,6 +150,13 @@ test('öffentliche Terminwünsche bleiben unverbindlich und werden erst nach Kon
   t.mock.timers.setTime(Date.parse('2027-02-15T10:00:00Z'));
   admin = await login('demo','PraxisDemo-2026');
   assert.deepEqual((await api(callbackPath + '?scope=all',{cookie:admin})).data,[]);
+  const nextSlot = (await api(slotsPath,{cookie:admin,body:{...slot,date:'2027-02-20'}})).data;
+  await send({...contact,slot:nextSlot.id});
+  const afterCleanup = new DatabaseSync(database,{readOnly:true});
+  try {
+    assert.equal(afterCleanup.prepare('SELECT id FROM website_callbacks WHERE appointment=?').get(alternateBooking.appointment),undefined);
+  } finally { afterCleanup.close(); }
+  await rejectMissingOriginalSlot('nach-bereinigung');
   const backupPath = join(directory,'saubere-sicherung.sqlite');
   await saveBackup(database,backupPath);
   const modified = new DatabaseSync(backupPath);

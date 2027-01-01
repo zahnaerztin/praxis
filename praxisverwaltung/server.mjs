@@ -9263,6 +9263,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           validateRelations('appointment',patient,appointment);
           const websiteRequest = {received:current.created,...(requested ? {requestedSlot:publicSlot(requested)} : {})};
           booked = saveRecord('appointment',patient,{...appointment,websiteRequest},account.id);
+          if (requested) audit(account.id,'website.appointment_slot.book',booked.id);
           appointmentMail.appointment(booked);
           appointmentMail.reminder(booked);
         }

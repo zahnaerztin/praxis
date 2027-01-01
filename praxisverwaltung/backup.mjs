@@ -81,15 +81,19 @@ function summary(db) {
   }
   {
     const invalid = 'Ein ursprünglicher öffentlicher Terminwunsch stimmt nicht mit seinem Angebot überein.';
-    const bookings=db.prepare(`SELECT DISTINCT r.id FROM records r JOIN revisions v ON v.record=r.id
-      WHERE r.kind='appointment' AND json_type(v.data,'$.websiteRequest.requestedSlot') IS NOT NULL`).all();
-    if (bookings.length) {
+    const bookings=new Set(db.prepare(`SELECT DISTINCT r.id FROM records r JOIN revisions v ON v.record=r.id
+      WHERE r.kind='appointment' AND json_type(v.data,'$.websiteRequest.requestedSlot') IS NOT NULL`).all().map(row => row.id));
+    const hasCallbackSlot=tables.has('website_callbacks') && db.prepare('PRAGMA table_info(website_callbacks)').all().some(column => column.name === 'requested_slot');
+    if (hasCallbackSlot) for (const row of db.prepare("SELECT appointment FROM website_callbacks WHERE status='booked' AND requested_slot IS NOT NULL").iterate()) bookings.add(row.appointment);
+    for (const row of db.prepare("SELECT target FROM audits WHERE action='website.appointment_slot.book'").iterate()) bookings.add(row.target);
+    if (bookings.size) {
       assert(tables.has('website_appointment_slots'),invalid);
       const versions=db.prepare('SELECT version,data FROM revisions WHERE record=? ORDER BY version');
       const findSlot=db.prepare('SELECT id,title,date,start,end FROM website_appointment_slots WHERE id=?');
-      const hasCallbackSlot=tables.has('website_callbacks') && db.prepare('PRAGMA table_info(website_callbacks)').all().some(column => column.name === 'requested_slot');
       const callback=hasCallbackSlot ? db.prepare('SELECT requested_slot,created FROM website_callbacks WHERE appointment=?') : null;
-      for (const {id} of bookings) {
+      const record=db.prepare('SELECT kind FROM records WHERE id=?');
+      for (const id of bookings) {
+        assert(typeof id === 'string' && record.get(id)?.kind === 'appointment',invalid);
         const rows=versions.all(id);
         assert(rows[0]?.version === 1,invalid);
         let original;

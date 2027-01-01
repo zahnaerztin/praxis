@@ -1893,14 +1893,28 @@ function healthFormFields(entry,category) {
 async function healthAction(patient,category,action,id) {
   const context = clinicalRecordFormContext();
   const path = '/patients/' + patient + '/health-profile';
-  const [profile,person] = await Promise.all([api(path),api('/patients/' + patient)]);
+  let profile,person;
+  try { [profile,person] = await Promise.all([api(path),api('/patients/' + patient)]); }
+  catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
   const entry = profile.data.entries.find(value => value.id === id) || {};
   const titles = {add:'Eintrag hinzufügen',edit:'Eintrag berichtigen',retire:'Status ändern',
     reactivate:'Wieder aktiv erfassen',review:'Abgleich dokumentieren'};
   const hasSource = ['add','edit','review'].includes(action);
   const source = entry.source;
-  const anamnesis = profile.anamnesis;
+  let anamnesis = profile.anamnesis, reviewValid = true, profileChanged = false;
+  const reviewPreview = () => {
+    const active = profile.data.entries.filter(item => item.category === category && item.status === 'Aktiv');
+    return '<h3>Gesichteter Stand für den Abgleich</h3>' + detailList([
+      ['Gesundheitsübersicht',profile.record ? 'Fassung ' + profile.version : 'Noch keine Gesundheitsübersicht erfasst'],
+      ['Geprüfte Anamnese',anamnesis ? 'Fassung ' + anamnesis.version + ' · geprüft am ' + timestamp(anamnesis.at) : 'Keine geprüfte Anamnese'],
+      ['Bisheriger Abgleich',healthReviewLabel(profile.data.reviews[category],anamnesis)],
+    ]) + (active.length ? active.map(item => '<section class="panel-copy">' + healthEntryDetails(item,false) + '</section>').join('') :
+      '<p>Keine aktiven Einträge in diesem Bereich dokumentiert.</p>') + (anamnesis ?
+      '<h4>Angaben aus der geprüften Anamnese</h4>' + detailList([
+        ['allergies','Allergien'],['medication','Medikation'],['anticoagulants','Blutverdünner'],['boneMedication','Knochenmedikation'],
+      ].map(([key,label]) => [label,[anamnesis.answers[key]?.state,anamnesis.answers[key]?.details].filter(Boolean).join(' · ')])) : '');
+  };
   let fields = '';
   if (action === 'add' || action === 'edit') fields += healthFormFields(entry,category);
   if (action === 'retire') fields += select('status','Neuer Status',[['','Bitte auswählen'],'Nicht mehr aktuell','Fehleintrag'],'') +
@@ -1916,14 +1930,72 @@ async function healthAction(patient,category,action,id) {
   if (action !== 'add') fields += area('reason',action === 'review' ? 'Vermerk zum Abgleich' : 'Grund der Änderung','');
   const currentSource = anamnesis ? '<p>Für die Quelle „Geprüfte Anamnese“ wird Fassung ' + esc(anamnesis.version) +
     ' des am ' + esc(timestamp(anamnesis.at)) + ' geprüften Bogens zugeordnet.</p>' : '';
-  modal(titles[action] + ' · ' + healthLabels[category],patientFormIdentity(person) + (hasSource ? currentSource : '') + grid(fields),'Speichern',async form => {
+  const reviewControls = action === 'review' ? '<div data-health-review-preview>' + reviewPreview() + '</div>' +
+    '<p role="status" aria-live="polite" data-health-review-status></p>' +
+    '<button type="button" class="btn quiet" data-health-review-refresh>Gesundheitsstand erneut sichten</button>' +
+    boolField('reviewConfirmed','Ich habe den angezeigten Gesundheits- und Anamnesestand geprüft.') : '';
+  modal(titles[action] + ' · ' + healthLabels[category],patientFormIdentity(person) +
+    (hasSource && action !== 'review' ? currentSource : '') + reviewControls + grid(fields) +
+    '<div data-health-profile-conflict></div>','Speichern',async form => {
     context.checkView();
     const values = serialize(form);
-    await api(path,'POST',{...values,entry:id,category,action,version:profile.version,retainSource:values.origin === 'retain',source:hasSource ? {
-      kind:values.origin,reference:values.reference,record:anamnesis?.id,version:anamnesis?.version,
-    } : undefined});
-    success('Gesundheitsübersicht gespeichert.');
-    if (context.onOriginalView(form)) await render();
+    if (profileChanged) throw new Error('Die Gesundheitsübersicht wurde geändert. Prüfen Sie die aktuelle Fassung; Ihre Eingaben bleiben erhalten.');
+    if (action === 'review' && (!reviewValid || !form.elements.reviewConfirmed.checked))
+      throw new Error('Prüfen und bestätigen Sie zuerst den angezeigten Gesundheits- und Anamnesestand.');
+    if (values.origin === 'Geprüfte Anamnese' && !anamnesis) throw new Error('Es liegt keine geprüfte Anamnese als Quelle vor. Wählen Sie eine andere Quelle.');
+    delete values.reviewConfirmed;
+    const controls = [...form.querySelectorAll('input,select,textarea,button')].map(control => [control,control.disabled]);
+    controls.forEach(([control]) => { control.disabled = true; });
+    try {
+      await api(path,'POST',{...values,entry:id,category,action,version:profile.version,retainSource:values.origin === 'retain',source:hasSource ? {
+        kind:values.origin,reference:values.reference,record:anamnesis?.id,version:anamnesis?.version,
+      } : undefined,...(action === 'review' ? {reviewView:{patient,anamnesis:anamnesis ? {id:anamnesis.id,version:anamnesis.version} : null}} : {})});
+      success('Gesundheitsübersicht gespeichert.');
+      if (context.onOriginalView(form)) return () => render();
+    } catch (error) {
+      if (context.onOriginalView(form) && ['health_review_view_changed','health_profile_changed'].includes(error.code)) {
+        if (action === 'review') {
+          reviewValid = false;
+          form.elements.reviewConfirmed.checked = false;
+          notice.textContent = 'Gesundheitsübersicht oder Anamnese wurde geändert. Sichten und bestätigen Sie den aktuellen Stand erneut; Ihre Eingaben bleiben erhalten.';
+        } else {
+          profileChanged = true;
+          conflict.innerHTML = '<p>Die Gesundheitsübersicht wurde geändert. Ihre Eingaben bleiben hier erhalten; prüfen Sie die aktuelle Fassung, bevor Sie sie übertragen.</p>' +
+            '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + href('patient/' + patient + '/health') + '">Gesundheitsübersicht in neuem Tab öffnen</a>';
+        }
+      }
+      throw error;
+    } finally { controls.forEach(([control,disabled]) => { control.disabled = disabled; }); }
+  });
+  const form = dialog.querySelector('form');
+  const refresh = form.querySelector('[data-health-review-refresh]');
+  const notice = form.querySelector('[data-health-review-status]');
+  const conflict = form.querySelector('[data-health-profile-conflict]');
+  refresh?.addEventListener('click',async () => {
+    reviewValid = false;
+    form.elements.reviewConfirmed.checked = false;
+    refresh.disabled = true;
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    notice.textContent = 'Gesundheitsstand wird geladen …';
+    try {
+      context.checkView();
+      const current = await api(path);
+      if (!context.onOriginalView(form)) return;
+      profile = current;
+      anamnesis = current.anamnesis;
+      form.querySelector('[data-health-review-preview]').innerHTML = reviewPreview();
+      const origin = form.elements.origin;
+      const selected = origin.value;
+      const origins = [['','Bitte auswählen'],...['Patientengespräch','Medikationsplan','Arztbrief','Praxisdokumentation',
+        ...(anamnesis ? ['Geprüfte Anamnese'] : [])].map(value => [value,value])];
+      if (selected && !origins.some(([value]) => value === selected)) origins.push([selected,selected + ' · nicht mehr verfügbar']);
+      origin.replaceChildren(...origins.map(([value,label]) => new Option(label,value,false,value === selected)));
+      reviewValid = true;
+      form.querySelector('.form-error').hidden = true;
+      notice.textContent = 'Prüfen und bestätigen Sie den aktualisierten Stand und Ihre erhaltenen Eingaben.';
+    } catch (error) { if (form.isConnected) notice.textContent = error.message; }
+    finally { refresh.disabled = false; submit.disabled = false; }
   });
 }
 

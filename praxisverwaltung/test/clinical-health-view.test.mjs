@@ -72,7 +72,8 @@ test('clinical creation checks the viewed health profile and reviewed anamnesis 
   const savedConsent = await req('records/consent',{...consent,healthView:viewed(current)});
   assert.deepEqual(savedConsent.data.healthView,viewed(current));
   const reviewed = await req(path,{version:current.version,action:'review',category:'medication',outcome:'Einträge abgeglichen',
-    source:{kind:'Geprüfte Anamnese',record:anamnesis.id,version:corrected.version},reason:'Fiktiver Abgleich'});
+    source:{kind:'Geprüfte Anamnese',record:anamnesis.id,version:corrected.version},
+    reviewView:{patient:patient.id,anamnesis:{id:anamnesis.id,version:corrected.version}},reason:'Fiktiver Abgleich'});
   const reviewedNote = await req('records/note',{...note,healthView:viewed(reviewed)});
   const response = await fetch(origin + '/api/patients/' + patient.id + '/archive',{headers:{cookie}});
   assert.equal(response.status,200);

@@ -3897,9 +3897,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const person = readPatient(match[1]);
       const patient = person.id;
       const row = healthProfile(patient);
-      check((row?.version || 0) === input.version,'Die Gesundheitsübersicht wurde zwischenzeitlich geändert.',409);
+      check((row?.version || 0) === input.version,'Die Gesundheitsübersicht wurde zwischenzeitlich geändert.',409,'health_profile_changed');
       const currentAnamnesis = anamnesisFor(patient,'Geprüft');
       const anamnesis = currentAnamnesis ? {id:currentAnamnesis.id,version:currentAnamnesis.version} : null;
+      if (input.action === 'review') {
+        const view = input.reviewView;
+        check(view && typeof view === 'object' && !Array.isArray(view) && view.patient === patient &&
+          (anamnesis ? view.anamnesis?.id === anamnesis.id && view.anamnesis?.version === anamnesis.version : view.anamnesis === null),
+        'Die gesichtete Anamnese wurde geändert oder fehlt. Prüfen Sie die aktuelle Übersicht erneut.',409,'health_review_view_changed');
+      }
       const data = applyHealthAction(row?.data,input,{today:localDay(),now:now(),birth:person.details.birth,anamnesis,
         sourceFor:source => profileSource(patient,source)});
       return healthProfileView(patient,saveRecord('healthprofile',patient,data,account.id,row));

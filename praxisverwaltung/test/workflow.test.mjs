@@ -2904,6 +2904,7 @@ test('health profiles reconcile reviewed sources, protect scope and preserve tre
   answers.medication = {state:'Ja',details:'Fiktives Präparat aus dem Gespräch'};
   const anamnesis = await admin('anamnesis/staff',{patient:first.id,answers,confirmed:true,note:'Mit der Person abgeglichen'});
   const source = {kind:'Geprüfte Anamnese',record:anamnesis.id,version:anamnesis.version};
+  const reviewView = {patient:first.id,anamnesis:{id:anamnesis.id,version:anamnesis.version}};
   assert.equal((await admin(path)).anamnesis.answers.medication.details,answers.medication.details);
   assert.deepEqual((await admin(path)).data.entries,[]);
   const sensitivity = {action:'add',category:'sensitivity',name:'Fiktiver Auslöser',type:'Allergie',
@@ -2917,13 +2918,13 @@ test('health profiles reconcile reviewed sources, protect scope and preserve tre
   await office('records/' + allergy.record,undefined,404);
   await portal('records/' + allergy.record + '/history',undefined,403);
   await admin('records/' + allergy.record,{version:allergy.version},409,'PUT');
-  await admin(path,{action:'review',category:'sensitivity',version:allergy.version,outcome:'Keine bekannt',source,reason:'Abgleich'},409);
+  await admin(path,{action:'review',category:'sensitivity',version:allergy.version,outcome:'Keine bekannt',source,reviewView,reason:'Abgleich'},409);
   const medication = {action:'add',category:'medication',name:'Fiktives Präparat',strength:'10 Testeinheiten',dosage:'Dokumentierte Testdosierung',
     flag:'Gerinnungshemmung',source:{kind:'Medikationsplan',reference:'Fiktive Vorlage'},version:allergy.version};
   const medicated = await admin(path,medication);
   const medicationId = medicated.data.entries[1].id;
   const reviewed = await admin(path,{action:'review',category:'medication',version:medicated.version,outcome:'Einträge abgeglichen',
-    source,reason:'Angaben beim Gespräch bestätigt'});
+    source,reviewView,reason:'Angaben beim Gespräch bestätigt'});
   const note = {patient:first.id,title:'Fiktiver Eintrag mit Gesundheitsübersicht',date,body:'Dokumentation für den Test'};
   const healthView = {record:reviewed.record,version:reviewed.version,anamnesis:{id:anamnesis.id,version:anamnesis.version}};
   const visit = await admin('records/note',{...note,healthView});
@@ -2937,7 +2938,7 @@ test('health profiles reconcile reviewed sources, protect scope and preserve tre
   const ended = await admin(path,{action:'retire',category:'medication',entry:medicationId,version:corrected.version,
     status:'Nicht mehr aktuell',endedOn:date,reason:'Einnahme laut Auskunft beendet'});
   const none = await admin(path,{action:'review',category:'medication',version:ended.version,outcome:'Keine bekannt',
-    source,reason:'Nach aktueller Auskunft keine'});
+    source,reviewView,reason:'Nach aktueller Auskunft keine'});
   assert.equal(none.data.reviews.medication.outcome,'Keine bekannt');
   const reactivated = await admin(path,{action:'reactivate',category:'medication',entry:medicationId,version:none.version,reason:'Einnahme erneut bestätigt'});
   assert.equal(reactivated.data.entries[1].status,'Aktiv');

@@ -38,8 +38,7 @@ export function applyHealthAction(previous,input,{today,now,birth,anamnesis,sour
     check(outcome !== 'Keine bekannt' || !active,'Klären Sie die noch aktiven Einträge vor dieser Bestätigung.',409);
     check(outcome !== 'Einträge abgeglichen' || active > 0,'Erfassen Sie zuerst die abgeglichenen Einträge.',409);
     const source = sourceFor(input.source);
-    const comparedAnamnesis = source.kind === 'Geprüfte Anamnese' ? {id:source.record,version:source.version} : anamnesis;
-    reviews[category] = {outcome,at:now,source,anamnesis:comparedAnamnesis,
+    reviews[category] = {outcome,at:now,source,anamnesis,
       note:field(input.reason,'Vermerk zum Abgleich',1000,true)};
     return data;
   }

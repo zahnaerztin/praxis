@@ -5672,7 +5672,8 @@ async function hkpView(row) {
       (feeReview ? panel('Resthonorare fachlich prüfen',
         (feeReview.reviews.length ? table(['Prüffassung','Folgeplan','Geprüftes Resthonorar',''],feeReview.reviews.map(review => [
           'Fassung ' + esc(review.version) + '<small>' + esc(displayDate(review.data.date)) + ' · ' +
-            esc(review.current ? 'Aktuell' : 'Erneuter Abgleich erforderlich') + '</small>',
+            esc(review.current ? 'Aktuell' : 'Erneuter Abgleich erforderlich') + '</small>' +
+            (review.problem ? '<small class="long-text">' + esc(review.problem) + '</small>' : ''),
           'Fassung ' + esc(review.data.followup.version),esc(money(review.data.remainingTotal)),
           button('Details','hkp-fee-review-details:' + row.id + ':' + review.id,'file','quiet') +
             button('Versionen','history:' + review.id,'clock','quiet'),
@@ -7401,6 +7402,7 @@ async function hkpFeeReviewDetails(id,reviewId) {
   modal('Resthonorar-Prüfung · Fassung ' + review.version,
     detailList([['Folge-HKP-Fassung',String(d.followup.version)],['Teilrechnung',d.invoice.number],
       ['Neuer Bescheid',displayDate(d.payer.noticeDate)],['Geprüftes Resthonorar',money(d.remainingTotal)],
+      ['BEMA-Resthonorar',remainder('BEMA')],['GOZ-Resthonorar',remainder('GOZ')],['Erneuter Abgleich',review.problem],
       ['Fachlicher Prüfvermerk',d.note],['Berichtigungsgrund',d.correction]]) +
     table(['Ausgangsposition','Bereits berechnet','Geprüftes volles Honorar','Geprüfter Rest','Nachweis'],d.positions.map(position => [
       [position.source.type,position.source.code,position.source.tooth].filter(Boolean).join(' · '),money(position.previousAmount),

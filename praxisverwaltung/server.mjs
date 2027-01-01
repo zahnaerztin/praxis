@@ -6191,6 +6191,36 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return all(`SELECT * FROM current_records WHERE kind='hkpremainder' AND patient=?
       AND json_extract(data,'$.followup.id')=? ORDER BY created DESC,id DESC`,plan.patient,plan.id).map(parseRecord);
   }
+  function hkpFeeReviewApproval(plan,payerId,version) {
+    const {decision,approvalEvent} = hkpBillingApproval(plan,payerId,version);
+    if (approvalEvent.document) verifyHkpApprovalEvidence(plan.patient,payerId,approvalEvent);
+    else check(approvalEvent.reference,'Die externe Referenz oder der PDF-Nachweis des neuen Bescheids fehlt.',409);
+    return decision;
+  }
+  function verifyHkpFeeReviewAmounts(plan,positions) {
+    const quantities = new Map();
+    const sums = {BEMA:0,GOZ:0};
+    for (const {source,remainingAmount} of positions) {
+      if (remainingAmount === 0) continue;
+      check(source.completion === 'Teilleistung' && Object.hasOwn(sums,source.type),
+        'Nur zugeordnete BEMA- und GOZ-Teilleistungen können ein Resthonorar haben.',409);
+      const base = source.partialBasis.toUpperCase();
+      const key = source.type + ':' + base;
+      quantities.set(key,(quantities.get(key) || 0) + source.quantity);
+      sums[source.type] += remainingAmount;
+      if (source.type === 'GOZ') check(plan.data.hkp.goz.some(entry => entry.number.toUpperCase() === base &&
+        entry.regions.includes(source.tooth)),'Die GOZ-Restleistung muss im Folge-HKP demselben geplanten Zahn zugeordnet sein.',409);
+    }
+    for (const [key,count] of quantities) {
+      const [type,base] = key.split(':');
+      const entries = type === 'BEMA' ? plan.data.hkp.bema : plan.data.hkp.goz;
+      const planned = entries.filter(entry => entry.number.toUpperCase() === base)
+        .reduce((sum,entry) => sum + Number(entry.count.replace(',','.')) * 100,0);
+      check(count <= planned,'Die geprüften Restleistungen überschreiten die im Folge-HKP geplanten Gebührenpositionen.',409);
+    }
+    check(sums.BEMA <= plan.data.hkp.hBema,'Das geprüfte BEMA-Resthonorar übersteigt den BEMA-Betrag im Folge-HKP.',409);
+    check(sums.GOZ <= plan.data.hkp.hGoz,'Das geprüfte GOZ-Resthonorar übersteigt den GOZ-Betrag im Folge-HKP.',409);
+  }
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/fee-review$/, clinicalRoles, ({account,match}) => {
     const plan = hkpInformationPlan(account,match[1]);
     const c = plan.data.hkp.continuation;
@@ -6199,12 +6229,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const snapshot = parseRecord(get('SELECT version,data FROM revisions WHERE record=? AND version=?',c.invoice.id,c.invoice.version));
     check(invoice?.kind === 'invoice' && invoice.patient === plan.patient && snapshot,'Die Teilrechnungsfassung fehlt.',409);
     const reviews = hkpFeeReviewRows(plan).map(row => {
-      let current = row.data.followup.version === plan.version && plan.data.status === 'Angenommen';
-      if (current) {
-        try { hkpBillingApproval(plan,row.data.payer.id,row.data.payer.version); }
-        catch (error) { if (!(error instanceof Problem)) throw error; current = false; }
+      let problem = 'Die angenommene Fassung des Folge-HKP wurde geändert.';
+      if (row.data.followup.version === plan.version && plan.data.status === 'Angenommen') {
+        try {
+          hkpFeeReviewApproval(plan,row.data.payer.id,row.data.payer.version);
+          verifyHkpFeeReviewAmounts(plan,row.data.positions);
+          problem = null;
+        }
+        catch (error) { if (!(error instanceof Problem)) throw error; problem = error.message; }
       }
-      return {...row,current};
+      return {...row,current:problem === null,problem};
     });
     audit(account.id,'hkp.fee-review.read',plan.id);
     return {origin:{id:invoice.id,version:snapshot.version,number:snapshot.data.number,items:snapshot.data.items},reviews};
@@ -6217,33 +6251,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Wählen Sie die aktuelle angenommene Folge-HKP-Fassung.',409);
       const origin = validateHkpContinuation(plan.data,plan.patient);
       const payerId = field(input.payer,'Kostenträgervorgang des Folge-HKP',36,true);
-      const {decision,approvalEvent} = hkpBillingApproval(plan,payerId,input.payerVersion);
-      if (approvalEvent.document) verifyHkpApprovalEvidence(plan.patient,payerId,approvalEvent);
-      else check(approvalEvent.reference,'Die externe Referenz oder der PDF-Nachweis des neuen Bescheids fehlt.',409);
+      const decision = hkpFeeReviewApproval(plan,payerId,input.payerVersion);
       const previous = hkpFeeReviewRows(plan)[0];
       if (previous) check(previous.version === input.reviewVersion,'Der Resthonorar-Prüfstand wurde inzwischen geändert.',409);
       else check(input.reviewVersion == null,'Für diesen Folge-HKP ist noch keine Prüfung vorhanden.',409);
       const sourceInvoice = {id:origin.invoice.id,kind:'invoice',patient:plan.patient,version:plan.data.hkp.continuation.invoice.version,
         data:origin.snapshot.data};
       const prepared = prepareContinuationFeeReview(sourceInvoice,input);
-      const partial = prepared.positions.filter(item => item.source.completion === 'Teilleistung' && item.remainingAmount > 0);
-      const amounts = new Map();
-      for (const item of partial) {
-        const base = item.source.partialBasis.toUpperCase();
-        const key = item.source.type + ':' + base;
-        amounts.set(key,(amounts.get(key) || 0) + item.source.quantity);
-        if (item.source.type === 'GOZ') check(plan.data.hkp.goz.some(entry => entry.number.toUpperCase() === base &&
-          entry.regions.includes(item.source.tooth)),'Die GOZ-Restleistung muss im Folge-HKP demselben geplanten Zahn zugeordnet sein.',409);
-      }
-      for (const [key,count] of amounts) {
-        const [type,base] = key.split(':');
-        const entries = type === 'BEMA' ? plan.data.hkp.bema : plan.data.hkp.goz;
-        const planned = entries.filter(entry => entry.number.toUpperCase() === base)
-          .reduce((sum,entry) => sum + Number(entry.count.replace(',','.')) * 100,0);
-        check(count <= planned,'Die geprüften Restleistungen überschreiten die im Folge-HKP geplanten Gebührenpositionen.',409);
-      }
-      check(prepared.remainingTotal <= plan.data.hkp.hBema + plan.data.hkp.hGoz,
-        'Die geprüften Resthonorare übersteigen das zahnärztliche Honorar im Folge-HKP.',409);
+      verifyHkpFeeReviewAmounts(plan,prepared.positions);
       const data = {...prepared,title:'Prüfung der Resthonorare',date:localDay(),status:'Geprüft',
         followup:{id:plan.id,version:plan.version},payer:{id:payerId,version:input.payerVersion,noticeDate:decision.noticeDate},
         ...(previous ? {correction:field(input.reason,'Grund der Berichtigung',2000,true)} : {})};

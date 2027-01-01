@@ -9,6 +9,7 @@ import { createApp } from '../server.mjs';
 import { pdfPython } from '../invoice-pdf.mjs';
 import { saveBackup } from '../backup.mjs';
 import { unzipSync } from 'fflate';
+import { DatabaseSync } from 'node:sqlite';
 import { registerHkpStart } from './hkp-start-fixture.mjs';
 
 const date = '2026-12-31';
@@ -71,7 +72,8 @@ test('continuation binds external settlement, exact historical basis, remaining 
     partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'});
   const context = await team(path + '/continuation');
   assert.equal(context.invoice.id,draftId);
-  const followupPlan = {...input,title:'Folge-HKP',hBema:'200',subsidy:'119,51'};
+  const followupPlan = {...input,title:'Folge-HKP',care:'Gleichartige Versorgung',hBema:'199,99',hGoz:'25',subsidy:'119,51',
+    goz:[{number:'2197',count:'1',regions:'16',title:'Adhäsive Befestigung',amount:'25'}]};
   const request = {invoice:draftId,invoiceVersion:context.invoice.version,evidence:proof.id,externalDate:date,externalKind:'KZV',
     externalReference:'Fiktive KZV-Teilabrechnung',confirmed:true,allocations:['119,51'],plan:followupPlan};
   const invalidPdf = await team('records/attachment',{patient:patient.id,title:'Kein lesbares PDF',filename:'defekt.pdf',
@@ -101,23 +103,36 @@ test('continuation binds external settlement, exact historical basis, remaining 
   assert.equal(feeContext.origin.items[0].code,'22');
   const feeInput = {version:followAccepted.version,payer:followPayer.id,payerVersion:followApproval.version,
     note:'Ursprüngliches Honorar und Rest fachlich abgeglichen',confirmed:true,positions:[
-      {sourceIndex:0,fullAmount:'400',previousPercent:'50',remainingAmount:'200',reference:'Fiktiver Nachweis Punktwert und Behandlungsstand'},
+      {sourceIndex:0,fullAmount:'400',previousPercent:'50',remainingAmount:'199,99',reference:'Fiktiver Nachweis Punktwert und Behandlungsstand'},
       {sourceIndex:1,fullAmount:'19',remainingAmount:'0',reference:'Anatomische Abformung bereits berechnet'}]};
   await portal(feePath,feeInput,403);
   await office(feePath,undefined,403);
   await office(feePath,feeInput,403);
   await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],previousPercent:'75'},feeInput.positions[1]]},400);
   await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],remainingAmount:'200,01'},feeInput.positions[1]]},400);
+  const unbalanced = await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],remainingAmount:'200'},feeInput.positions[1]]},409);
+  assert.match(unbalanced.error,/BEMA-Resthonorar/);
   const feeReview = await team(feePath,feeInput);
-  assert.equal(feeReview.data.remainingTotal,20000);
+  assert.equal(feeReview.data.remainingTotal,19999);
   assert.equal(feeReview.data.positions[1].feeScope,'Anatomische Abformung nach BEMA 99a');
   await team(feePath,feeInput,409);
   await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:''},400);
   const correctedFee = await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:'Fiktive Berichtigung',
-    positions:[{...feeInput.positions[0],remainingAmount:'199,99'},feeInput.positions[1]]});
+    positions:[{...feeInput.positions[0],remainingAmount:'199,98'},feeInput.positions[1]]});
   assert.equal(correctedFee.id,feeReview.id);
   assert.equal(correctedFee.version,feeReview.version + 1);
-  assert.equal(correctedFee.data.remainingTotal,19999);
+  assert.equal(correctedFee.data.remainingTotal,19998);
+  assert.equal((await team(feePath)).reviews[0].current,true);
+  const approvalDocument = followApproval.data.event.document.id;
+  const auditDb = new DatabaseSync(database);
+  try {
+    const updatePdf = auditDb.prepare('UPDATE attachments SET content=? WHERE record=?');
+    updatePdf.run(Buffer.from('Beschädigter Beleg'),approvalDocument);
+    const damaged = (await team(feePath)).reviews[0];
+    assert.equal(damaged.current,false);
+    assert.match(damaged.problem,/Prüfsumme/);
+    updatePdf.run(pdf.stdout,approvalDocument);
+  } finally { auditDb.close(); }
   assert.equal((await team(feePath)).reviews[0].current,true);
   await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:'Veraltet'},409);
   const billing = {version:followAccepted.version,payer:followPayer.id,payerVersion:followApproval.version,completed:date,reference:'Eingliederung',confirmed:true};
@@ -160,7 +175,7 @@ test('continuation binds external settlement, exact historical basis, remaining 
     new RegExp('href="#eintrag-' + proof.id + '-fassung-' + proof.version + '">Nachweis der externen Teilabrechnung'));
   const feeArchive = exported.entries.find(entry => entry.id === feeReview.id);
   assert.equal(feeArchive.versions.length,2);
-  assert.equal(feeArchive.versions[0].data.remainingTotal,20000);
+  assert.equal(feeArchive.versions[0].data.remainingTotal,19999);
   assert.equal(feeArchive.versions[1].data.correction,'Fiktive Berichtigung');
   await saveBackup(database,join(directory,'backup.sqlite'));
 });

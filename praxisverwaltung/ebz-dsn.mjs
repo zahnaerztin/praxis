@@ -106,6 +106,20 @@ function typedField(fields,name,required=true) {
   return raw;
 }
 
+function reportDate(raw) {
+  const match = /^(?:([A-Za-z]{3}), )?(\d{1,2}) ([A-Za-z]{3}) (\d{4}) \d\d:\d\d(?::\d\d)? (?:[+-]\d{2}[0-5]\d|GMT|UT)(?: \([^()]*\))?$/.exec(raw);
+  const timestamp = Date.parse(raw);
+  const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const weekdays = ['sun','mon','tue','wed','thu','fri','sat'];
+  const month = match ? months.indexOf(match[3].toLowerCase()) : -1;
+  const date = match && month >= 0 ? new Date(Date.UTC(Number(match[4]),month,Number(match[2]))) : null;
+  check(match && Number.isFinite(timestamp) && date && Number(match[4]) >= 1900 &&
+    date.getUTCFullYear() === Number(match[4]) && date.getUTCMonth() === month && date.getUTCDate() === Number(match[2]) &&
+    (!match[1] || weekdays[date.getUTCDay()] === match[1].toLowerCase()),
+  'Der Zustellbericht enthält kein gültiges Berichtsdatum mit Zeitzone.');
+  return new Date(timestamp).toISOString();
+}
+
 export function readEbzTestDsn(bytes) {
   check(bytes.length && bytes.length <= ebzDsnLimit,'Wählen Sie einen EML-Zustellbericht bis 2 MiB.');
   const {headers,body} = messagePart(bytes.toString('latin1').replace(/\r\n/g,'\n'));
@@ -115,10 +129,7 @@ export function readEbzTestDsn(bytes) {
   const replyHeader = single(headers,'in-reply-to',false);
   const replyId = replyHeader ? ebzMessageId(replyHeader) : '';
   const noticeId = single(headers,'message-id',false);
-  const rawDate = single(headers,'date');
-  const reported = Date.parse(rawDate);
-  check(/^(?:[A-Za-z]{3}, )?\d{1,2} [A-Za-z]{3} \d{4} \d\d:\d\d(?::\d\d)? (?:[+-]\d{4}|GMT|UT)(?: \([^()]*\))?$/.test(rawDate) && Number.isFinite(reported),
-    'Der Zustellbericht enthält kein eindeutiges Berichtsdatum mit Zeitzone.');
+  const reportedAt = reportDate(single(headers,'date'));
   const delivery = deliveryPart(body,parameters.get('boundary'));
   const originalId = originalMessageId(delivery.original);
   check(!replyId || !originalId || replyId === originalId,
@@ -138,6 +149,6 @@ export function readEbzTestDsn(bytes) {
     check(actions.includes(action) && status,'Ein Empfängerstatus enthält einen ungültigen Statuscode oder Aktionstyp.');
     return {recipient,action,status,diagnostic:typedField(fields,'diagnostic-code',false)};
   });
-  return {inReplyTo,messageId:noticeId ? ebzMessageId(noticeId) : null,reportedAt:new Date(reported).toISOString(),
+  return {inReplyTo,messageId:noticeId ? ebzMessageId(noticeId) : null,reportedAt,
     reportingMta,recipients};
 }

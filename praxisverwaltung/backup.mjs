@@ -179,6 +179,18 @@ function summary(db) {
       GROUP BY e.submission HAVING min(e.version)<>1 OR max(e.version)<>count(*)
         OR sum(e.snapshot<>root.snapshot)>0 LIMIT 1`).get();
     assert(!incomplete,'Ein Abrechnungsverlauf hat fehlende Fassungen oder widersprüchliche Prüffassungen.');
+    const invalidReply = db.prepare(`SELECT e.id FROM gkv_submission_events e
+      LEFT JOIN gkv_submission_events q ON q.id=json_extract(e.data,'$.query')
+      WHERE json_extract(e.data,'$.query') IS NOT NULL AND (
+        json_extract(e.data,'$.action')<>'reply' OR q.id IS NULL OR q.submission<>e.submission OR
+        q.snapshot<>e.snapshot OR q.version>=e.version OR json_extract(q.data,'$.action')<>'query' OR
+        json_extract(e.data,'$.date')<json_extract(q.data,'$.date'))
+      LIMIT 1`).get();
+    assert(!invalidReply,'Eine KZV-Antwort verweist auf eine unpassende Rückfrage.');
+    const duplicateReply = db.prepare(`SELECT json_extract(data,'$.query') FROM gkv_submission_events
+      WHERE json_extract(data,'$.action')='reply' AND json_extract(data,'$.query') IS NOT NULL
+      GROUP BY json_extract(data,'$.query') HAVING count(*)>1 LIMIT 1`).get();
+    assert(!duplicateReply,'Eine KZV-Rückfrage enthält mehrere zugeordnete Antworten.');
     for (const {data,pdf} of db.prepare('SELECT data,pdf FROM gkv_submission_events').iterate()) {
       const {document} = JSON.parse(data);
       assert(document ? pdf && pdf.length === document.size && Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' &&

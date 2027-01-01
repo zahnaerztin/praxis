@@ -4171,6 +4171,10 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const qrResponse = await req('/api/eeb/qr/image?download=1',{cookie:adminCookie});
   assert.match(qrResponse.headers.get('content-disposition'),/attachment/);
   assert.match(qrResponse.result,/<svg /);
+  const maxKim = 'x'.repeat(64) + '@' + ['a'.repeat(63),'b'.repeat(63),'c'.repeat(47),'kim','telematik'].join('.');
+  assert.equal(maxKim.length,254);
+  await admin('eeb/qr',{address:maxKim,previous:kim},200,'PUT');
+  assert.equal(new URL((await office('eeb/qr')).checkIn).searchParams.get('mail'),maxKim);
   await admin('eeb/qr',{address:'',previous:''},409,'PUT');
   const positionInput = {caseId:insuranceCase.id,caseVersion:1,date:'2026-04-15',part:1,code:'13 a',quantity:'1',sites:'16',
     surfaces:'o',title:'Testposition',provider:'Dr. Beispiel',dentalId:'000000191'};
@@ -4787,7 +4791,7 @@ test('external KZV evidence preserves the reviewed scope, original PDF and chron
   assert.deepEqual(await office(proofPath),evidence.stdout);
   await portal(proofPath,undefined,403);
   const awaitingReply = (await office(path)).submissions[0];
-  assert.equal(awaitingReply.openQuery.id,query.id);
+  assert.deepEqual(awaitingReply.openQueries.map(row => row.id),[query.id]);
   assert.ok(awaitingReply.options.includes('reply'));
   assert.ok(!awaitingReply.options.includes('receipt'));
   assert.equal((await office('gkv/' + quarter)).submissionQueries[0].due,'2027-01-03');
@@ -4800,17 +4804,43 @@ test('external KZV evidence preserves the reviewed scope, original PDF and chron
   const currentPortal = await call()('login',{login:'mia.demo',password:'PortalDemo-2026'});
   await currentPortal('dashboard',undefined,403);
   await action(receipt.version,'receipt',{reference:'TEST-E'},409);
-  await action(receipt.version,'query',{reference:'TEST-Q2',note:'Weitere Rückfrage'},409);
-  const reply = await action(receipt.version,'reply',{reference:'TEST-A',note:'Fiktive Antwort'});
+  const secondQuery = await action(receipt.version,'query',{date:'2027-01-02',reference:'TEST-Q2',
+    note:'Weitere Rückfrage',due:'2027-01-03'});
+  const openIds = async () => (await office('gkv/' + quarter)).submissionQueries.map(row => row.id);
+  assert.deepEqual(new Set(await openIds()),new Set([query.id,secondQuery.id]));
+  await action(secondQuery.version,'reply',{reference:'TEST-A',note:'Fiktive Antwort'},400);
+  await action(secondQuery.version,'reply',{query:randomUUID(),reference:'TEST-A',note:'Fiktive Antwort'},409);
+  await action(secondQuery.version,'reply',{query:secondQuery.id,reference:'TEST-A',note:'Fiktive Antwort'},400);
+  const reply = await action(secondQuery.version,'reply',{query:query.id,reference:'TEST-A',note:'Fiktive Antwort'});
+  assert.deepEqual(await openIds(),[secondQuery.id]);
+  assert.deepEqual((await office('dashboard')).gkvDueQueries.map(row => row.id),[secondQuery.id]);
+  await action(reply.version,'reply',{query:query.id,reference:'TEST-A',note:'Fiktive Antwort'},409);
+  const secondReply = await action(reply.version,'reply',{date:'2027-01-02',query:secondQuery.id,
+    reference:'TEST-A2',note:'Weitere fiktive Antwort'});
   assert.deepEqual((await office('gkv/' + quarter)).submissionQueries,[]);
   assert.deepEqual((await office('dashboard')).gkvDueQueries,[]);
-  await action(reply.version,'void',{note:'Fiktive Zuordnung berichtigt'});
+  const lastQuery = await action(secondReply.version,'query',{reference:'TEST-Q3',note:'Rückfrage vor Aufhebung',due:'2027-01-03'});
+  await action(lastQuery.version,'void',{note:'Fiktive Zuordnung berichtigt'},400);
+  await action(lastQuery.version,'void',{date:'2027-01-03',note:'Fiktive Zuordnung berichtigt'});
+  assert.deepEqual(await openIds(),[]);
   const trail = (await office(path)).submissions[0];
   assert.deepEqual(trail.options,[]);
-  assert.equal(trail.openQuery,null);
-  assert.deepEqual(trail.events.map(row=>row.data.action),['send','query','statement','receipt','reply','void']);
+  assert.deepEqual(trail.openQueries,[]);
+  assert.deepEqual(trail.events.filter(row => row.data.action === 'reply').map(row => row.data.query),[query.id,secondQuery.id]);
+  assert.deepEqual(trail.events.map(row=>row.data.action),['send','query','statement','receipt','query','reply','reply','query','void']);
   assert.deepEqual(await office(proofPath),evidence.stdout);
-  await office(path,send);
+  const legacy = await office(path,send);
+  const legacyQuery = await office(path,{submission:legacy.id,version:1,action:'query',
+    date:'2026-12-21',reference:'TEST-ALT',note:'Rückfrage aus früherem Softwarestand',due:'2027-01-03',confirmed:true});
+  assert.deepEqual(await openIds(),[legacyQuery.id]);
+  const legacyDatabase = new DatabaseSync(database);
+  try {
+    legacyDatabase.prepare(`INSERT INTO gkv_submission_events (id,submission,snapshot,version,actor,recorded,data,pdf)
+      SELECT ?,submission,snapshot,version+1,actor,recorded,?,NULL FROM gkv_submission_events WHERE id=?`)
+      .run(randomUUID(),JSON.stringify({action:'reply',date:'2026-12-22',reference:'ALT-A',note:'Frühere Antwort',due:''}),legacyQuery.id);
+  } finally { legacyDatabase.close(); }
+  assert.deepEqual(await openIds(),[]);
+  assert.deepEqual((await office(path)).submissions.find(row => row.id === legacy.id).openQueries,[]);
   assert.deepEqual(await office('gkv/snapshots/' + snapshot.id + '/download'),original);
   await saveBackup(database,join(directory,'backup.sqlite'));
 });
@@ -4860,6 +4890,10 @@ test('external eEB evidence only changes a case after scoped verification and pr
   const partialXml = eebFixture({...identity,bundle:partialBundle,from:'2026-12-01',until:date})
     .replace('<end value="' + date + '"/>','');
   const partialProof = await upload(parent,partialXml,'EEEB0_BES_' + partialBundle + '.p7s');
+  const alternate = await office('gkv/cases',{...form,title:'Weiterer Testfall'});
+  await upload(alternate,partialXml,'EEEB0_BES_' + partialBundle + '.p7s');
+  await office('gkv/cases/' + alternate.id,{...alternate.data,version:alternate.version,ik:'100000009'},200,'PUT');
+  assert.match((await office(path(alternate.id)))[0].proofIssue,/Institutionskennzeichen/);
   await office('gkv/cases/' + parent.id + '/eeb-tests?version=1',xml,409,'POST',{'X-Praxis-EEB-Test':'1'});
   const notPromotable = randomUUID();
   const testXml = eebFixture({...identity,bundle:notPromotable,legacy:true,from:'2026-12-01',until:date});
@@ -4915,7 +4949,8 @@ test('external eEB evidence only changes a case after scoped verification and pr
   assert.deepEqual(await office('gkv/snapshots/' + snapshot.id + '/download'),then);
   const archive = unzipSync(await team('patients/' + own.id + '/archive'));
   assert.deepEqual(Buffer.from(archive['eEB/Bescheinigung-' + stored.id + '.xml']),Buffer.from(xml));
-  assert.equal(JSON.parse(Buffer.from(archive['Akte.json']).toString()).eebReceivedCaseLinks[0].case_record,parent.id);
+  assert.ok(JSON.parse(Buffer.from(archive['Akte.json']).toString()).eebReceivedCaseLinks
+    .some(link => link.document === stored.id && link.case_record === parent.id));
   assert.equal(JSON.parse(Buffer.from(archive['Dateiverzeichnis.json']).toString()).files
     .find(file => file.path === receivedPath).record,parent.id);
   assert.ok(Buffer.from(archive['Akte.html']).toString().includes('href="#eintrag-' + parent.id + '"'));

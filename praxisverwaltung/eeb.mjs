@@ -11,9 +11,10 @@ const bundleIdentifier = new RegExp('^urn:uuid:' + uuid + '$','i');
 const berlinCalendar = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'});
 
 export function eebCheckInUrl(address) {
-  const cleaned = field(address,'KIM-Adresse',240,true);
-  check(/^[A-Z0-9!#$%&'*+/=?^_`{|}~.-]+@(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)*kim\.telematik$/i.test(cleaned)
-    && !cleaned.split('@')[0].split('.').some(part => !part),
+  const cleaned = field(address,'KIM-Adresse',254,true);
+  const [local,domain] = cleaned.split('@');
+  check(/^[A-Z0-9!#$%&'*+/=?^_`{|}~.-]+@(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+kim\.telematik$/i.test(cleaned)
+    && domain.length <= 189 && !local.split('.').some(part => !part),
     'Geben Sie eine vollständige KIM-Adresse aus der Telematikinfrastruktur ein.');
   const url = new URL('https://www.praxis-check-in.de/');
   url.searchParams.set('mail',cleaned);
@@ -30,6 +31,8 @@ function parseBundle(bytes) {
   const stack = [];
   const parser = new SaxesParser({xmlns:true});
   parser.on('error',() => check(false,'Die Datei enthält kein wohlgeformtes FHIR-XML.'));
+  parser.on('xmldecl',declaration => check(!declaration.encoding || declaration.encoding.toUpperCase() === 'UTF-8',
+    'Die XML-Deklaration der eEB muss UTF-8 als Zeichensatz angeben.'));
   parser.on('doctype',() => check(false,'Dokumenttypdeklarationen sind im eEB-XML unzulässig.'));
   parser.on('processinginstruction',() => check(false,'XML-Verarbeitungsanweisungen sind im eEB-XML unzulässig.'));
   parser.on('opentag',tag => {

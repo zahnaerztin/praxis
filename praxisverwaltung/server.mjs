@@ -6274,6 +6274,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     return '';
   }
+  function eebReceivedCaseIssue(parent,bundle) {
+    try {
+      validateEebCase(parent,bundle);
+    } catch (error) {
+      if (error instanceof Problem && error.status === 422) return error.message;
+      throw error;
+    }
+    return eebProofIssue(bundle);
+  }
   route('GET', /^\/api\/gkv\/cases\/([0-9a-f-]+)\/eeb-received$/, staffRoles, ({account,match}) => {
     const parent = gkvRecord(account,match[1],'gkvcase');
     const entries = all(`SELECT e.id,e.source_filename AS sourceFilename,e.data,l.case_version AS caseVersion,
@@ -6282,7 +6291,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE l.case_record=? ORDER BY l.linked_at DESC,e.id`,parent.id).map(parseRecord);
     audit(account.id,'eeb.received.list',parent.id);
     return entries.map(row => ({...row,period:eebCasePeriod(row.data,parent.data.quarter,localDay(new Date(row.data.created))),
-      proofIssue:eebProofIssue(row.data)}));
+      proofIssue:eebReceivedCaseIssue(parent,row.data)}));
   });
   route('POST', /^\/api\/gkv\/cases\/([0-9a-f-]+)\/eeb-received$/, staffRoles, async ({req,url,account,match}) => {
     check(req.headers['content-type']?.split(';')[0] === 'application/xml','Wählen Sie die aus dem externen KIM-System exportierte XML-Datei.',415);
@@ -6378,7 +6387,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   route('PUT', /^\/api\/eeb\/qr$/, ['admin'], async ({req,account}) => {
     const input = await requestBody(req);
-    const address = field(input.address,'KIM-Adresse',240);
+    const address = field(input.address,'KIM-Adresse',254);
     if (address) eebCheckInUrl(address);
     return transaction(db, () => {
       check(input.previous === eebQrAddress(),'Die KIM-Adresse wurde zwischenzeitlich geändert.',409);
@@ -6583,30 +6592,36 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     res.setHeader('Content-Disposition','attachment; filename="GKV-Interner-Pruefstand-' + snapshot.quarter + '-V' + snapshot.revision + '.json"');
     json(res,JSON.parse(snapshot.payload));
   });
-  const gkvSubmissionNext = {
-    send:['query','statement','void'],
-    query:['reply','statement','void'],
-    reply:['query','statement','void'],
-    void:[],
-  };
-  const gkvSubmissionEvidence = ['receipt','statement'];
+  const gkvSubmissionActions = ['send','receipt','query','reply','statement','void'];
   function gkvSubmissionQueries({quarter = null,dueBy = null}) {
-    return all(`SELECT e.snapshot,e.submission,e.data,s.quarter,s.revision,json_extract(root.data,'$.scope.department') AS department
+    return all(`SELECT e.id,e.snapshot,e.submission,e.data,s.quarter,s.revision,json_extract(root.data,'$.scope.department') AS department
       FROM gkv_submission_events e JOIN gkv_quarter_snapshots s ON s.id=e.snapshot
       JOIN gkv_submission_events root ON root.id=e.submission
       WHERE json_extract(e.data,'$.action')='query' AND (? IS NULL OR s.quarter=?)
         AND (? IS NULL OR nullif(json_extract(e.data,'$.due'),'') <= ?)
-        AND NOT EXISTS (SELECT 1 FROM gkv_submission_events n WHERE n.submission=e.submission AND n.version>e.version
-          AND json_extract(n.data,'$.action') NOT IN ('receipt','statement'))
+        AND NOT EXISTS (SELECT 1 FROM gkv_submission_events n
+          WHERE n.snapshot=e.snapshot AND n.submission=e.submission AND n.version>e.version
+          AND (json_extract(n.data,'$.action')='void' OR
+            (json_extract(n.data,'$.action')='reply' AND e.id=coalesce(json_extract(n.data,'$.query'),
+              (SELECT q.id FROM gkv_submission_events q WHERE q.snapshot=n.snapshot AND q.submission=n.submission
+                AND q.version<n.version AND json_extract(q.data,'$.action')='query' ORDER BY q.version DESC LIMIT 1)))))
       ORDER BY nullif(json_extract(e.data,'$.due'),'') IS NULL,json_extract(e.data,'$.due'),e.recorded,e.id`,
     quarter,quarter,dueBy,dueBy).map(({data,...row}) => ({...row,...JSON.parse(data)}));
   }
   function gkvSubmissionState(events) {
-    const latest = events.findLast(event => !gkvSubmissionEvidence.includes(event.data.action));
-    const options = gkvSubmissionNext[latest.data.action];
+    if (events.at(-1).data.action === 'void') return {openQueries:[],options:[]};
+    const pending = new Map();
+    let lastQuery;
+    for (const event of events) {
+      if (event.data.action === 'query') {
+        lastQuery = event.id;
+        pending.set(event.id,event);
+      }
+      if (event.data.action === 'reply') pending.delete(event.data.query ?? lastQuery);
+    }
     const hasReceipt = events.some(event => event.data.action === 'receipt');
-    return {latest,openQuery:latest.data.action === 'query' ? latest : null,
-      options:options.length && !hasReceipt ? ['receipt',...options] : options};
+    return {openQueries:[...pending.values()],
+      options:[...(hasReceipt ? [] : ['receipt']),'query',...(pending.size ? ['reply'] : []),'statement','void']};
   }
   function gkvSubmissionSnapshot(id) {
     const snapshot = get('SELECT id,quarter,created,payload FROM gkv_quarter_snapshots WHERE id=?',id);
@@ -6630,19 +6645,19 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     audit(account.id,'gkv.submission.read',snapshot.id);
     return {departments,submissions:[...groups.values()].map(events => {
-      const {openQuery,options} = gkvSubmissionState(events);
-      return {id:events[0].id,scope:events[0].data.scope,events,openQuery,options};
+      return {id:events[0].id,scope:events[0].data.scope,events,...gkvSubmissionState(events)};
     }).sort((a,b) => b.events[0].recorded.localeCompare(a.events[0].recorded))};
   });
   let activeSubmissionChecks = 0;
   route('POST', /^\/api\/gkv\/snapshots\/([0-9a-f-]+)\/submissions$/, staffRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     const snapshot = gkvSubmissionSnapshot(match[1]);
-    const action = one(input.action,[...Object.keys(gkvSubmissionNext),...gkvSubmissionEvidence],'Abrechnungsereignis');
+    const action = one(input.action,gkvSubmissionActions,'Abrechnungsereignis');
     const date = day(input.date,'Datum des externen Vorgangs');
     check(date <= localDay(),'Der externe Vorgang darf nicht in der Zukunft liegen.');
     check(input.confirmed === true,'Bestätigen Sie den Abgleich mit dem externen Vorgang.');
     const submission = field(input.submission,'Externe Einreichung',36,action !== 'send');
+    const query = action === 'reply' ? field(input.query,'Zugehörige Rückfrage',36,true) : '';
     const reference = field(input.reference,'Externe Referenz',600,action === 'send');
     const note = field(input.note,action === 'void' ? 'Grund für die Berichtigung' : 'Vermerk',2000,
       ['query','reply','statement','void'].includes(action));
@@ -6694,17 +6709,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const events = gkvSubmissionEvents(snapshot.id,submission);
         const latest = events.at(-1);
         check(latest,'Externe Einreichung nicht gefunden.',404);
-        const {latest:stage,options} = gkvSubmissionState(events);
+        const {openQueries,options} = gkvSubmissionState(events);
         check(input.version === latest.version && options.includes(action),
           'Der Verlauf wurde geändert oder diese Aktion ist für den aktuellen Stand nicht verfügbar.',409);
-        if (gkvSubmissionEvidence.includes(action)) {
-          check(date >= events[0].data.date,'Das Belegdatum liegt vor der externen Einreichung.');
-        } else {
-          check(date >= stage.data.date,'Das Datum liegt vor der zugehörigen Übermittlung, Rückfrage oder Antwort.');
-        }
+        const parentQuery = action === 'reply' ? openQueries.find(event => event.id === query) : null;
+        check(action !== 'reply' || parentQuery,'Die ausgewählte Rückfrage ist für diese Einreichung nicht mehr offen.',409);
+        const earliest = action === 'void' ? events.map(event => event.data.date).sort().at(-1) : (parentQuery || events[0]).data.date;
+        check(date >= earliest,'Das Datum liegt vor dem zugehörigen Vorgang.');
         version = latest.version + 1;
       }
-      const data = {action,date,reference,note,due,...(scope ? {scope} : {}),...(pdf ? {document:pdf.data} : {})};
+      const data = {action,date,reference,note,due,...(query ? {query} : {}),...(scope ? {scope} : {}),
+        ...(pdf ? {document:pdf.data} : {})};
       run('INSERT INTO gkv_submission_events VALUES (?,?,?,?,?,?,?,?)',id,scope ? id : submission,snapshot.id,
         version,account.id,now(),JSON.stringify(data),pdf?.content ?? null);
       audit(account.id,'gkv.submission.' + action,id);

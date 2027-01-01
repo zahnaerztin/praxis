@@ -237,6 +237,17 @@ dental-chart[data-fixed-tooth] .dental-surface { min-height:28px; font-size:.78r
 .eeb-qr-print { max-width:32rem; margin-inline:auto; display:grid; justify-items:center; gap:.58rem; text-align:center; }
 .eeb-qr-print img { width:min(270px,100%); height:auto; background:white; }
 .eeb-qr-print p { overflow-wrap:anywhere; }
+.eeb-document summary { overflow-wrap: anywhere; }
+.eeb-document .actions .btn { white-space: normal; text-align: left; }
+.eeb-notice, .eeb-form-notice { padding: 12px 14px; border-left: 3px solid #a87c28; border-radius: 4px; background: #f9f1dc; color: #5d491f; overflow-wrap: anywhere; }
+.eeb-notice { margin: 0 18px 10px; }
+.eeb-form-notice { margin: 10px 0; }
+.eeb-comparison { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin: 14px 0; }
+.eeb-comparison section { min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: #f9fcfb; }
+.eeb-comparison h3 { padding: 12px 14px 0; }
+.eeb-comparison .details { grid-template-columns: minmax(0,1fr); padding: 10px 14px 14px; }
+.eeb-comparison + p { margin-bottom: 14px; }
+@media (max-width: 550px) { .eeb-comparison { grid-template-columns: minmax(0,1fr); } }
 .calendar-controls { display:flex; flex-wrap:wrap; align-items:end; gap:.65rem; padding:0 1rem .85rem; }
 .calendar-controls .filter { align-items:end; padding:0; margin-left:auto; }
 .calendar-week { display:grid; grid-template-columns:repeat(7,minmax(128px,1fr)); gap:8px; overflow-x:auto; padding:.3rem 1rem 1rem; }

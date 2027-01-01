@@ -46,3 +46,14 @@ test('DSN requires the machine-readable report as the second MIME part', () => {
     .replace('Content-Type: message/delivery-status\r\n\r\nReporting-MTA','Content-Type: text/plain\r\n\r\nReporting-MTA');
   assert.throws(() => readEbzTestDsn(Buffer.from(misplaced)), /zweite MIME-Abschnitt/);
 });
+
+test('DSN date must represent a real calendar date and matching weekday', () => {
+  const report = dsn({reply:'original@example.invalid'}).toString('utf8');
+  const date = 'Sat, 02 Jan 2027 12:00:00 +0100';
+  assert.equal(readEbzTestDsn(Buffer.from(report)).reportedAt,'2027-01-02T11:00:00.000Z');
+  assert.throws(() => readEbzTestDsn(Buffer.from(report.replace(date,'Mon, 02 Jan 2027 12:00:00 +0100'))), /gültiges Berichtsdatum/);
+  assert.throws(() => readEbzTestDsn(Buffer.from(report.replace(date,'31 Feb 2027 12:00:00 +0100'))), /gültiges Berichtsdatum/);
+  assert.throws(() => readEbzTestDsn(Buffer.from(report.replace(date,'02 Jan 2027 12:00:00 +0160'))), /gültiges Berichtsdatum/);
+  assert.equal(readEbzTestDsn(Buffer.from(report.replace(date,'Thu, 29 Feb 2024 12:00:00 +0100'))).reportedAt,
+    '2024-02-29T11:00:00.000Z');
+});

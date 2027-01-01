@@ -2000,7 +2000,7 @@ function gkvQueryPanel(title,rows) {
     rows.map(row => [
       esc(row.department) + '<small>' + esc(quarterLabel(row.quarter)) + '</small>',
       '<span class="long-text">' + esc(row.note) + '</span>',row.due ? esc(displayDate(row.due)) : '—',
-      link('Rückfrage öffnen','gkv-review/' + row.snapshot + '/' + row.submission,'file'),
+      link('Rückfrage öffnen','gkv-review/' + row.snapshot + '/' + row.submission + '/' + row.id,'file'),
     ]))) : '';
 }
 async function gkvQuarter(quarter = currentQuarter()) {
@@ -2045,14 +2045,14 @@ function gkvUnbilledPanel(rows) {
     '<a class="text-link" href="#gkvcase/' + row.id + '">Fall prüfen</a>',
   ]))) : '';
 }
-async function gkvSnapshotReview(id,focusedSubmission) {
+async function gkvSnapshotReview(id,focusedSubmission,focusedQuery) {
   const [comparison,handoff] = await Promise.all([
     api('/gkv/snapshots/' + id + '/compare'),api('/gkv/snapshots/' + id + '/submissions'),
   ]);
   const {snapshot,matching,previous,current,groups,counts,changes,unbilled,unbilledAtSave,pending} = comparison;
   const selected = handoff.submissions.find(entry => entry.id === focusedSubmission);
   const submissionPanel = gkvSubmissionPanel(id,selected ?
-    [selected,...handoff.submissions.filter(entry => entry !== selected)] : handoff.submissions,selected?.id);
+    [selected,...handoff.submissions.filter(entry => entry !== selected)] : handoff.submissions,selected?.id,focusedQuery);
   const changeLabels = {added:'Hinzugekommen',removed:'Aus dem Arbeitsstand entfallen',revised:'Neue Positionsfassung'};
   const line = item => item ? esc('BEMA ' + item.code + ' · ' + displayDate(item.date)) +
     '<small>Fassung ' + esc(item.version) + ' · ' + esc(gkvPoints(item.pointsTimesTwo)) + ' Punkte</small>' : '—';
@@ -2089,47 +2089,61 @@ const gkvSubmissionLabels = {
   reply:'Antwort dokumentieren',statement:'Abrechnungsbeleg erfassen',void:'Zuordnung aufheben',
 };
 const gkvSubmissionStatus = {
-  send:'Extern eingereicht',receipt:'Eingang bestätigt',query:'Rückfrage offen',
+  send:'Extern eingereicht',receipt:'Eingang bestätigt',query:'Rückfrage erfasst',
   reply:'Antwort dokumentiert',statement:'Abrechnungsbeleg erfasst',void:'Zuordnung aufgehoben',
 };
-function gkvSubmissionPanel(id,submissions,focusedSubmission) {
-  const action = (name,submission='') => button(gkvSubmissionLabels[name],
-    ['gkv-submission',id,name,submission].join(':'),'file');
+function gkvSubmissionPanel(id,submissions,focusedSubmission,focusedQuery) {
+  const action = (name,submission='',query='') => button(gkvSubmissionLabels[name],
+    ['gkv-submission',id,name,submission,query].join(':'),'file');
   return panel('Externe KZV-Einreichungen',
     '<p class="panel-copy">Dokumentieren Sie Übermittlungen aus dem KZV-Serviceportal und ordnen Sie Rückmeldungen der verwendeten Prüffassung zu.</p>' +
-    (submissions.length ? submissions.map(({scope,events,options,openQuery,id:submission}) => {
+    (submissions.length ? submissions.map(({scope,events,options,openQueries,id:submission}) => {
       const head = events.at(-1);
+      const queries = [...openQueries].sort((a,b) => Number(b.id === focusedQuery) - Number(a.id === focusedQuery) ||
+        (a.data.due || '9999').localeCompare(b.data.due || '9999') || a.data.date.localeCompare(b.data.date));
+      const questions = new Map(events.filter(event => event.data.action === 'query').map(event => [event.id,event]));
       return '<details class="qm-review"' + (submission === focusedSubmission ? ' open' : '') + '><summary>' +
         esc(scope.department + ' · ' + displayDate(scope.from) + ' bis ' + displayDate(scope.until)) +
-        ' · ' + esc(gkvSubmissionStatus[head.data.action]) + (openQuery && head.id !== openQuery.id ? ' · Rückfrage offen' : '') + '</summary>' +
+        ' · ' + esc(gkvSubmissionStatus[head.data.action]) +
+        (queries.length ? ' · ' + esc(queries.length === 1 ? '1 offene Rückfrage' : queries.length + ' offene Rückfragen') : '') + '</summary>' +
         detailList([['Externe Abrechnungsdatei',scope.file],['Positionen der Prüffassung',String(scope.positions)],
           ['Fälle der Prüffassung',String(scope.cases)],['BEMA-Punkte der Prüffassung',gkvPoints(scope.pointsTimesTwo)]]) +
-        (openQuery ? '<div class="payer-query"><strong>Offene Rückfrage vom ' + esc(displayDate(openQuery.data.date)) + '</strong>' +
-          (openQuery.data.due ? '<span>Wiedervorlage ' + esc(displayDate(openQuery.data.due)) + '</span>' : '') +
-          '<p class="long-text">' + esc(openQuery.data.note) + '</p></div>' : '') +
+        queries.map(({id:query,data}) => '<section class="payer-query" aria-labelledby="kzv-query-' + esc(query) +
+          '"><strong id="kzv-query-' + esc(query) + '">Offene Rückfrage vom ' + esc(displayDate(data.date)) +
+          (data.reference ? ' · ' + esc(data.reference) : '') + '</strong>' +
+          (data.due ? '<span>Wiedervorlage ' + esc(displayDate(data.due)) + '</span>' : '') +
+          '<p class="long-text">' + esc(data.note) + '</p>' +
+          (state.recovery ? '' : '<div class="actions">' + action('reply',submission,query) + '</div>') + '</section>').join('') +
         table(['Vorgangsdatum','Vorgang','Referenz und Vermerk','Nachweis','Erfassung'],events.map(({id:event,author,data,recorded}) => [
           esc(displayDate(data.date)),esc(gkvSubmissionStatus[data.action]),
-          [data.reference,data.note,data.due && 'Wiedervorlage ' + displayDate(data.due)].filter(Boolean).map(esc).join('<br>'),
+          [data.reference,data.note,data.due && 'Wiedervorlage ' + displayDate(data.due),
+            questions.has(data.query) && 'Antwort auf Rückfrage ' +
+              (questions.get(data.query).data.reference || 'vom ' + displayDate(questions.get(data.query).data.date))]
+            .filter(Boolean).map(esc).join('<br>'),
           data.document ? '<a class="text-link" href="/api/gkv/snapshots/' + id + '/submissions/' + event +
             '/evidence">' + esc(data.document.filename) + '</a>' : '—',esc(author) + '<small>' + esc(timestamp(recorded)) + '</small>',
         ])) + (!state.recovery && options.length ? '<div class="panel-copy actions">' +
-          options.map(name => action(name,submission)).join('') + '</div>' : '') + '</details>';
+          options.filter(name => name !== 'reply').map(name => action(name,submission)).join('') + '</div>' : '') + '</details>';
     }).join('') : empty('Für diese Prüffassung ist noch keine externe Einreichung dokumentiert.')),
   state.recovery ? '' : action('send'));
 }
-async function gkvSubmissionForm(id,action,submission) {
+async function gkvSubmissionForm(id,action,submission,query) {
   const path = '/gkv/snapshots/' + id + '/submissions';
   const {departments,submissions} = await api(path);
   const entry = submissions.find(row => row.id === submission);
   const send = action === 'send';
   if (!send && !entry?.options.includes(action)) throw new Error('Diese Aktion ist inzwischen nicht verfügbar.');
+  const question = entry?.openQueries.find(event => event.id === query);
+  if (action === 'reply' && !question) throw new Error('Diese Rückfrage ist inzwischen nicht mehr offen.');
   const details = send ? select('department','Leistungsbereich',[['','Bitte auswählen'],...gkvDepartments.filter(([key]) => departments.includes(key))]) +
     input('from','Leistungen ab','','date',true) + input('until','Leistungen bis','','date',true) +
     input('filename','Name der externen Abrechnungsdatei','','text',true) : '';
   const dateLabel = action === 'receipt' ? 'Datum der Eingangsbestätigung' :
-    action === 'statement' ? 'Datum des Abrechnungsbelegs' : 'Datum des externen Vorgangs';
-  modal(gkvSubmissionLabels[action],(action === 'receipt' ?
-    '<p>Übernehmen Sie das Datum aus der Eingangsbestätigung der KZV. Eine offene Rückfrage und ihre Wiedervorlage bleiben erhalten.</p>' : '') + grid(details +
+    action === 'statement' ? 'Datum des Abrechnungsbelegs' : action === 'void' ? 'Datum der Aufhebung' : 'Datum des externen Vorgangs';
+  modal(gkvSubmissionLabels[action],(question ? detailList([
+    ['Rückfrage vom',displayDate(question.data.date)],['Referenz der Rückfrage',question.data.reference],['Rückfrage',question.data.note],
+  ]) : '') + (action === 'receipt' ?
+    '<p>Übernehmen Sie das Datum aus der Eingangsbestätigung der KZV. Offene Rückfragen und ihre Wiedervorlagen bleiben erhalten.</p>' : '') + grid(details +
     input('date',dateLabel,state.today,'date',true) +
     input('reference','Externe Referenz','','text',send) +
     (action === 'query' ? input('due','Wiedervorlage','','date') : '') +
@@ -2142,7 +2156,7 @@ async function gkvSubmissionForm(id,action,submission) {
       const {evidence,...values} = serialize(form);
       const file = form.elements.evidence.files[0];
       const document = file ? {...await encodePdfFile(file),title:gkvSubmissionLabels[action]} : undefined;
-      await api(path,'POST',{...values,action,submission,version:entry?.events.at(-1).version,document,
+      await api(path,'POST',{...values,action,submission,query:question?.id,version:entry?.events.at(-1).version,document,
         confirmed:form.elements.confirmed.checked});
       success('Abrechnungsverlauf aktualisiert.');
       await render();
@@ -2150,7 +2164,7 @@ async function gkvSubmissionForm(id,action,submission) {
   dialog.querySelector('[name=evidence]').accept = 'application/pdf,.pdf';
   const dateInput = dialog.querySelector('[name=date]');
   dateInput.max = state.today;
-  if (entry && ['receipt','statement'].includes(action)) dateInput.min = entry.events[0].data.date;
+  if (entry) dateInput.min = action === 'void' ? entry.events.map(event => event.data.date).sort().at(-1) : (question || entry.events[0]).data.date;
 }
 async function gkvCaseView(id) {
   const record = await api('/records/' + id);
@@ -2342,12 +2356,14 @@ function eebReceivedPanel(record,rows) {
   const documents = rows.map(row => {
     const active = proof?.document === row.id;
     const d = row.data;
+    const blocked = !active && (row.proofIssue || !canApply);
     const controls = '<a class="btn" href="/api/eeb/received/' + row.id + '/download">XML-Nutzdaten herunterladen</a>' +
       (!state.recovery && canApply && !active && !row.proofIssue ?
-        button('Externen Nachweis übernehmen','eeb-received-apply:' + record.id + ':' + row.id,'check','primary') : '') +
+        button(proof ? 'Aktiven eEB-Nachweis ersetzen' : 'Externen Nachweis übernehmen',
+          'eeb-received-apply:' + record.id + ':' + row.id,'check','primary') : '') +
       (!state.recovery && active ? button('Zuordnung aufheben','eeb-received-withdraw:' + record.id,'close') : '');
-    return '<details class="qm-review"' + (active ? ' open' : '') + '><summary>' + esc(timestamp(d.created)) +
-      ' · ' + (active ? 'Aktiver Fallnachweis' : 'Empfangene Bescheinigung') + '</summary>' +
+    return '<details class="qm-review eeb-document"' + (active || blocked ? ' open' : '') + '><summary>' +
+      esc(timestamp(d.created)) + ' · ' + (active ? 'Aktiver Fallnachweis' : blocked ? 'Übernahme zurzeit nicht möglich' : 'Empfangene Bescheinigung') + '</summary>' +
       detailList([['Originaldateiname aus KIM',row.sourceFilename],['Nutzdatenversion',d.version],
         ['Versicherte Person',d.first + ' ' + d.last],['Geburtsdatum',displayDate(d.birth)],
         ['Krankenversichertennummer',d.member || 'Fehlt oder in Klärung'],
@@ -2355,12 +2371,13 @@ function eebReceivedPanel(record,rows) {
         ['Zeitraum in diesem Fall',eebPeriodLabel(row.period)],
         ['Import',timestamp(row.importedAt) + ' · ' + row.importedBy + ' · Fallfassung ' + row.caseVersion],
         ...(active ? [['KIM-Eingang',displayDate(proof.receivedOn)],['Extern geprüft am',timestamp(proof.checkedAt)]] : [])]) +
-      (row.proofIssue ? '<p class="panel-copy">' + esc(row.proofIssue) + '</p>' : '') +
+      (row.proofIssue ? '<p class="eeb-notice" role="status">' + esc(row.proofIssue) + '</p>' : '') +
+      (!active && !canApply ? '<p class="eeb-notice" role="status">Im Fall ist bereits ein anderer geprüfter Versicherungsnachweis hinterlegt. Prüfen Sie diesen Nachweis im Fall, bevor Sie eine eEB übernehmen.</p>' : '') +
       '<div class="panel-copy actions">' + controls + '</div></details>';
   }).join('');
   const withdrawal = record.data.eebWithdrawal;
   return panel('Extern empfangene Ersatzbescheinigungen',
-    '<p class="panel-copy">Importieren Sie die XML-Nutzdaten aus dem externen KIM-System. Nach der Prüfung im KIM-System können Sie die Bescheinigung als Nachweis zum Fall übernehmen.</p>' +
+    '<p class="panel-copy">Importieren Sie die XML-Nutzdaten aus dem externen KIM-System. Die Übernahme als Fallnachweis setzt die externe Prüfung von Absender, Signatur und Nutzdaten voraus.</p>' +
     (withdrawal ? '<p class="panel-copy">Letzte Aufhebung am ' + esc(displayDate(withdrawal.date)) + ' · ' + esc(withdrawal.reason) + '</p>' : '') +
     (documents || empty('Für diesen Fall wurde noch keine extern empfangene Ersatzbescheinigung importiert.')),
     state.recovery ? '' : button('Empfangene eEB importieren','eeb-received-import:' + record.id + ':' + record.version,'plus'));
@@ -2368,7 +2385,8 @@ function eebReceivedPanel(record,rows) {
 
 function eebReceivedForm(id,version) {
   modal('Empfangene eEB importieren',
-    '<p>Wählen Sie die aus dem externen KIM-System exportierten XML-Nutzdaten und geben Sie den Dateinamen der signierten Ausgangsdatei der Krankenkasse ein.</p>' +
+    '<p>Wählen Sie die aus dem externen KIM-System exportierten XML-Nutzdaten bis 1 MiB. Geben Sie zusätzlich den vollständigen Namen der signierten Originaldatei aus KIM ein.</p>' +
+    '<p>Der Import prüft die Zuordnung zum Fall. Absender und Signatur prüfen Sie im externen KIM-System, bevor Sie die Bescheinigung als Nachweis übernehmen.</p>' +
     (state.demo ? '<p>Verwenden Sie in der Demo ausschließlich Beispieldaten.</p>' : '') +
     '<label>XML-Nutzdaten<input type="file" name="file" accept=".xml,application/xml,text/xml" required></label>' +
     input('filename','Originaldateiname aus KIM (.p7s)','','text',true),'XML zum Fall ablegen',async form => {
@@ -2390,8 +2408,14 @@ async function applyReceivedEeb(id,document) {
   if (row.proofIssue) throw new Error(row.proofIssue);
   const [mainPayer,billingPayer] = row.data.insurer;
   modal('Externen eEB-Nachweis übernehmen','<p>' + esc(row.data.first + ' ' + row.data.last) + ' · ' + esc(record.data.title) + '</p>' +
+    (record.data.eebEvidence ? '<p class="eeb-form-notice">Dieser Nachweis ersetzt die derzeit aktive eEB im Fall. Die bisherige Bescheinigung bleibt in der Liste erhalten.</p>' : '') +
+    '<div class="eeb-comparison"><section><h3>Aktuell im Abrechnungsfall</h3>' +
+    detailList([['Kostenträger',record.data.payer || 'Nicht angegeben'],['Haupt-IK',record.data.ik || 'Nicht angegeben'],
+      ['Versichertennummer',record.data.member || 'Nicht angegeben']]) + '</section><section><h3>Angaben aus der eEB</h3>' +
     detailList([['Hauptkostenträger',mainPayer.name + ' · ' + mainPayer.ik],
-      ...(billingPayer ? [['Abrechnender Kostenträger',billingPayer.name + ' · ' + billingPayer.ik]] : [])]) +
+      ...(billingPayer ? [['Abrechnender Kostenträger',billingPayer.name + ' · ' + billingPayer.ik]] : []),
+      ['Versichertennummer',row.data.member],['Bescheinigter Fallzeitraum',eebPeriodLabel(row.period)]]) + '</section></div>' +
+    '<p>Gleichen Sie die Angaben mit dem extern geprüften Nachweis und dem Abrechnungsfall ab. Die Angaben aus der eEB werden bei der Übernahme im Fall hinterlegt.</p>' +
     grid(input('receivedOn','KIM-Eingangsdatum','','date',true) +
       input('coverageFrom','Bestätigter Zeitraum ab',row.period.from,'date',true) +
       input('coverageUntil','Bestätigter Zeitraum bis',row.period.until,'date',true) +
@@ -2403,10 +2427,14 @@ async function applyReceivedEeb(id,document) {
     'Versicherungsnachweis übernehmen',async form => {
       await api(path + '/action','POST',{...serialize(form),version:record.version,document,action:'apply',ik:mainPayer.ik,
         confirmed:form.elements.confirmed.checked,mainIkConfirmed:form.elements.mainIkConfirmed?.checked === true});
+      success('Der eEB-Nachweis wurde im Abrechnungsfall hinterlegt.');
       return () => render();
     });
   const form = dialog.querySelector('form');
+  form.elements.confirmed.required = true;
   if (form.elements.mainIkConfirmed) form.elements.mainIkConfirmed.required = true;
+  form.elements.receivedOn.min = visitDate(row.data.created);
+  form.elements.receivedOn.max = state.today;
   for (const field of [form.elements.coverageFrom,form.elements.coverageUntil]) {
     field.min = row.period.from;
     field.max = row.period.until;
@@ -2418,6 +2446,7 @@ async function withdrawReceivedEeb(id) {
   modal('eEB-Zuordnung aufheben','<p>Der Versicherungsnachweis des Falls wird wieder als ausstehend geführt. Der bisherige Nachweis bleibt im Fallverlauf erhalten.</p>' +
     area('reason','Grund für die Aufhebung',''),'Zuordnung aufheben',async form => {
       await api('/gkv/cases/' + id + '/eeb-received/action','POST',{...serialize(form),action:'withdraw',version:row.version});
+      success('Die eEB-Zuordnung wurde aufgehoben.');
       return () => render();
     });
 }
@@ -2453,6 +2482,7 @@ function eebTestForm(id,version) {
       success(result.existing ? 'Die eEB-Testdatei ist diesem Fall bereits zugeordnet.' : 'eEB-Testdatei zur Fallfassung abgelegt.');
       await render();
     });
+  dialog.querySelector('[name="synthetic"]').required = true;
 }
 async function gkvServiceView(row) {
   const d = row.data;
@@ -3031,6 +3061,7 @@ async function editEebQr() {
       success('KIM-Adresse aktualisiert.');
       await render();
     });
+  dialog.querySelector('[name=address]').maxLength = 254;
 }
 const ebzDownload = id => '<a class="text-link" href="/api/ebz/' + id + '/download">XML herunterladen</a>';
 const dsnActions = {delivered:'Zugestellt',failed:'Zustellung fehlgeschlagen',delayed:'Zustellung verzögert',
@@ -8509,7 +8540,7 @@ async function runAction(action, target) {
     case 'gkv-note-case-new': await gkvFromTreatment(a,true); break;
     case 'gkv-note-picker': await gkvTreatmentPicker(a); break;
     case 'gkv-note-link': await gkvTreatmentPicker(null,a); break;
-    case 'gkv-submission': await gkvSubmissionForm(a,b,c); break;
+    case 'gkv-submission': await gkvSubmissionForm(a,b,c,d); break;
     case 'gkv-snapshot': {
       const work = await api('/gkv/' + a);
       if (!work.active || work.pending) throw new Error('Der Quartalsstand hat inzwischen offene Prüfhinweise. Laden Sie die Übersicht erneut.');
@@ -8881,7 +8912,7 @@ async function render() {
       reprocessing:() => reprocessingList(a,b ? Number(b) : 0),batch:() => reprocessingView(a),
       'reprocessing-find':() => reprocessingList('all',b ? Number(b) : 0,decodeURIComponent(a || '')),
       'reprocessing-access':reprocessingAccessView,'dicom-series':() => radiographSeriesView(a),
-      gkv:() => gkvQuarter(a),gkvcase:() => gkvCaseView(a),'gkv-review':() => gkvSnapshotReview(a,b),
+      gkv:() => gkvQuarter(a),gkvcase:() => gkvCaseView(a),'gkv-review':() => gkvSnapshotReview(a,b,c),
       plans:() => recordsPage('plan','Behandlungspläne','Kostenvoranschläge, Mehrkostenvereinbarungen und Heil- und Kostenpläne.',
         (clinical() ? button('HKP anlegen','add:plan','plus','primary') + button('Kostenvoranschlag anlegen','kva-new','plus') +
           button('Mehrkostenvereinbarung anlegen','mkv-new','plus') : '')),

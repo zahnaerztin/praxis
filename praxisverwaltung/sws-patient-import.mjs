@@ -51,10 +51,20 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'L006') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    check(fields.slice(7).every(field => field === ''), 'Ein PSI-Satz enthält überzählige Angaben.');
+    fields.length = Math.min(fields.length, 7);
+    while (fields.length < 7) fields.push('');
+    const findingDate = date(fields[0]);
+    check(findingDate && fields.slice(1).every(code => /^(?:[0-4]\*?|x)?$/.test(code)),
+      'Ein PSI-Satz enthält ein ungültiges Datum oder einen ungültigen Sextantenbefund.');
+    return {recordType,date:findingDate,sextants:fields.slice(1).map((code,index) => ({id:`S${index+1}`,code})),fields};
+  }
   if (recordType === 'L002') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     while (fields.length > 4 && fields.at(-1) === '') fields.pop();
@@ -75,7 +85,7 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
-  return event.recordType === 'L002' ? ['L002',event.fields,occurrence] : [event.fields,occurrence];
+  return ['L002','L006'].includes(event.recordType) ? [event.recordType,event.fields,occurrence] : [event.fields,occurrence];
 }
 function patientKeyFormat([kind,min,max,length]) {
   if (kind === 'n' && /^\d+$/.test(min) && /^\d+$/.test(max) && BigInt(min) <= BigInt(max)) {
@@ -126,7 +136,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
       historyScope=false;
     }
     if (code[0]!=='S' && code[0]!=='X') current=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code==='L000' || code==='L001' || code==='L002'))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code==='L000' || code==='L001' || code==='L002' || code==='L006'))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -179,12 +189,12 @@ function createSwsParser(name, billingNumber, historyMatch) {
       check(historyScope,'Ein Leistungssatz steht außerhalb eines zugeordneten Patientenblocks.');
       serviceCount++;
       if (historySelected) {
-        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Leistungssätze.', 413);
+        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.', 413);
         history.push({line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')});
       }
-    } else if (code==='L002') {
-      check(historyScope,'Ein Befundsatz steht außerhalb eines zugeordneten Patientenblocks.');
-      findingCount++;
+    } else if (code==='L002' || code==='L006') {
+      check(historyScope, code==='L002' ? 'Ein Befundsatz steht außerhalb eines zugeordneten Patientenblocks.' : 'Ein PSI-Satz steht außerhalb eines zugeordneten Patientenblocks.');
+      if (code==='L002') findingCount++;
       if (historySelected) {
         check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.', 413);
         history.push({line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')});

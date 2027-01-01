@@ -376,7 +376,7 @@ function overview(archive,files) {
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',kfoPlanFields],
     ['swshistory',data => valueHtml({
-      'Leistungen aus Altsystem':data.events.filter(event => event.recordType !== 'L002').map(event => ({
+      'Leistungen aus Altsystem':data.events.filter(event => !event.recordType).map(event => ({
         'Leistungsdatum':event.date,'Bezeichnung im Altsystem':event.code,'Zahnangaben':event.teeth,
         'Flächenangaben':event.surfaces,'Anzahl':event.quantity,'Bemerkungen':event.remarks,
       })),
@@ -384,6 +384,10 @@ function overview(archive,files) {
         'Befunddatum':event.date,'Zahnstein':event.calculus === 'j' ? 'Ja' : event.calculus === 'n' ? 'Nein' : 'Ohne Angabe',
         'Mundkrankheit':event.oralDisease === 'j' ? 'Ja' : event.oralDisease === 'n' ? 'Nein' : 'Ohne Angabe',
         'Weiterer Befund':event.remarks,'Positionen und Originalsymbole':event.findings.map(({position,symbol}) => position + ' ' + symbol),
+      })),
+      'PSI aus Altsystem':data.events.filter(event => event.recordType === 'L006').map(event => ({
+        'Befunddatum':event.date,'Originalwerte nach Sextant':event.sextants.map(({id,code}) =>
+          id + ' · ' + (code === 'x' ? 'x (zahnlos)' : code || 'Ohne Angabe')),
       })),
       'Zeichensatz der Originalzeilen in Akte.json':data.format?.encoding,
       'Abschlusszählung':data.hasClosingCounts ? 'Vorhanden' : 'Im Export fehlt die Abschlusszählung',

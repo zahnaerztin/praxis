@@ -17,6 +17,7 @@ const bytes = lines => Buffer.from([...header,...lines,
 const patientFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980']);
 const service = i => `L001 02012020^${i}^ZA^1^e^KN01^16^mo^^^^^^^^^Fiktive Notiz ${i}`;
 const finding = 'L002 02012020^j^n^Fiktiver Befund^16c^54m^01G^19q';
+const psi = 'L006 04012020^0^1*^x^^3^4*';
 const historyFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
   // Die Nachbarschaft zum Stammsatz darf nicht als Zuordnung dienen.
   'L000 2',service('FREMD'),'L002 02012020^n^n^Fremder Befund^16x',
@@ -186,6 +187,60 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const afterMany = new DatabaseSync(database,{readOnly:true});
   try { assert.deepEqual(afterMany.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
   finally { afterMany.close(); }
+  const psiFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
+    'L000 2','L006 04012020^4^4^4^4^4^4','L000 1',psi]);
+  const invalidPsi = Buffer.from(psiFile.toString('latin1').replace('^1*^x','^5^x'),'latin1');
+  await preview(invalidPsi,admin,400);
+  const psiPreview = (await preview(psiFile)).result;
+  assert.equal(psiPreview.total,1);
+  assert.equal(psiPreview.psiCount,1);
+  const psiEvent = psiPreview.events[0];
+  assert.equal(psiEvent.recordType,'L006');
+  assert.equal(psiEvent.date,'2020-01-04');
+  assert.deepEqual(psiEvent.sextants,['0','1*','x','','3','4*'].map((code,index) => ({id:'S' + (index+1),code})));
+  const psiImported = (await request(base,{cookie:admin,body:{draft:psiPreview.id,token:psiPreview.token,confirmed:true}})).result;
+  assert.equal(psiImported.created,1);
+  const psiBatch = (await request(`${base}/${psiImported.id}?page=1`,{cookie:clinical})).result;
+  assert.equal(psiBatch.psiCount,1);
+  assert.deepEqual(psiBatch.events,[psiEvent]);
+  const psiIndex = (await request(base,{cookie:clinical})).result;
+  assert.equal(psiIndex.batches.find(item => item.id === psiImported.id).psiCount,1);
+  const psiPath = `patients/${patient}/sws-psi?page=1`;
+  const psiList = (await request(psiPath,{cookie:clinical})).result;
+  assert.equal(psiList.total,1);
+  assert.equal(psiList.page,1);
+  assert.equal(psiList.pages,1);
+  assert.deepEqual(psiList.events,[{id:psiImported.id,...psiEvent}]);
+  assert.equal((await request(psiPath,{cookie:admin})).result.total,1);
+  for (const cookie of [office,portal]) await request(psiPath,{cookie,status:403});
+  assert.equal((await request(`patients/${otherPatient}/sws-psi?page=1`,{cookie:clinical})).result.total,0);
+  await request(`patients/${patient}/sws-psi?page=0`,{cookie:clinical,status:400});
+  const afterPsi = new DatabaseSync(database,{readOnly:true});
+  try { assert.deepEqual(afterPsi.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
+  finally { afterPsi.close(); }
+  const psiZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(psiZip.status,200);
+  const psiFiles = unzipSync(new Uint8Array(await psiZip.arrayBuffer()));
+  const psiArchive = JSON.parse(new TextDecoder().decode(psiFiles['Akte.json']));
+  const psiOriginal = psiArchive.entries.find(entry => entry.id === psiImported.id).versions[0].data.events[0];
+  assert.equal(Buffer.from(psiOriginal.raw,'base64').toString('latin1'),psi);
+  const repeatedPsi = (await preview(psiFile)).result;
+  assert.equal(repeatedPsi.total,0);
+  assert.equal(repeatedPsi.duplicates,1);
+  const psiPagesFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',
+    ...Array.from({length:30},(_,i) => `L006 05012020^${['0','1','2','3','4','1*'][Math.floor(i/5)]}^${i%5}^x^^3^4*`)]);
+  const psiPagesPreview = (await preview(psiPagesFile)).result;
+  assert.equal(psiPagesPreview.psiCount,30);
+  await request(base,{cookie:admin,body:{draft:psiPagesPreview.id,token:psiPagesPreview.token,confirmed:true}});
+  const psiFirst = (await request(psiPath,{cookie:clinical})).result;
+  const psiLast = (await request(`patients/${patient}/sws-psi?page=2`,{cookie:clinical})).result;
+  assert.equal(psiFirst.total,31);
+  assert.equal(psiFirst.pages,2);
+  assert.equal(psiFirst.events.length,30);
+  assert.equal(psiLast.events.length,1);
+  const afterPsiPages = new DatabaseSync(database,{readOnly:true});
+  try { assert.deepEqual(afterPsiPages.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
+  finally { afterPsiPages.close(); }
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});
@@ -195,6 +250,8 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     assert.ok(tables.some(({name}) => backup.prepare(`SELECT count(*) AS n FROM "${name.replaceAll('"','""')}"`).get().n > 0));
     const saved = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(result.id).data);
     assert.equal(Buffer.from(saved.events.find(event => event.recordType === 'L002').raw,'base64').toString('latin1'),finding);
+    const savedPsi = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(psiImported.id).data);
+    assert.equal(Buffer.from(savedPsi.events[0].raw,'base64').toString('latin1'),psi);
   } finally { backup.close(); }
   const corrupted = new DatabaseSync(archive);
   try {

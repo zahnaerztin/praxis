@@ -198,6 +198,7 @@ function kfoPlanFields(data) {
   const pointsByCriterion = score => Object.fromEntries(Object.entries(score)
     .filter(([criterion]) => criterion !== 'extra3').map(([criterion,points]) => ['Kriterium ' + criterion,points + ' Punkte']));
   const assessment120 = kfo120Assessment(clinical.lower120);
+  const otherFindings = Object.entries(clinical.otherFindings || {});
   const biteRows = (rows = [],catalog) => rows.map(({code,teeth,tenths,text,unilateral}) => ({
     'Kennzeichen':code + ' · ' + (catalog[code]?.label || code),
     ...(teeth?.length ? {'Zähne':teeth.join(', ')} : {}),
@@ -222,6 +223,8 @@ function kfoPlanFields(data) {
       return {'Bereich':description(kfoFindingGroups,group),'Kennzeichen':code + ' · ' + (kfoToothOptions[kind]?.[code] || code),
         'Zähne':teeth.join(', ')};
     }),
+    'Sonstige Angaben':otherFindings.length ? Object.fromEntries(otherFindings.map(([group,text]) =>
+      [group === 'devices' ? 'Geräte' : description(kfoFindingGroups,group),text])) : '',
     'Bisslage (Diagnose)':biteRows(clinical.biteFindings,kfoBiteDiagnosis),
     'Bisslage (Therapie)':biteRows(clinical.biteTherapy,kfoBiteTherapy),
     'Geräte':descriptions(kfoDevices,clinical.devices),

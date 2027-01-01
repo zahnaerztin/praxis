@@ -52,6 +52,10 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
       {code:'99',text:'Fiktiver ergänzender Bissbefund'}],
     biteTherapy:[{code:'05',teeth:['11']},{code:'08'},{code:'99',text:'Fiktives ergänzendes Therapieziel'}],
     quarters:12,totalCents:300000,laborCents:50000};
+  const otherFindings = {anamnesis:'Fiktive Anamnese & Ergänzung',diagnosisUpper:'Fiktiver Befund OK',
+    diagnosisLower:'Fiktiver Befund UK',therapyUpper:'Fiktives Therapieziel OK',therapyLower:'Fiktives Therapieziel UK',
+    devices:'Fiktives Gerät'};
+  const clinicalWithOther = {...clinical,otherFindings};
   const common = {synthetic:true,patientAgreement:true,payerId:'100000001',billingNumber:'030000001',
     dentistNumber:'000000191',dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',
     practicePhone:'030 000000',patientStreet:'Musterweg',patientHouse:'2',patientPostal:'10115',
@@ -90,6 +94,12 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     await call(plansPath,{...form,clinical:{...clinical,biteTherapy:[{code:'05'}]}},400);
     await call(plansPath,{...form,clinical:{...clinical,biteTherapy:[{code:'99'}]}},400);
     await call(plansPath,{...form,clinical:{...clinical,biteTherapy:[{code:'08'},{code:'08'}]}},400);
+    for (const [group,text] of Object.entries(otherFindings)) {
+      assert.ok(text);
+      await call(plansPath,{...form,clinical:{...clinical,otherFindings:{[group]:''}}},400);
+      await call(plansPath,{...form,clinical:{...clinicalWithOther,otherFindings:{...otherFindings,[group]:'x'.repeat(601)}}},400);
+    }
+    await call(plansPath,{...form,clinical:{...clinical,otherFindings:{unknown:'Fiktiv'}}},400);
     const rightNormal = await call(plansPath,{...form,title:'Fiktiver Gegenbefund',
       clinical:{...clinical,biteFindings:[{code:'32'},{code:'41'}]}});
     assert.ok(rightNormal.id);
@@ -121,7 +131,7 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     assert.ok(retainer126Only.id);
     await call(plansPath,{...form,kigEvidence:''},400);
     await call(plansPath,{...form,plannedStart:'2030-01-05'},422);
-    const plan = await call(plansPath,form);
+    const plan = await call(plansPath,{...form,clinical:clinicalWithOther});
     const path = 'ebz/kfo/' + plan.id;
     const firstReview = (await call('kfo/plans/' + plan.id)).testReview;
     assert.equal(firstReview.payer.name,'Musterkasse');
@@ -158,6 +168,13 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     assert.match(xml,/<kfoa:Bisslagekennzeichen>42<\/kfoa:Bisslagekennzeichen>/);
     assert.match(xml,/<kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Diagnose>Fiktiver ergänzender Bissbefund<\/kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Diagnose>/);
     assert.match(xml,/<kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Therapie>Fiktives ergänzendes Therapieziel<\/kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Therapie>/);
+    for (const [element,codeField,text] of [['Anamnese','Anamnesekennzeichen','Fiktive Anamnese &amp; Ergänzung'],
+      ['Diagnose','Diagnosekennzeichen','Fiktiver Befund OK'],['Diagnose','Diagnosekennzeichen','Fiktiver Befund UK'],
+      ['Therapie','Therapiekennzeichen','Fiktives Therapieziel OK'],['Therapie','Therapiekennzeichen','Fiktives Therapieziel UK'],
+      ['Geraet','Geraetekennzeichen','Fiktives Gerät']]) {
+      assert.ok(xml.includes('<kfoa:' + codeField + '>99</kfoa:' + codeField + '><kfoa:Zusaetzliche_Erlaeuterung_' +
+        element + '>' + text + '</kfoa:Zusaetzliche_Erlaeuterung_' + element + '>'));
+    }
     const detail = await call('kfo/plans/' + plan.id);
     assert.equal(detail.plan.id,plan.id);
     assert.ok(detail.applications.some(item => item.id === saved.id));
@@ -171,7 +188,8 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     const changed = response(saved.orderNumber,schema,date,ebzQuarter,'25','1','11:00:00').replace('Zuschuss_KFO>80','Zuschuss_KFO>90');
     assert.equal((await call('ebz/replies',changed)).entry,saved.id);
     assert.deepEqual((await call('ebz/' + saved.id)).replies[0].message.kfoApproval,{percent:90,fromQuarter:ebzQuarter});
-    const updated = await call('kfo/plans/' + plan.id,{...form,version:plan.version,title:'Überarbeiteter fiktiver KFO-Plan'},200,team,'PUT');
+    const updated = await call('kfo/plans/' + plan.id,{...form,version:plan.version,title:'Überarbeiteter fiktiver KFO-Plan',
+      clinical:{...clinicalWithOther,otherFindings:{...otherFindings,diagnosisUpper:'Korrigierter fiktiver Befund OK'}}},200,team,'PUT');
     assert.equal(updated.version,plan.version+1);
     await call(path,{...input,version:updated.version},409);
     assert.equal(await call('ebz/' + saved.id + '/download'),xml);

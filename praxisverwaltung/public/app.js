@@ -8388,6 +8388,7 @@ async function ebzCptForm(id,previousId = '') {
   sync();
 }
 const kfoKig = 'D4 D5 O3 O4 O5 T3 E3 E4 K3 K4 P3 P4 U4 B4 S4 S5 M4 M5 A5'.split(' ');
+const kfoOtherFields = [['anamnesis','Anamnese'],['diagnosisUpper','Diagnose Oberkiefer'],['diagnosisLower','Diagnose Unterkiefer'],['therapyUpper','Therapie Oberkiefer'],['therapyLower','Therapie Unterkiefer'],['devices','Gerät']];
 const kfoKigLabels = {A:'Kraniofaziale Anomalie',U:'Zahnunterzahl',S:'Durchbruchstörung',D:'Sagittale Stufe distal',M:'Sagittale Stufe mesial',O:'Vertikale Stufe offen',T:'Vertikale Stufe tief',B:'Bukkal-/Lingualokklusion',K:'Kreuzbiss',E:'Kontaktpunktabweichung / Engstand',P:'Platzmangel'};
 
 
@@ -8421,6 +8422,7 @@ function renderKfoPlan(d) {
       (kfoFindingOptions(item.group)[item.code] || item.code) + ' · Zähne ' + item.teeth.join(', ')).join('; ') || 'Keine'],
     ['Bisslage-Diagnose',(c.biteFindings || []).map(item => kfoBiteLabel(item,kfoBiteDiagnosis)).join('; ') || 'Keine'],
     ['Bisslage-Therapie',(c.biteTherapy || []).map(item => kfoBiteLabel(item,kfoBiteTherapy)).join('; ') || 'Keine'],
+    ...kfoOtherFields.filter(([key]) => c.otherFindings?.[key]).map(([key,label]) => ['Sonstiges · ' + label,c.otherFindings[key]]),
     ['Voraussichtliche Quartale',c.quarters],['Gesamtkosten',money(c.totalCents)],['Material- und Laborkosten',c.laborCents == null ? 'Keine Angabe' : money(c.laborCents)]]);
 }
 async function kfoPlanView(id) {
@@ -8501,11 +8503,17 @@ async function kfoPlanForm(caseId,id = '') {
     score120 +
     '<fieldset class="plan-part"><legend>Zusätzliche diagnostische BEMA-Leistungen</legend><p>Nicht geplante Leistungen leer lassen. Modellanalyse 117: je Modellpaar nach BEMA 7a, auch bei bereits dokumentierter Modellherstellung. Weitere Leistungen und Ausnahmesituationen werden hier noch nicht abgebildet.</p>' +
       grid(kfoServices.filter(([code]) => !['126a','127a'].includes(code)).map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</fieldset>' +
+    '<details class="plan-part"' + (Object.values(c.otherFindings || {}).some(Boolean) ? ' open' : '') + '><summary>Sonstige Angaben ergänzen</summary>' +
+      '<p>Nur ausfüllen, wenn die verfügbaren Schlüssel den Befund oder die Planung nicht passend beschreiben. Pro Bereich ist eine Erläuterung ohne Zeilenumbruch möglich.</p>' +
+      grid(kfoOtherFields.map(([key,label]) => area('other-' + key,'Sonstiges · ' + label,c.otherFindings?.[key] || '',false)).join('')) + '</details>' +
     grid(input('quarters','Voraussichtliche Behandlungsdauer in Quartalen',c.quarters || '','number',true) +
       input('total','Gesamtkosten in Euro',c.totalCents ? (c.totalCents / 100).toFixed(2) : '','number',true) +
       input('labor','Material- und Laborkosten in Euro (optional)',c.laborCents ? (c.laborCents / 100).toFixed(2) : '','number')),
     'Plan speichern',async form => {
       const values = serialize(form), picked = name => [...form.querySelectorAll('input[name="' + name + '"]:checked')].map(field => field.value);
+      for (const [key,label] of kfoOtherFields) {
+        if (/[\r\n]/.test(form.elements['other-' + key].value)) throw new Error('Sonstiges · ' + label + ': Bitte entfernen Sie die Zeilenumbrüche. Ihr Text bleibt im Feld erhalten.');
+      }
       const score = name => form.elements[name + 'Enabled'].checked ? Object.fromEntries([1,2,3,4,5].map(i => [i,Number(form.elements[name + i].value)])) : null;
       if (form.elements.lower120Enabled.checked && form.elements.lower120extra3.value &&
           form.elements.lower120extra3.value === form.elements.lower1203.value) {
@@ -8570,7 +8578,9 @@ async function kfoPlanForm(caseId,id = '') {
         upper119:score('upper119'),lower119:score('lower119'),lower120:form.elements.lower120Enabled.checked ? {
           ...Object.fromEntries([1,2,3,4].map(i => [i,Number(form.elements['lower120' + i].value)])),
           extra3:form.elements.lower120extra3.value ? Number(form.elements.lower120extra3.value) : null} : null,
-        services,toothFindings,biteFindings,biteTherapy,quarters:Number(values.quarters),totalCents:Math.round(Number(values.total)*100),
+        services,toothFindings,biteFindings,biteTherapy,
+        otherFindings:Object.fromEntries(kfoOtherFields.map(([key]) => [key,form.elements['other-' + key].value.trim()]).filter(([,value]) => value)),
+        quarters:Number(values.quarters),totalCents:Math.round(Number(values.total)*100),
         laborCents:values.labor ? Math.round(Number(values.labor)*100) : null};
       const payload = {title:values.title,date:values.date,plannedStart:values.plannedStart,kigEvidence:values.kigEvidence,clinical};
       const saved = id ? await api('/kfo/plans/' + id,'PUT',{...payload,version:plan.version}) :
@@ -8581,6 +8591,7 @@ async function kfoPlanForm(caseId,id = '') {
   const form = dialog.querySelector('form');
   form.elements.kigConfirmed.required = true;
   form.elements.kigEvidence.maxLength = 1500;
+  for (const [key] of kfoOtherFields) form.elements['other-' + key].maxLength = 600;
   const syncRetainer = () => {
     const field = form.elements.retainer,previous = field.value;
     const allowed = form.elements.lowerKig.value === 'E3' ? '17' : form.elements.lowerKig.value === 'E4' ? '18' : '';

@@ -114,6 +114,12 @@ function biteDetails(value,catalog,label) {
   }
   return result;
 }
+function otherDetails(value) {
+  check(value && typeof value === 'object' && !Array.isArray(value),'Die sonstigen KFO-Angaben sind ungültig.');
+  const keys = ['anamnesis','diagnosisUpper','diagnosisLower','therapyUpper','therapyLower','devices'];
+  check(Object.keys(value).every(key => keys.includes(key)),'Die sonstigen KFO-Angaben enthalten einen unbekannten Bereich.');
+  return Object.fromEntries(Object.entries(value).map(([key,text]) => [key,ebzValue(text,'Sonstige KFO-Angabe',600)]));
+}
 export function prepareKfoPlan(input) {
   check(input && typeof input === 'object','Der KFO-Behandlungsplan fehlt.');
   const kig = one(input.kig,kigCodes,'KIG-Einstufung');
@@ -123,17 +129,19 @@ export function prepareKfoPlan(input) {
   const toothFindings = toothDetails(input.toothFindings ?? []);
   const biteFindings = biteDetails(input.biteFindings ?? [],kfoBiteDiagnosis,'Bisslage-Diagnose');
   const biteTherapy = biteDetails(input.biteTherapy ?? [],kfoBiteTherapy,'Bisslage-Therapie');
+  const otherFindings = otherDetails(input.otherFindings === undefined ? {} : input.otherFindings);
   const anamnesis = selection(input.anamnesis,anamneseCodes,'Anamnese');
   const diagnosisUpper = selection(input.diagnosisUpper,diagnosisCodes,'Diagnose Oberkiefer');
   const diagnosisLower = selection(input.diagnosisLower,diagnosisCodes,'Diagnose Unterkiefer');
   const therapyUpper = selection(input.therapyUpper,therapyCodes,'Therapie Oberkiefer');
   const therapyLower = selection(input.therapyLower,therapyCodes,'Therapie Unterkiefer');
-  check(anamnesis.length || toothFindings.some(row => row.group === 'anamnesis'),'Wählen Sie mindestens eine Anamneseangabe.');
-  check(diagnosisUpper.length || diagnosisLower.length || biteFindings.length || toothFindings.some(row => row.group.startsWith('diagnosis')),
+  check(anamnesis.length || otherFindings.anamnesis || toothFindings.some(row => row.group === 'anamnesis'),'Wählen Sie mindestens eine Anamneseangabe.');
+  check(diagnosisUpper.length || diagnosisLower.length || otherFindings.diagnosisUpper || otherFindings.diagnosisLower || biteFindings.length || toothFindings.some(row => row.group.startsWith('diagnosis')),
     'Wählen Sie mindestens eine Diagnose.');
-  check(therapyUpper.length || therapyLower.length || biteTherapy.length || toothFindings.some(row => row.group.startsWith('therapy')),
+  check(therapyUpper.length || therapyLower.length || otherFindings.therapyUpper || otherFindings.therapyLower || biteTherapy.length || toothFindings.some(row => row.group.startsWith('therapy')),
     'Wählen Sie mindestens ein Therapieziel.');
-  const devices = selection(input.devices,deviceCodes,'Geräte',true);
+  const devices = selection(input.devices,deviceCodes,'Geräte');
+  check(devices.length || otherFindings.devices,'Wählen oder beschreiben Sie mindestens ein Gerät.');
   check(!devices.includes('17') || lowerKig === 'E3','Frontzahnretainer 17 setzt den bestätigten Unterkieferbefund E3 voraus.');
   check(!devices.includes('18') || lowerKig === 'E4','Frontzahnretainer 18 setzt den bestätigten Unterkieferbefund E4 voraus.');
   const upper119 = score(input.upper119,'BEMA 119 Oberkiefer'),lower119 = score(input.lower119,'BEMA 119 Unterkiefer');
@@ -147,15 +155,19 @@ export function prepareKfoPlan(input) {
   const laborCents = input.laborCents === '' || input.laborCents === null || input.laborCents === undefined ? null :
     integer(input.laborCents,'Material- und Laborkosten in Cent',1,9999999);
   check(laborCents === null || laborCents <= totalCents,'Material- und Laborkosten dürfen die Gesamtkosten nicht übersteigen.');
-  return {kig,lowerKig,kigConfirmed:true,anamnesis,diagnosisUpper,diagnosisLower,therapyUpper,therapyLower,toothFindings,biteFindings,biteTherapy,
+  return {kig,lowerKig,kigConfirmed:true,anamnesis,diagnosisUpper,diagnosisLower,therapyUpper,therapyLower,toothFindings,biteFindings,biteTherapy,otherFindings,
     devices,upper119,lower119,lower120,services,quarters,totalCents,laborCents};
 }
 function findingGroup(clinical,key,name,item,field) {
-  const rows = [...clinical[key].map(code => ({code})),...clinical.toothFindings.filter(row => row.group === key)];
+  const rows = [...clinical[key].map(code => ({code})),...clinical.toothFindings.filter(row => row.group === key),
+    ...(clinical.otherFindings[key] ? [{code:'99',text:clinical.otherFindings[key]}] : [])];
   if (!rows.length) return '';
-  return block('kfoa',name,rows.sort((a,b) => a.code.localeCompare(b.code)).map(({code,teeth}) => block('kfoa',item,[
+  const explanation = key === 'anamnesis' ? 'Zusaetzliche_Erlaeuterung_Anamnese' : key.startsWith('diagnosis') ?
+    'Zusaetzliche_Erlaeuterung_Diagnose' : 'Zusaetzliche_Erlaeuterung_Therapie';
+  return block('kfoa',name,rows.sort((a,b) => a.code.localeCompare(b.code)).map(({code,teeth,text}) => block('kfoa',item,[
     tag('kfoa',field,code),
     ...(teeth ? [block('kfoa','Zahnangaben',teeth.map(tooth => tag('kfoa','Zahnangabe',tooth)))] : []),
+    ...(text ? [tag('kfoa',explanation,text)] : []),
   ])));
 }
 function biteGroup(rows,therapy = false) {
@@ -211,7 +223,11 @@ export function buildEbzTestKfo({source,patient,practice,input,now}) {
         findingGroup(c,'therapyLower','Unterkiefer','Therapie','Therapiekennzeichen'),
         biteGroup(c.biteTherapy,true),
       ]),
-      block('kfoa','Verwendete_Geraete',c.devices.map(code => block('kfoa','Geraet',[tag('kfoa','Geraetekennzeichen',code)]))),
+      block('kfoa','Verwendete_Geraete',[
+        ...c.devices.map(code => block('kfoa','Geraet',[tag('kfoa','Geraetekennzeichen',code)])),
+        ...(c.otherFindings.devices ? [block('kfoa','Geraet',[tag('kfoa','Geraetekennzeichen','99'),
+          tag('kfoa','Zusaetzliche_Erlaeuterung_Geraet',c.otherFindings.devices)])] : []),
+      ]),
       block('kfoa','Diagnostik_und_Behandlung',[
         ...c.services.map(row => block('kfoa','Leistung_BEMA',[tag('kfoa','Gebuehrennummer_BEMA',row.code),tag('kfoa','Anzahl',row.count)])),
         block('kfoa','Massnahmen',[assessment('OK_119',c.upper119),assessment('UK_119',c.lower119),assessment120(c.lower120)]),

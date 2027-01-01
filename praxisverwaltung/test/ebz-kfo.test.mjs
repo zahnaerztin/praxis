@@ -105,3 +105,32 @@ test('KFO assessment validates criteria and regular plan eligibility',() => {
   assert.match(difficult.xml,/<kfoa:Summe>23<\/kfoa:Summe><kfoa:Schwierigkeitsgrad>4<\/kfoa:Schwierigkeitsgrad>/);
   assert.throws(() => buildEbzTestKfo({source:{...source,data:{...source.data,plannedStart:'2030-01-05'}},patient,practice,input}),/18/);
 });
+
+test('KFO other findings alone form complete groups and validate in both schemas',async t => {
+  const root=process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const dir=root ? await mkdtemp(join(tmpdir(),'ebz-kfo-other-')) : null;
+  if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
+  const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  const otherFindings={anamnesis:'  A & B  ',diagnosisUpper:'Diagnose OK',diagnosisLower:'Diagnose UK',
+    therapyUpper:'Therapie OK',therapyLower:'Therapie UK',devices:'Individuelles Gerät'};
+  const other={...clinical,anamnesis:[],diagnosisUpper:[],diagnosisLower:[],therapyUpper:[],therapyLower:[],devices:[],otherFindings};
+  assert.equal(prepareKfoPlan(other).otherFindings.anamnesis,'A & B');
+  for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
+    const output=buildEbzTestKfo({source:{...source,data:{...source.data,clinical:other}},patient,practice,input:{...input,submissionDate}});
+    assert.equal(output.schema,schema);
+    for (const [field,text] of [['Anamnese','A &amp; B'],['Diagnose','Diagnose OK'],['Diagnose','Diagnose UK'],
+      ['Therapie','Therapie OK'],['Therapie','Therapie UK'],['Geraet','Individuelles Gerät']]) {
+      assert.ok(output.xml.includes(`<kfoa:Zusaetzliche_Erlaeuterung_${field}>${text}</kfoa:Zusaetzliche_Erlaeuterung_${field}>`));
+    }
+    assert.equal((output.xml.match(/kennzeichen>99<\/kfoa:/gi) || []).length,6);
+    if (dir) {
+      const file=join(dir,schema+'.xml'); await writeFile(file,output.xml);
+      const validation=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
+      assert.ifError(validation.error); assert.equal(validation.status,0,validation.stderr+validation.stdout);
+    }
+  }
+  assert.throws(() => prepareKfoPlan({...clinical,otherFindings:{anamnesis:'   '}}),/Sonstige KFO-Angabe/);
+  assert.throws(() => prepareKfoPlan({...clinical,otherFindings:{devices:'x'.repeat(601)}}),/Sonstige KFO-Angabe/);
+  assert.throws(() => prepareKfoPlan({...clinical,otherFindings:{unknown:'Text'}}),/unbekannten Bereich/);
+  assert.throws(() => prepareKfoPlan({...clinical,otherFindings:null}),/sonstigen KFO-Angaben/);
+});

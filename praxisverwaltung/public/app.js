@@ -1630,8 +1630,9 @@ function visitEntry(row,today) {
     ['arrive','start','finish'].includes(action) ? 'primary' : '')).join('');
   const chart = link('Patientenakte','patient/' + row.patient,'people') + link('Termin','record/' + row.id,'calendar');
   const documentation = clinical() && ['treating','done'].includes(stage) ? row.notes.map(note =>
-    link(note.title,'record/' + note.id,'file')).join('') +
-      (state.recovery ? '' : button('Behandlung dokumentieren','visit-note:' + row.id,'file',row.notes.length ? '' : 'primary')) : '';
+    link(note.title + (note.currentStart === false ? ' · Früherer Behandlungsstart' : ''),'record/' + note.id,'file')).join('') +
+      (state.recovery ? '' : button('Behandlung dokumentieren','visit-note:' + row.id,'file',
+        row.notes.some(note => note.currentStart) ? '' : 'primary')) : '';
   return '<li class="visit-row"><div class="visit-time"><strong>' + esc(row.start + '–' + row.end) + '</strong><small>' +
     esc(row.room) + '</small></div><div class="visit-person"><strong>' + esc(row.patientName) + '</strong><span>' +
     esc(row.title) + '</span>' + (row.date < today && ['waiting','treating'].includes(stage) ?
@@ -8968,14 +8969,15 @@ async function mkvAction(id,action) {
     updateChoices();
   }
 }
-async function recordForm(kind,id,patientId,extra) {
-  const context = clinicalRecordFormContext();
+async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormContext()) {
   const row = id ? await api('/records/' + id) : null;
   kind = row?.kind || kind;
-  const educationForm = kind === 'consent' || kind === 'patientinfo';
-  const fixedEducationPatient = educationForm && Boolean(patientId);
-  if (educationForm && !context.canOpen()) return;
   const d = row?.data || {};
+  const educationForm = kind === 'consent' || kind === 'patientinfo';
+  const visitNote = kind === 'note' && (d.visitAppointment || !row && extra?.kind === 'appointment');
+  const guardedForm = educationForm || visitNote;
+  const fixedEducationPatient = educationForm && Boolean(patientId);
+  if (guardedForm && !context.canOpen()) return;
   if (kind === 'payer') return payerForm(row,patientId,extra);
   if (kind === 'tooth' && (!row || d.toothStatus)) return toothExam(patientId || row?.patient,extra,row);
   if (row?.kind === 'plan' && d.type === 'MKV') return mkvForm(id);
@@ -9086,20 +9088,28 @@ async function recordForm(kind,id,patientId,extra) {
   const correction = row && ['note','tooth','consent','patientinfo'].includes(kind) ? area('correction','Grund der Berichtigung','') : '';
   const showHealth = clinical() && ['note','consent'].includes(kind);
   const healthPatient = row?.patient || patientId;
-  const [preview,visitPatient,educationPatient] = await Promise.all([
+  const [preview,visitPatient,educationPatient,historicalAppointment] = await Promise.all([
     showHealth && healthPatient ? api('/patients/' + healthPatient + '/health-profile') : null,
-    appointment ? api('/patients/' + appointment.patient) : null,
+    visitNote ? api('/patients/' + (appointment?.patient || row.patient)) : null,
     educationForm && healthPatient ? api('/patients/' + healthPatient) : null,
+    d.visitAppointment ? api('/records/' + d.visitAppointment.id + '/history')
+      .then(revisions => revisions.find(revision => revision.version === d.visitAppointment.version)) : null,
   ]);
   const healthPreview = showHealth ? '<div data-health-preview>' + (preview ?
     '<h3>Aktueller Stand von Medikation und Allergien</h3>' + healthSummary(preview) : '') + '</div>' : '';
-  const appointmentContext = appointment ? '<p>' + esc(visitPatient.name) + ' · ' +
-    esc(appointment.data.title) + ' · ' + esc(appointment.data.room) + '</p>' : '';
-  if (educationForm && !context.canOpen()) return;
+  const appointmentSnapshot = appointment || historicalAppointment;
+  const appointmentContext = visitPatient ? patientFormIdentity(visitPatient) + (appointmentSnapshot ? detailList([
+    ['Zugeordneter Termin',appointmentSnapshot.data.title],
+    ['Terminzeit',displayDate(appointmentSnapshot.data.date) + ' · ' + appointmentSnapshot.data.start + '–' + appointmentSnapshot.data.end],
+    ['Behandlungsplatz',appointmentSnapshot.data.room],['Terminfassung',String(appointmentSnapshot.version)],
+    ['Tatsächlicher Behandlungsbeginn',appointmentSnapshot.data.visit?.started ?
+      visitDateTime(appointmentSnapshot.data.visit.started) : 'Nicht dokumentiert'],
+  ]) : detailList([['Terminfassung',String(d.visitAppointment.version)]])) : '';
+  if (guardedForm && !context.canOpen()) return;
   modal(kindNames[kind] + (row ? ' bearbeiten' : ' erfassen'),appointmentContext +
     (educationPatient ? patientFormIdentity(educationPatient) : '') + formIntro + healthPreview + grid(selected + split + correction) + additional,
     kind === 'message' ? 'Nachricht senden' : kind === 'request' && !row ? 'Anfrage senden' : 'Speichern', async form => {
-      if (educationForm) context.checkView();
+      if (guardedForm) context.checkView();
       const value = kind === 'invoice' ? positionValues(form.querySelector('.form-grid')) : serialize(form);
       if (row) value.version = row.version;
       if (fixedEducationPatient) value.patient = patientId;
@@ -9140,7 +9150,7 @@ async function recordForm(kind,id,patientId,extra) {
       });
       const changed = await api('/records/' + (row?.id || kind),row ? 'PUT' : 'POST',value);
       success(kind === 'message' ? 'Nachricht im Portal eingestellt.' : kind === 'request' ? 'Terminanfrage gesendet.' : 'Eintrag gespeichert.');
-      if (educationForm && !context.onOriginalView(form)) return;
+      if (guardedForm && !context.onOriginalView(form)) return;
       if (location.hash === '#record/' + changed.id) await render();
       else go('record/' + changed.id);
     });
@@ -10774,11 +10784,13 @@ async function runAction(action, target) {
     case 'visit-refresh': await render(); break;
     case 'visit-action': await visitAction(a,b,c,target); break;
     case 'visit-note': {
+      const context = clinicalRecordFormContext();
       const appointment = await api('/records/' + a);
+      if (!context.canOpen()) break;
       if (appointment.kind !== 'appointment' || !['treating','done'].includes(appointment.data.visit?.stage)) {
         throw new Error('Der Besuch steht aktuell nicht zur Behandlungsdokumentation bereit.');
       }
-      await recordForm('note',null,appointment.patient,appointment);
+      await recordForm('note',null,appointment.patient,appointment,context);
       break;
     }
     case 'diagnosis-new': await diagnosisForm(a,b,c); break;

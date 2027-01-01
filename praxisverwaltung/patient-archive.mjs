@@ -202,6 +202,13 @@ function overview(archive,files) {
       (sourceDate > data.date ? ' · nachträglicher Beleg' : '') : '<br>Kein fachliches Belegdatum dokumentiert';
     return valueHtml(fields,'diagnosis') + '<dl><dt>Befundbezug</dt><dd>' + reference + timing + '</dd></dl>';
   }
+  function noteFields(data) {
+    const {visitAppointment,...fields} = data;
+    if (!visitAppointment) return valueHtml(fields,'note');
+    const {id,version} = visitAppointment;
+    return valueHtml(fields,'note') + '<dl><dt>Behandlungsbesuch</dt><dd>' +
+      revisionReference(id,version,'Zugeordnete Terminfassung ' + version) + '</dd></dl>';
+  }
   function labFields(data) {
     const {events,planId,planVersion,planTitle,...fields} = data;
     const plan = planId && planVersion ? '<dl><dt>Behandlungsplan</dt><dd>' +
@@ -294,7 +301,7 @@ function overview(archive,files) {
     })],
   ]);
   const sections = archive.entries.map(entry => {
-    const renderFields = fieldRenderers.get(entry.kind);
+    const renderFields = entry.kind === 'note' ? noteFields : fieldRenderers.get(entry.kind);
     const versions = [...entry.versions].reverse().map(({version,timestamp,author,data}) =>
       '<details' + (version === entry.versions.at(-1)?.version ? ' open' : '') + '><summary>Fassung ' + version + ' · ' +
       escape(date.format(new Date(timestamp))) + ' · ' + escape(author) + '</summary>' +

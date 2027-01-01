@@ -2845,8 +2845,27 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   function visitNotes(row) {
     return all(`SELECT c.id,c.version,c.data FROM current_records c WHERE c.kind='note' AND c.patient=?
-      AND json_extract(c.data,'$.visitAppointment.id')=? ORDER BY c.timestamp,c.id`,row.patient,row.id).map(parseRecord)
-      .map(note => ({id:note.id,version:note.version,title:note.data.title}));
+      AND json_extract(c.data,'$.visitAppointment.id')=? ORDER BY c.timestamp,c.id`,row.patient,row.id).map(parseRecord);
+  }
+  function visitStartVersion(id,version) {
+    return get(`SELECT version FROM revisions WHERE record=? AND version<=?
+      AND json_extract(data,'$.visit.action')='start' AND json_extract(data,'$.visit.from')='waiting'
+      AND json_extract(data,'$.visit.stage')='treating' ORDER BY version DESC LIMIT 1`,id,version)?.version || null;
+  }
+  function visitDocumentation(row) {
+    const records = visitNotes(row);
+    const start = ['treating','done'].includes(row.data.visit?.stage) ? visitStartVersion(row.id,row.version) : null;
+    const snapshots = new Map();
+    const notes = records.map(note => {
+      const version = note.data.visitAppointment?.version;
+      if (start && Number.isSafeInteger(version) && version > 0 && version <= row.version && !snapshots.has(version)) {
+        const revision = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',row.id,version));
+        snapshots.set(version,revision && ['treating','done'].includes(revision.data.visit?.stage) ?
+          visitStartVersion(row.id,version) : null);
+      }
+      return {id:note.id,version:note.version,title:note.data.title,currentStart:Boolean(start && snapshots.get(version) === start)};
+    });
+    return {notes,documented:notes.some(note => note.currentStart)};
   }
   function visitContext(account,instant,documented) {
     return {clinical:clinicalRoles.includes(account.role),today:localDay(instant),clock:berlinClock.format(instant),
@@ -2886,12 +2905,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   function visitCard(account,row,instant) {
     const clinical = clinicalRoles.includes(account.role);
-    const notes = clinical ? visitNotes(row) : [];
+    const {notes,documented} = clinical ? visitDocumentation(row) : {notes:[],documented:false};
     const {title,date,start,end,room,status,visit} = row.data;
     return {id:row.id,version:row.version,patient:row.patient,patientName:row.patientName,
       title,date,start,end,room,status,visit:visit && {...visit,reason:undefined},
       preparation:visitPreparation(account,row),
-      actions:visitOptions(row.data,visitContext(account,instant,notes.length > 0)),...(clinical ? {notes} : {})};
+      actions:visitOptions(row.data,visitContext(account,instant,documented)),...(clinical ? {notes} : {})};
   }
   route('GET', /^\/api\/visits$/, staffRoles, ({account,url}) => {
     const instant = new Date();
@@ -2950,7 +2969,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(clinicalRoles.includes(account.role),'Diese Aktion ist dem Behandlungsteam vorbehalten.',403);
       }
       const instant = new Date();
-      const context = visitContext(account,instant,input.action === 'finish' && visitNotes(row).length > 0);
+      const context = visitContext(account,instant,input.action === 'finish' && visitDocumentation(row).documented);
       const data = changeVisit(row.data,input,context);
       if (['waiting','treating'].includes(data.visit.stage)) {
         const occupied = all(`SELECT patient,json_extract(data,'$.room') AS room FROM current_records WHERE kind='appointment' AND id<>? AND (

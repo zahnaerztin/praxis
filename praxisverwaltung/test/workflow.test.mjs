@@ -2197,10 +2197,42 @@ test('patient visits coordinate arrival, treatment and closure with scopes and e
   const overnight = await action(nightClinical,next,'start');
   const overnightNote = await nightClinical('records/note',{...note,date:'2027-01-01',visitAppointment:duplicate.id,visitVersion:overnight.version});
   assert.equal(overnightNote.data.date,'2027-01-01');
+  const undoneStart = await action(nightClinical,overnight,'correct',200,'Fiktiver Behandlungsbeginn zurückgenommen');
+  assert.equal(undoneStart.visit.stage,'waiting');
+  const restarted = await action(nightClinical,undoneStart,'start');
+  assert.equal(restarted.visit.started,overnight.visit.started);
+  const restartedCard = (await nightClinical('visits')).appointments.find(row => row.id === duplicate.id);
+  assert.ok(restartedCard);
+  assert.ok(!restartedCard.actions.includes('finish'));
+  assert.equal(restartedCard.notes.find(entry => entry.id === overnightNote.id).currentStart,false);
+  await action(nightClinical,restarted,'finish',409);
+  assert.equal((await nightClinical('records/' + duplicate.id)).version,restarted.version);
+  const newNote = await nightClinical('records/note',{...note,date:'2027-01-01',visitAppointment:duplicate.id,
+    visitVersion:restarted.version,title:'Fiktiver neuer Behandlungsbeginn'});
+  assert.equal(newNote.data.visitAppointment.version,restarted.version);
+  const documentedCard = (await nightClinical('visits')).appointments.find(row => row.id === duplicate.id);
+  assert.equal(documentedCard.notes.find(entry => entry.id === newNote.id).currentStart,true);
+  assert.ok(documentedCard.actions.includes('finish'));
+  const finishedRestart = await action(nightClinical,restarted,'finish');
+  assert.equal(finishedRestart.visit.stage,'done');
   const history = await nightOffice('records/' + first.id + '/history');
   assert.deepEqual(history.filter(revision => revision.data.visit).map(revision => revision.data.visit.action),
     ['finish','correct','finish','start','arrive']);
   assert.equal(history.find(revision => revision.data.visit?.action === 'correct').data.visit.reason,'Besuchsabschluss berichtigt');
+  const archiveLogin = await fetch(origin + '/api/login',{method:'POST',headers:{origin,'content-type':'application/json'},
+    body:JSON.stringify({login:'demo',password:'PraxisDemo-2026'})});
+  assert.equal(archiveLogin.status,200);
+  const archiveResponse = await fetch(origin + '/api/patients/' + own.id + '/archive',{
+    headers:{cookie:archiveLogin.headers.get('set-cookie').split(';')[0]},
+  });
+  assert.equal(archiveResponse.status,200);
+  const visitArchive = unzipSync(new Uint8Array(await archiveResponse.arrayBuffer()));
+  const visitCase = JSON.parse(Buffer.from(visitArchive['Akte.json']).toString());
+  const archivedNote = visitCase.entries.find(entry => entry.id === saved.id).versions[0].data;
+  assert.deepEqual(archivedNote.visitAppointment,{id:first.id,version:treating.version});
+  const visitHtml = Buffer.from(visitArchive['Akte.html']).toString();
+  const noteArticle = visitHtml.match(new RegExp('<article id="eintrag-' + saved.id + '"[\\s\\S]*?</article>'))?.[0];
+  assert.ok(noteArticle?.includes('href="#eintrag-' + first.id + '-fassung-' + treating.version + '"'));
 });
 
 test('diagnoses validate official codes, retain exact evidence and keep clinical data private',async t => {

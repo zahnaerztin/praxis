@@ -70,11 +70,13 @@ test('KFO additional services use canonical BEMA codes and both official schemas
   const dir=root ? await mkdtemp(join(tmpdir(),'ebz-kfo-additional-')) : null;
   if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
   const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
-  assert.ok(kfoAdditionalServiceCatalog('2026-12-02').some(row => row.code === '7a' && row.part === 3));
+  assert.ok(kfoAdditionalServiceCatalog('2026-12-02').some(row => row.code === '7a' && row.part === 2));
   const catalog=kfoAdditionalServiceCatalog('2026-12-02');
   assert.equal(catalog.find(row => row.code === '125' && row.part === 3).short,
     'Wiederherstellung von Behandlungsmitteln einschließlich Wiedereinfügen, je Kiefer');
-  assert.equal(catalog.find(row => row.code === '7a' && row.part === 3).short,'Diagnostische Kiefermodelle');
+  assert.equal(catalog.find(row => row.code === '7a' && row.part === 2).short,'Diagnostische Kiefermodelle');
+  assert.ok(catalog.some(row => row.code === 'K1' && row.part === 2));
+  assert.ok(!catalog.some(row => row.code === '5'));
   assert.ok(catalog.every(row => typeof row.short === 'string'));
   assert.ok(catalog.filter(row => row.part === 3).every(row => row.short.length > 0));
   for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
@@ -104,7 +106,8 @@ test('KFO additional services use canonical BEMA codes and both official schemas
   assert.throws(() => build({input:{...input,...extra,services:[]}}),/positive Material/);
   assert.throws(() => build({input:{...input,...extra,services:[],laborCents:100}}),/Erläuterung/);
   assert.throws(() => build({input:{...input,...extra,services:[{code:'125',quantity:1},{code:'125',quantity:2}]}}),/doppelt/);
-  assert.throws(() => build({input:{...input,...extra,services:[{code:'K1',quantity:1}]}}),/Katalog/);
+  assert.throws(() => build({input:{...input,...extra,services:[{code:'5',quantity:1}]}}),/Katalog/);
+  assert.equal(build({input:{...input,...extra,services:[{code:'K1',quantity:1}]}}).input.services[0].code,'K1');
   assert.throws(() => build({input:{...input,...extra,laborCents:0}}),/Laborkosten/);
 });
 

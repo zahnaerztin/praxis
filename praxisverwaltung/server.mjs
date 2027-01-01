@@ -11428,6 +11428,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           check(message.code === '10' && (message.decision === '2' || (additional && message.decision === '0')),
             additional ? 'Zu zusätzlich erforderlichen Leistungen sind Nichtzustimmung oder fehlender Versicherungsschutz vorgesehen.' :
               'Zu dieser KFO-Testmitteilung ist als Kassenantwort nur fehlender Versicherungsschutz vorgesehen.',422);
+          if (additional) check(!message.reasons.includes('03'),
+            'Eine gutachterliche Befürwortung ist keine Rückmeldung über Nichtzustimmung oder fehlenden Versicherungsschutz.',422);
           dispatch = get(`SELECT id,simulated_date FROM ebz_test_dispatches WHERE export=? AND revoked_at IS NULL
             ORDER BY simulated_date DESC,rowid DESC LIMIT 1`,request.id);
           check(dispatch && dispatch.simulated_date <= message.decided && (!kfoCourse || dispatch.simulated_date <= message.date),

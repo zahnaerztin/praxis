@@ -9437,7 +9437,7 @@ async function kfoAdditionalForm(id,previousId = '') {
     '<section class="plan-part"><h3>Zusätzlich erforderliche Leistungen</h3>' +
       grid(select('additionalMode','Umfang der Mitteilung',[['services','BEMA-Leistungen, gegebenenfalls mit Material- und Laborkosten'],['costOnly','Ausschließlich Material- und Laborkosten']],previous && !previous.services?.length || !courseServices.length ? 'costOnly' : 'services')) +
       (!courseServices.length ? '<p>Der BEMA-Katalog ist derzeit leer. Eine Mitteilung ausschließlich zu Material- und Laborkosten kann weiterhin erstellt werden.</p>' : '') +
-      '<p>Bei BEMA-Leistungen eine bis 30 unterschiedliche Gebührennummern erfassen. Geben Sie eine Nummer oder einen Suchbegriff ein und wählen Sie aus dem BEMA-Katalog. Teil 1 ist nur bei KFO-Bezug vorgesehen. Prüfen Sie die fachliche Zulässigkeit und die Gültigkeit am Ausstellungsdatum im Einzelfall.</p>' +
+      '<p>Bei BEMA-Leistungen eine bis 30 unterschiedliche Gebührennummern erfassen. Geben Sie eine Nummer oder einen Suchbegriff ein und wählen Sie aus dem BEMA-Katalog. Leistungen aus Teil 1 und 2 sind nur bei KFO-Bezug vorgesehen. Prüfen Sie die fachliche Zulässigkeit und die Gültigkeit am Ausstellungsdatum im Einzelfall.</p>' +
       '<datalist id="kfo-additional-catalog">' + courseServices.map(item => '<option value="' + esc(item.code) + '">' + esc((item.short || 'BEMA ' + item.code) + ' · BEMA-Teil ' + item.part) + '</option>').join('') + '</datalist>' +
       '<div data-kfo-additional-service-fields><div data-kfo-additional-services>' + existing.map(serviceRow).join('') + '</div><button type="button" class="btn" data-kfo-additional-add>Leistung hinzufügen</button></div>' +
       '<p data-kfo-cost-only-hint>Bei ausschließlichen Material- und Laborkosten sind ein positiver Betrag und eine aussagekräftige Erläuterung erforderlich.</p></section>' +
@@ -9478,7 +9478,7 @@ async function kfoAdditionalForm(id,previousId = '') {
   const syncRow = row => {
     const quantity = row.querySelector('[name=serviceQuantity]'); quantity.min = '1'; quantity.max = '99'; quantity.step = '1';
     const code = row.querySelector('[name=serviceCode]').value.trim(),item = courseServices.find(service => service.code === code);
-    row.querySelector('[data-kfo-additional-label]').textContent = item ? (item.short || 'BEMA ' + item.code) + ' · BEMA-Teil ' + item.part + (String(item.part) === '1' ? ' · nur bei KFO-Bezug' : '') : code ? 'Bitte eine gültige Gebührennummer auswählen.' : '';
+    row.querySelector('[data-kfo-additional-label]').textContent = item ? (item.short || 'BEMA ' + item.code) + ' · BEMA-Teil ' + item.part + (['1','2'].includes(String(item.part)) ? ' · nur bei KFO-Bezug' : '') : code ? 'Bitte eine gültige Gebührennummer auswählen.' : '';
   };
   list.querySelectorAll('[data-kfo-additional-service]').forEach(syncRow);
   const syncMode = () => {

@@ -258,7 +258,8 @@ test('KFO additional services notices validate response and correction independe
   assert.equal(eligible.basisId,initial.id);
   const path = 'ebz/kfo-course/' + initial.id;
   const input = {kind:'additional',basisDecisionId:eligible.basisDecisionId,eventDate:'2027-01-03',issueDate:'2027-01-03',
-    submissionDate:'2027-01-03',synthetic:true,services:[{code:'125',quantity:1},{code:'7a',quantity:2},{code:'Ä925a',quantity:1}],
+    submissionDate:'2027-01-03',synthetic:true,services:[{code:'125',quantity:1},{code:'7a',quantity:2},
+      {code:'Ä925a',quantity:1},{code:'K1',quantity:1}],
     laborCents:15000,explanation:'Fiktiv zusätzlich erforderlich'};
   await call(path,input,403,portal);
   await call(path,{...input,basisDecisionId:'00000000-0000-0000-0000-000000000000'},409);
@@ -268,6 +269,7 @@ test('KFO additional services notices validate response and correction independe
   await call(path,{...input,services:[{code:'125',quantity:100}]},400);
   await call(path,{...input,services:[{code:'125',quantity:1},{code:'125',quantity:2}]},400);
   await call(path,{...input,services:[{code:'keinBema',quantity:1}]},400);
+  await call(path,{...input,services:[{code:'5',quantity:1}]},400);
   await call(path,{...input,laborCents:0},400);
   await call(path,{...input,laborCents:10000000},400);
   await call(path,{...input,laborCents:1.5},400);
@@ -291,6 +293,7 @@ test('KFO additional services notices validate response and correction independe
   assert.match(xml,/<mit:Gebuehrennummer_BEMA>125<\/mit:Gebuehrennummer_BEMA><mit:Anzahl>1<\/mit:Anzahl>/);
   assert.match(xml,/<mit:Gebuehrennummer_BEMA>7a<\/mit:Gebuehrennummer_BEMA><mit:Anzahl>2<\/mit:Anzahl>/);
   assert.match(xml,/<mit:Gebuehrennummer_BEMA>Ä925a<\/mit:Gebuehrennummer_BEMA><mit:Anzahl>1<\/mit:Anzahl>/);
+  assert.match(xml,/<mit:Gebuehrennummer_BEMA>K1<\/mit:Gebuehrennummer_BEMA><mit:Anzahl>1<\/mit:Anzahl>/);
   assert.match(xml,/<mit:Material_und_Laborkosten>150,00<\/mit:Material_und_Laborkosten>/);
   assert.equal(await call('ebz/' + initial.id + '/download'),initialXml);
   await call('ebz/replies',answer(failed.orderNumber,'2027-01-03','2'),422);
@@ -319,6 +322,8 @@ test('KFO additional services notices validate response and correction independe
     messageId:'additional-corrected@praxis.invalid',reference:'Fiktive Berichtigung'});
   await call('ebz/replies',answer(corrected.orderNumber,'2027-01-03'),422);
   await call('ebz/replies',answer(corrected.orderNumber,'2027-01-02','0'),422);
+  await call('ebz/replies',answer(corrected.orderNumber,'2027-01-03','0').replace(
+    '<r:Begruendung>02','<r:Begruendung>03'),422);
   assert.equal((await call('ebz/replies',answer(corrected.orderNumber,'2027-01-04','0'))).entry,corrected.id);
   const afterDenialInput = {...input,previousId:corrected.id,correctionEvidence:'Fiktive erneute Absprache',
     services:[{code:'125',quantity:3}]};

@@ -32,11 +32,10 @@ const kfoShortNames = {
 
 export function kfoAdditionalServiceCatalog(date) {
   if (!bemaEditionForDay(bemaCatalog,date)) return [];
-  const entries = bemaCatalog.entries.filter(entry => [1,3].includes(entry.part) &&
+  const entries = bemaCatalog.entries.filter(entry => [1,2,3].includes(entry.part) && entry.code !== '5' &&
     /^[a-kKPÄFUIRLA0-9/]{1,5}$/.test(entry.code) && bemaEntryForDay(bemaCatalog,entry.part,entry.code,date));
-  const model = bemaEntryForDay(bemaCatalog,2,'7a',date);
-  return [...entries.map(entry => ({...entry,short:entry.short || (entry.part === 3 ? kfoShortNames[entry.code] : '') || ''})),
-    ...(model ? [{...model,part:3,short:'Diagnostische Kiefermodelle'}] : [])];
+  return entries.map(entry => ({...entry,short:entry.short || (entry.part === 3 ? kfoShortNames[entry.code] : '') ||
+    (entry.part === 2 && entry.code === '7a' ? 'Diagnostische Kiefermodelle' : '')}));
 }
 
 export function buildEbzTestKfoNotice({origin,basis,input,now}) {

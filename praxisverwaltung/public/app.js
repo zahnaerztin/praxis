@@ -7675,6 +7675,8 @@ function hkpPayerDecisions(row,overview,partialBlocked = false,start = null) {
   const currentCoverageEnd = entries.some(entry => entry.current && entry.decision?.coverageEnd);
   const waiver = row.data.hkp.approvalWaiver;
   const canPrepare = !state.recovery && !partialBlocked && !row.data.hkp.continuation && clinical() && row.data.status === 'Angenommen';
+  const approvals = hkpApprovedPayers(overview);
+  const historicalOnly = approvals.length && approvals.every(entry => hkpCoverageEnded(entry.decision));
   return panel(waiver ? 'Abrechnung der Akutreparatur' : 'Kassenbescheide zum Zahnersatz',
     '<p class="panel-copy">Geplanter Festzuschuss <strong>' + esc(money(overview.estimatedSubsidy)) + '</strong></p>' +
     (waiver ? '<p class="panel-copy">Geprüfte genehmigungsfreie Berliner Akutreparatur. ' + esc(waiver.reference) + '</p>' : '') +
@@ -7683,8 +7685,9 @@ function hkpPayerDecisions(row,overview,partialBlocked = false,start = null) {
     (currentCoverageEnd ? '<p class="panel-copy">Bei Kassenwechsel den neuen Anspruchsnachweis prüfen, den zuletzt genehmigten HKP an die neue Krankenkasse übermitteln und ihre Kostenübernahme separat dokumentieren.</p>' : '') +
     (waiver && !entries.length ? '' : table(['Kostenträger und Planfassung','Stand und Bescheid','Festzuschuss laut Bescheid','Nachweis'],entries.map(entry => {
       const {decision} = entry;
+      const ended = decision && hkpCoverageEnded(decision);
       const note = decision ? '<small>Bescheid vom ' + esc(displayDate(decision.noticeDate)) + ' · Vorgangsfassung ' + esc(decision.version) + '</small>' +
-        (decision.status !== 'Abgelehnt' ? '<small>' + esc(validity[decision.validity]) +
+        (decision.status !== 'Abgelehnt' ? '<small>' + esc(ended ? 'Bewilligungsfrist' : validity[decision.validity]) +
           (decision.validUntil ? ' · bis ' + esc(displayDate(decision.validUntil)) +
             (decision.validitySource === 'standard' ? ' · errechnet' :
               decision.validitySource === 'extension' ? ' · laut Verlängerung' : ' · laut Bescheid') : '') + '</small>' : '') +
@@ -7694,7 +7697,7 @@ function hkpPayerDecisions(row,overview,partialBlocked = false,start = null) {
       return [
         '<strong>' + esc(entry.insurer) + '</strong><small>Planfassung ' + esc(entry.planVersion || '–') +
         (entry.current ? ' · aktuell' : ' · frühere oder unbestätigte Fassung') + '</small>',
-        status(decision?.status || entry.status) + note,
+        status(ended ? 'Leistungsanspruch beendet' : decision?.status || entry.status) + note,
         decision?.subsidy != null ? esc(money(decision.subsidy)) : '—',
         link('Kostenträgervorgang öffnen','record/' + entry.id,'file','quiet') +
           (decision?.reference ? '<small>' + esc(decision.reference) + '</small>' : '') +
@@ -7706,8 +7709,9 @@ function hkpPayerDecisions(row,overview,partialBlocked = false,start = null) {
     }),'Für diesen Heil- und Kostenplan gibt es noch keinen internen Kostenträgervorgang.','Kassenbescheide zum Zahnersatz')),
     '<div class="actions">' + (overview.invoice ? link('Zahnersatzrechnung öffnen','record/' + overview.invoice.id,'file') :
       (canPrepare && waiver ? button('Patientenrechnung für Akutreparatur','hkp-repair-invoice:' + row.id,'file','primary') :
-        canPrepare && start && entries.some(entry => entry.current && entry.decision?.status === 'Genehmigt') ?
-        button('Zahnersatzrechnung vorbereiten','hkp-invoice:' + row.id,'file','primary') : '')) +
+        canPrepare && start && approvals.length ?
+        button(historicalOnly ? 'Früheren Behandlungsabschluss abrechnen' : 'Zahnersatzrechnung vorbereiten',
+          'hkp-invoice:' + row.id,'file',historicalOnly ? '' : 'primary') : '')) +
     (!state.recovery && row.data.status === 'Angenommen' && !waiver ? button(
       currentCoverageEnd ? 'Weiteren Kostenträgervorgang anlegen' : 'Kostenträgervorgang anlegen',
       'add:payer:' + row.patient + ':' + row.id,'plus') : '') + '</div>');
@@ -7716,6 +7720,10 @@ function hkpSection(id,content) {
   return '<div id="hkp-' + id + '" class="hkp-section-target" tabindex="-1">' + content + '</div>';
 }
 const hkpApprovedPayers = overview => overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt');
+const hkpCoverageEnded = decision => Boolean(decision.coverageEnd?.validUntil && decision.coverageEnd.validUntil < state.today);
+function hkpCompletionLimit(decision) {
+  return [state.today,decision.validUntil,decision.coverageEnd?.validUntil].filter(Boolean).sort()[0];
+}
 function hkpNextStep(row,decisions,starts,partialReview,feeReview) {
   if (state.recovery || row.data.status !== 'Angenommen') return '';
   const {hkp} = row.data;
@@ -7736,6 +7744,17 @@ function hkpNextStep(row,decisions,starts,partialReview,feeReview) {
   if (feeReview?.originProblem) return step(feeReview.originProblem,jump('Zur Grundlage des Folge-HKP','continuation'));
   if (feeReview?.approvalProblem) return step(feeReview.approvalProblem,jump('Zu den Kassenbescheiden','payer'));
   if (!approvals.length) return step('Für diese Planfassung brauchen Sie einen vollständigen Bewilligungsbescheid.',jump('Zu den Kassenbescheiden','payer'));
+  const ended = approvals.filter(entry => hkpCoverageEnded(entry.decision));
+  if (ended.length === approvals.length && !partialReview.active) {
+    const lastDay = ended.map(entry => entry.decision.coverageEnd.validUntil).sort().at(-1);
+    const pending = decisions.items.filter(entry => entry.current && !ended.some(previous => previous.id === entry.id) &&
+      entry.decision?.status !== 'Abgelehnt' && entry.status !== 'Abgelehnt');
+    const action = pending.length === 1 ? link('Weiteren Kostenträgervorgang öffnen','record/' + pending[0].id,'file','primary') :
+      pending.length ? jump('Zu den Kassenbescheiden','payer') :
+      button('Weiteren Kostenträgervorgang anlegen','add:payer:' + row.patient + ':' + row.id,'plus','primary');
+    return step('Der bisherige Leistungsanspruch endete am ' + displayDate(lastDay) +
+      '. Prüfen Sie für die weitere Versorgung den neuen Anspruch und die Kostenübernahme. Frühere Eingliederungen können Sie im Kassenbereich abrechnen.',action);
+  }
   if (feeReview && !feeReview.reviews.some(review => review.current) && !partialReview.active) {
     const previous = feeReview.reviews[0];
     return step(previous?.problem || 'Prüfen Sie die bereits berechneten Leistungen und die belegten Resthonorare.',
@@ -8478,18 +8497,22 @@ async function hkpInvoiceForm(id) {
   if (!start || start.plan.version !== plan.version) throw new Error('Dokumentieren Sie zuerst den Behandlungsbeginn für diese Planfassung.');
   const eligible = hkpApprovedPayers(overview);
   if (!eligible.length) throw new Error('Für diese Planfassung fehlt ein zugeordneter vollständiger Bewilligungsbescheid.');
+  const current = eligible.filter(entry => hkpCompletionLimit(entry.decision) === state.today && entry.decision.noticeDate <= state.today);
+  const initial = current.length === 1 ? current[0] : eligible.length === 1 ? eligible[0] : null;
   const direct = plan.data.hkp.directBilling ?? (plan.data.hkp.care === 'Andersartige Versorgung');
   const files = direct ? await list('attachment',plan.patient) : [];
   if (!view.canOpen()) return;
   modal(direct ? 'Direktabrechnung Zahnersatz vorbereiten' : 'Eigenanteilsrechnung Zahnersatz vorbereiten',
     '<p>' + esc(plan.data.title) + ' · Planfassung ' + esc(plan.version) + '</p>' +
     '<p>Dokumentierter Beginn für diese Planfassung: ' + esc(displayDate(start.date)) + ' · ' + esc(start.measure) + '.</p>' + grid(
-      select('approval','Bewilligungsbescheid',eligible.map(entry => [
+      select('approval','Bewilligungsbescheid',[['','Bitte auswählen'],...eligible.map(entry => [
         entry.id + ':' + entry.decision.version,entry.insurer + ' · ' + displayDate(entry.decision.noticeDate) + ' · ' + money(entry.decision.subsidy) +
           (entry.decision.coverageEnd ? ' · Anspruch bis ' + displayDate(entry.decision.coverageEnd.validUntil) : ''),
-      ])) + input('completed','Behandlungsabschluss',state.today,'date',true) +
+      ])],initial ? initial.id + ':' + initial.decision.version : '') +
+      input('completed','Datum der Eingliederung',initial && current.includes(initial) ? state.today : '','date',true) +
       area('reference','Interner Nachweis des Behandlungsabschlusses','') +
       (direct ? hkpAttachmentSelect('copy','Ausgefüllter Vordruck 3e',files,true) : '')) +
+    '<p class="panel-copy" data-hkp-completion-window role="status" hidden></p>' +
     '<div data-hkp-coverage-transition><p>Die Rechnungskasse weicht von der Kasse beim Behandlungsbeginn ab. Prüfen Sie den Anspruch und deren eigenständige Kostenübernahme.</p>' +
       area('coverageTransitionReference','Nachweis der Kostenübernahme und des Anspruchs bei der neuen Kasse','') +
       boolField('coverageTransitionConfirmed','Kassenwechsel, Anspruch und neue Kostenübernahme sind geprüft.') + '</div>' +
@@ -8514,10 +8537,18 @@ async function hkpInvoiceForm(id) {
     setupHkpAttachmentSelect(form,'copy',files,{confirmation:form.elements.copyReviewed,patient:plan.patient,view});
   }
   const syncTransition = () => {
-    const changed = form.elements.approval.value.split(':')[0] !== start.payer.id;
+    const selected = eligible.find(entry => entry.id + ':' + entry.decision.version === form.elements.approval.value);
+    const changed = Boolean(selected && selected.id !== start.payer.id);
     setFormGroup(form.querySelector('[data-hkp-coverage-transition]'),changed);
     form.elements.coverageTransitionReference.required = changed;
     form.elements.coverageTransitionConfirmed.required = changed;
+    const completion = form.elements.completed;
+    const windowNote = form.querySelector('[data-hkp-completion-window]');
+    completion.min = selected?.decision.noticeDate || '';
+    completion.max = selected ? hkpCompletionLimit(selected.decision) : state.today;
+    windowNote.hidden = !selected || completion.max === state.today;
+    windowNote.textContent = windowNote.hidden ? '' : 'Für diesen Bescheid können Sie eine Eingliederung vom ' +
+      displayDate(completion.min) + ' bis ' + displayDate(completion.max) + ' erfassen. Für spätere Eingliederungen prüfen Sie den aktuellen Kostenträger.';
   };
   form.elements.approval.addEventListener('change',syncTransition);
   syncTransition();

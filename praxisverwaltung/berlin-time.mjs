@@ -8,11 +8,15 @@ function offsetAt(instant) {
   return (zone[3] === '-' ? -1 : 1) * (hours*3600 + minutes*60 + seconds)*1000;
 }
 
-export function berlinInstant(date,at) {
+export function berlinOccurrences(date,at) {
   const wall = Date.parse(date + 'T' + at + ':00Z');
-  if (!Number.isFinite(wall)) return undefined;
+  if (!Number.isFinite(wall)) return [];
   const offsets = new Set([-dayMs,0,dayMs].map(delta => offsetAt(wall+delta)));
-  const matches = [...offsets].map(offset => wall-offset).filter(instant => instant+offsetAt(instant) === wall);
+  return [...offsets].map(offset => wall-offset).filter(instant => instant+offsetAt(instant) === wall);
+}
+
+export function berlinInstant(date,at) {
+  const matches = berlinOccurrences(date,at);
   // An appointment during the repeated hour starts at its first occurrence.
   return matches.length ? Math.min(...matches) : undefined;
 }

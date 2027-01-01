@@ -1,3 +1,5 @@
+import {berlinOccurrences} from '../berlin-time.mjs';
+
 export const permanentArches = [
   ['18','17','16','15','14','13','12','11','21','22','23','24','25','26','27','28'],
   ['48','47','46','45','44','43','42','41','31','32','33','34','35','36','37','38'],
@@ -57,15 +59,28 @@ export function chartFinding(data) {
 }
 
 export function byExamination(a,b) {
-  return b.data.date.localeCompare(a.data.date) || b.created.localeCompare(a.created) || a.id.localeCompare(b.id);
+  return b.data.date.localeCompare(a.data.date) ||
+    (b.data.examinationTime || '').localeCompare(a.data.examinationTime || '') ||
+    b.created.localeCompare(a.created) || a.id.localeCompare(b.id);
 }
 
 export function dentalSnapshot(records,date) {
-  const positions = new Map();
+  const latestDay = new Map();
   for (const row of records.filter(row => !date || row.data.date <= date).sort(byExamination)) {
-    if (!positions.has(row.data.tooth)) positions.set(row.data.tooth,row);
+    const sameTooth = latestDay.get(row.data.tooth);
+    if (!sameTooth) latestDay.set(row.data.tooth,[row]);
+    else if (sameTooth[0].data.date === row.data.date) sameTooth.push(row);
   }
-  return positions;
+  return new Map([...latestDay].map(([tooth,rows]) => {
+    const [first,second] = rows;
+    let unique = !second;
+    if (second && rows.every(row => row.data.examinationTime)) {
+      const latestTimes = berlinOccurrences(first.data.date,first.data.examinationTime);
+      const nextTimes = berlinOccurrences(second.data.date,second.data.examinationTime);
+      unique = latestTimes.length > 0 && nextTimes.length > 0 && Math.min(...latestTimes) > Math.max(...nextTimes);
+    }
+    return [tooth,unique ? {row:first,alternatives:[]} : {row:null,alternatives:rows}];
+  }));
 }
 
 export function toothDifferences(previous,current,tooth) {

@@ -2894,17 +2894,17 @@ test('odontograms record mixed dentition atomically and preserve dated surface f
   assert.equal(current.find(row => row.data.tooth === '64').data.toothStatus,'Fehlt');
   const earlier = dentalSnapshot(current,'2025-11-01');
   const later = dentalSnapshot(current,'2025-11-02');
-  assert.equal(earlier.get('16').data.surfaces.d.finding,'Sekundärkaries');
+  assert.equal(earlier.get('16').row.data.surfaces.d.finding,'Sekundärkaries');
   assert.equal(earlier.has('64'),false);
-  assert.equal(later.get('16').version,corrected.version);
+  assert.equal(later.get('16').row.version,corrected.version);
   assert.equal(dentalSnapshot(current,'2024-12-31').size,0);
-  const differences = toothDifferences(earlier.get('16'),later.get('16'),'16');
+  const differences = toothDifferences(earlier.get('16').row,later.get('16').row,'16');
   assert.deepEqual(differences.filter(entry => entry.changed).map(({label,before,after}) => [label,before,after]),[
     ['Distal · Befund','Sekundärkaries','Kariesverdacht'],
     ['Distal · Notiz','Fiktiver Randbefund',''],
   ]);
   assert.equal(differences.find(entry => entry.label === 'Distal · Versorgung').changed,false);
-  assert.deepEqual(toothDifferences(earlier.get('64'),later.get('64'),'64'),[
+  assert.deepEqual(toothDifferences(earlier.get('64')?.row,later.get('64').row,'64'),[
     {label:'Zahnzustand',before:'',after:'Fehlt',changed:true},
   ]);
   const plan = (await req('records/plan',{cookie:admin,body:{...hkpInput,date:exam.date,patient:first.id}})).data;

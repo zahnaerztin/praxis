@@ -70,8 +70,11 @@ export function qmNextReview(document,lastDate) {
 function validateTooth(input) {
   const tooth = one(input.tooth,toothPositions,'Zahn');
   const date = day(input.date,'Befunddatum');
+  const suppliedTime = input.examinationTime;
+  const examinationTime = suppliedTime == null || suppliedTime === '' ? '' : time(suppliedTime,'Uhrzeit der Untersuchung');
   if (input.toothStatus === undefined) {
-    return {tooth,date,title:field(input.title,'Titel',200,true),body:field(input.body,'Befund',16000,true)};
+    return {tooth,date,title:field(input.title,'Titel',200,true),body:field(input.body,'Befund',16000,true),
+      ...(examinationTime ? {examinationTime} : {})};
   }
   const toothStatus = one(input.toothStatus,toothStatuses,'Zustand der Zahnposition');
   check(Array.isArray(input.findings) && new Set(input.findings).size === input.findings.length &&
@@ -92,7 +95,7 @@ function validateTooth(input) {
     if (finding || restoration || note) surfaces[key] = {finding,restoration,note};
   }
   return {tooth,date,title:'Zahn ' + tooth + ' · Befund',toothStatus,findings:toothFindings(toothStatus).filter(item => input.findings.includes(item)),
-    surfaces,body:field(input.body,'Ergänzende Dokumentation',16000)};
+    surfaces,body:field(input.body,'Ergänzende Dokumentation',16000),...(examinationTime ? {examinationTime} : {})};
 }
 
 function billingMinutes(value,minimum) {

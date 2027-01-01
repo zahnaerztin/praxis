@@ -139,6 +139,7 @@ const staticFiles = new Map([
   ['/praxis-demo.jpg',['praxis-demo.jpg','image/jpeg']],
 ]);
 const staticContent = new Map(Array.from(staticFiles, ([path, [file, type]]) => [path, [readFileSync(new URL('./public/' + file, import.meta.url)), type]]));
+staticContent.set('/berlin-time.mjs',[readFileSync(new URL('./berlin-time.mjs',import.meta.url)),'text/javascript; charset=utf-8']);
 let imagingUploadActive = false;
 for (const file of ['three.module.js','three.core.js']) {
   const asset = new URL('./node_modules/three/build/' + file,import.meta.url);
@@ -1199,13 +1200,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM records r JOIN revisions c ON c.record=r.id AND c.version=(SELECT max(version) FROM revisions WHERE record=r.id)
       WHERE r.patient=? AND r.kind IN ('tooth','plan')
     )
-    SELECT s.*,v.version,v.data FROM sources s JOIN revisions v ON v.record=s.id
+    SELECT s.*,v.version,v.timestamp,v.data FROM sources s JOIN revisions v ON v.record=s.id
     ORDER BY s.created DESC,s.id,v.version DESC`);
     for (const source of sources.iterate(patient)) {
-      const {id,version,kind,current_version,current_status,data} = parseRecord(source);
+      const {id,version,kind,current_version,current_status,timestamp,data} = parseRecord(source);
       const {title,date,tooth,type,status} = data;
       const current = version === current_version;
-      if (kind === 'tooth') findings.push({id,version,title,date,tooth,current});
+      if (kind === 'tooth') findings.push({id,version,title,date,tooth,current,
+        examinationTime:data.examinationTime || null,timestamp});
       else if (type !== 'KVA' || current_status === 'Ausgestellt') {
         const effective = treatmentPlanEffectiveDate(data);
         if (effective) plans.push({id,version,title,type,status,effective,current});
@@ -1294,8 +1296,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     return data;
   }
-  function validateToothDate(date,patient) {
-    check(date <= localDay(),'Das Befunddatum liegt in der Zukunft.');
+  function validateToothDate(date,patient,examinationTime) {
+    validateRecordedTime(date,examinationTime);
+    check(!examinationTime || Number.isFinite(berlinInstant(date,examinationTime)),
+      'Diese Untersuchungsuhrzeit gibt es am gewählten Datum in der Berliner Zeitzone nicht.');
     check(date >= readPatient(patient).details.birth,'Das Befunddatum liegt vor dem Geburtsdatum.');
   }
   function normalizePsi(input,patient) {
@@ -3101,7 +3105,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const date = day(input.date,'Befunddatum');
     const entries = input.teeth.map(entry => {
       check(entry && typeof entry === 'object' && entry.toothStatus,'Wählen Sie für jeden erfassten Zahn einen Zustand.');
-      return {...validateRecord('tooth',{...entry,date}),examId};
+      return {...validateRecord('tooth',{...entry,date,examinationTime:input.examinationTime}),examId};
     }).sort((a,b) => a.tooth.localeCompare(b.tooth));
     check(new Set(entries.map(entry => entry.tooth)).size === entries.length,'Jede Zahnposition darf nur einmal erfasst werden.');
     return transaction(db,() => {
@@ -3113,7 +3117,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Diese Erfassung wurde bereits mit anderen Angaben gespeichert. Öffnen Sie den Befund zur Berichtigung.',409);
         return {examId,records:stored.map(row => row.id)};
       }
-      validateToothDate(date,patient.id);
+      validateToothDate(date,patient.id,entries[0].examinationTime);
       const records = entries.map(data => saveRecord('tooth',patient.id,data,account.id).id);
       audit(account.id,'odontogram.record',patient.id);
       return {examId,records};
@@ -3907,7 +3911,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     else if (kind === 'parstatus') data = normalizePeriodontalStatus(input,patient);
     else if (kind === 'psi') data = normalizePsi(input,patient);
     else if (kind !== 'uptapproval') data = validateRecord(kind,thread ? {...input,title:thread.data.title} : input);
-    if (kind === 'tooth') validateToothDate(data.date,patient);
+    if (kind === 'tooth') validateToothDate(data.date,patient,data.examinationTime);
     if (kind === 'qm') {
       check(data.status !== 'Archiviert','Ein neuer QM-Eintrag kann nicht archiviert angelegt werden.',409);
       if (data.goal?.assessed) validateRecordedTime(data.goal.assessed);
@@ -4015,7 +4019,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (previous.kind === 'tooth') {
         check(data.tooth === previous.data.tooth,'Die Zahnnummer eines Befunds bleibt für den Verlauf erhalten.',409);
         check(Boolean(data.toothStatus) === Boolean(previous.data.toothStatus),'Die Befundart kann nicht geändert werden.',409);
-        validateToothDate(data.date,previous.patient);
+        validateToothDate(data.date,previous.patient,data.examinationTime);
         if (previous.data.examId) {
           data.examId = previous.data.examId;
         }

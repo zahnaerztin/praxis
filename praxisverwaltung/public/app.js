@@ -438,7 +438,8 @@ async function patientView(id, tab = 'entries', tooth = '') {
   } else if (tab === 'teeth') {
     const teeth = rows.filter(r => r.kind === 'tooth').sort(byExamination);
     const latestTeeth = dentalSnapshot(teeth);
-    const findings = new Map([...latestTeeth].map(([tooth,row]) => [tooth,chartFinding(row.data)]));
+    const findings = new Map([...latestTeeth].map(([tooth,snapshot]) => [tooth,snapshot.row ? chartFinding(snapshot.row.data) :
+      {status:'Vorhandener Befund',accent:'unknown',detail:'Mehrere Befunde; zeitliche Reihenfolge unklar'}]));
     const latest = rows.filter(r => r.kind === 'parstatus').sort((a,b) =>
       (b.data.date + b.data.examinationTime).localeCompare(a.data.date + a.data.examinationTime))[0];
     if (latest) for (const tooth of latest.data.teeth) {
@@ -459,7 +460,7 @@ async function patientView(id, tab = 'entries', tooth = '') {
       '<dental-chart mixed surfaces data-workspace-tooth="' + esc(id) + '" data-chart-selected="' +
       esc(toothPositions.includes(tooth) ? tooth : '') + '" data-chart-states="' + esc(JSON.stringify([...findings])) + '"></dental-chart>' +
       '<p class="panel-copy tooth-legend"><span data-mark="attention">Auffälligkeit</span><span data-mark="restored">Versorgung</span>' +
-      '<span data-mark="documented">Erfasst</span><span data-mark="implant">Implantat oder Brückenglied</span><span data-mark="unknown">Beurteilung eingeschränkt</span></p>' +
+      '<span data-mark="documented">Erfasst</span><span data-mark="implant">Implantat oder Brückenglied</span><span data-mark="unknown">Beurteilung eingeschränkt oder Reihenfolge unklar</span></p>' +
       '<div class="panel-copy" data-tooth-preview data-entries="' +
       esc(JSON.stringify(teeth.map(({id,data,version,created}) => ({id,data,version,created})))) + '"' +
       ' data-tooth-diagnoses="' + esc(JSON.stringify(diagnoses)) + '"' +
@@ -467,8 +468,8 @@ async function patientView(id, tab = 'entries', tooth = '') {
       (latest ? ' data-latest-par="' + esc(JSON.stringify({id:latest.id,date:latest.data.date,teeth:latest.data.teeth})) + '"' : '') +
       '><p>Wählen Sie eine Zahnposition.</p></div>';
     body = clinical() ? panel('Zahnschema nach FDI',chart,state.recovery ? '' : button('Zahnbefunde erfassen','tooth-exam:' + id,'plus','primary')) +
-      panel('Zahnbefunde im Verlauf',table(['Zahn','Befunddatum','Zustand','Dokumentation',''],teeth.map(row =>
-        [esc(row.data.tooth),esc(displayDate(row.data.date)),esc(row.data.toothStatus || 'Freitextbefund'),
+      panel('Zahnbefunde im Verlauf',table(['Zahn','Befunddatum / Uhrzeit','Zustand','Dokumentation',''],teeth.map(row =>
+        [esc(row.data.tooth),esc(displayDate(row.data.date) + ' · ' + (row.data.examinationTime || 'Uhrzeit nicht erfasst')),esc(row.data.toothStatus || 'Freitextbefund'),
           esc(row.data.findings?.join(', ') || row.data.title),recordLink(row)]),'Keine Zahnbefunde dokumentiert.')) :
       empty('Zahnbefunde sind für das Behandlungsteam zugänglich.');
   } else if (tab === 'par' && clinical()) {
@@ -799,7 +800,7 @@ function toothSurfaceMap(tooth,surfaces,interactive = false,active='') {
 
 function toothDetails(data,active='') {
   const assessed = toothSurfaces(data.tooth).filter(([key]) => Object.hasOwn(data.surfaces,key));
-  return detailList([['Zahnposition',data.tooth],['Zustand',data.toothStatus],
+  return detailList([['Befunddatum',displayDate(data.date)],['Untersuchungsuhrzeit',data.examinationTime],['Zahnposition',data.tooth],['Zustand',data.toothStatus],
     ...(data.findings.length ? [['Weitere Zahnbefunde',data.findings.join(' · ')]] : []),
     ...(data.correction ? [['Berichtigungsgrund',data.correction]] : []),
   ]) + (data.toothStatus === 'Zahn' ? toothSurfaceMap(data.tooth,data.surfaces,false,active) +
@@ -826,7 +827,8 @@ function refreshToothWorkspace(chart) {
   const par = !date && preview.dataset.latestPar ? JSON.parse(preview.dataset.latestPar) : null;
   const treatments = (existing?.treatments || JSON.parse(preview.dataset.toothTreatments));
   const visibleTreatments = treatments.filter(entry => entry.date <= end);
-  const states = new Map([...current].map(([tooth,row]) => [tooth,chartFinding(row.data)]));
+  const states = new Map([...current].map(([tooth,snapshot]) => [tooth,snapshot.row ? chartFinding(snapshot.row.data) :
+    {status:'Vorhandener Befund',accent:'unknown',detail:'Mehrere Befunde; zeitliche Reihenfolge unklar'}]));
   if (par) for (const tooth of par.teeth) {
     if (!states.has(tooth.tooth)) states.set(tooth.tooth,{status:tooth.status,detail:'PAR-Befund',count:Object.keys(tooth.sites || {}).length});
   }
@@ -842,14 +844,18 @@ function refreshToothWorkspace(chart) {
         (baseline ? ' · Vergleich mit ' + displayDate(earlier) : '') :
       'Wählen Sie für den Vergleich einen früheren Stichtag und für den jüngeren Stand ein Datum bis heute.';
     const changed = baseline ? toothPositions.filter(tooth => {
-      const before = baseline.get(tooth);
-      const after = current.get(tooth);
+      const before = baseline.get(tooth)?.row;
+      const after = current.get(tooth)?.row;
+      if (baseline.get(tooth)?.alternatives.length || current.get(tooth)?.alternatives.length) return false;
       return before?.id !== after?.id && toothDifferences(before,after,tooth).some(entry => entry.changed);
     }) : [];
-    dates.querySelector('[data-dental-changes]').innerHTML = !baseline ? '' : changed.length ?
+    const uncertain = baseline ? toothPositions.filter(tooth => baseline.get(tooth)?.alternatives.length || current.get(tooth)?.alternatives.length) : [];
+    const jump = tooth => '<button class="btn quiet" type="button" data-dental-jump="' + tooth + '" aria-label="Vergleich für Zahn ' + tooth + '">Zahn ' + tooth + '</button>';
+    dates.querySelector('[data-dental-changes]').innerHTML = !baseline ? '' : (changed.length ?
       '<p class="dental-selection">Geänderte Dokumentation nach Zahn</p><div class="actions">' + changed.map(tooth =>
-        '<button class="btn quiet" type="button" data-dental-jump="' + tooth + '" aria-label="Vergleich für Zahn ' + tooth + '">Zahn ' +
-        tooth + '</button>').join('') + '</div>' : '<p class="dental-selection">Keine Unterschiede in den erfassten Angaben.</p>';
+        jump(tooth)).join('') + '</div>' : '') + (uncertain.length ?
+      '<p class="dental-selection">Zeitliche Reihenfolge für den Vergleich nicht eindeutig</p><div class="actions">' + uncertain.map(jump).join('') + '</div>' : '') +
+      (!changed.length && !uncertain.length ? '<p class="dental-selection">Keine Unterschiede in den erfassten Angaben.</p>' : '');
   }
   const workspace = {records,current,baseline,par,treatments,visibleTreatments,historical:Boolean(date)};
   workspaceToothStates.set(chart,workspace);
@@ -859,6 +865,15 @@ function refreshToothWorkspace(chart) {
 }
 
 function toothComparison(tooth,before,after,site) {
+  const candidates = snapshot => snapshot?.alternatives.length ? snapshot.alternatives : snapshot?.row ? [snapshot.row] : [];
+  const references = snapshot => candidates(snapshot).map((row,index) => button('Befund ' + (index + 1) + ' · ' + displayDate(row.data.date) +
+    ' · ' + (row.data.examinationTime || 'Uhrzeit nicht erfasst') + ' · Fassung ' + row.version,
+    'letter-source:' + row.id + ':' + row.version,'clock','quiet')).join('') || 'Kein eigener Zahnbefund zum Stichtag';
+  if (before?.alternatives.length || after?.alternatives.length) return '<h3>Vergleich der Befundstände</h3>' +
+    '<p class="panel-copy">Die zeitliche Reihenfolge der Befunde ist nicht eindeutig. Ein automatischer Merkmalsvergleich ist daher nicht möglich.</p>' +
+    table(['Früherer Nachweis','Jüngerer Nachweis'],[[references(before),references(after)]]);
+  before = before?.row;
+  after = after?.row;
   const revision = row => row ? button('Befund vom ' + displayDate(row.data.date) + ' · Fassung ' + row.version,
     'letter-source:' + row.id + ':' + row.version,'clock','quiet') : 'Kein eigener Zahnbefund zum Stichtag';
   const values = toothDifferences(before,after,tooth);
@@ -874,7 +889,8 @@ function toothComparison(tooth,before,after,site) {
 
 function renderWorkspaceTooth(chart,workspace,tooth,site) {
   const preview = chart.parentElement.querySelector('[data-tooth-preview]');
-  const row = workspace.current.get(tooth);
+  const snapshot = workspace.current.get(tooth);
+  const row = snapshot?.row;
   const par = workspace.par;
   const result = par?.teeth.find(entry => entry.tooth === tooth);
   const diagnoses = workspace.historical ? [] : JSON.parse(preview.dataset.toothDiagnoses).filter(entry => entry.teeth.includes(tooth));
@@ -890,9 +906,13 @@ function renderWorkspaceTooth(chart,workspace,tooth,site) {
         (row ? ':' + row.id + ':' + row.version : ''),'plus') +
       button('Behandlung an Zahn ' + tooth + ' dokumentieren',['note-tooth',patient,tooth,site,row?.id || '',row?.version || ''].join(':'),'file')) + '</div>' +
     (selectedLabel ? '<p class="dental-selection">' + esc(selectedLabel) + '</p>' : '') +
-    (row ? (row.data.toothStatus ? toothDetails(row.data,site) : '<p class="long-text">' + esc(row.data.body) + '</p>') :
+    (snapshot?.alternatives.length ? '<p class="panel-copy">Für diesen Zahn liegen mehrere Befunde am selben Tag vor. Die zeitliche Reihenfolge ist nicht eindeutig; es wurde kein Befund automatisch zugeordnet.</p><div class="actions">' +
+      snapshot.alternatives.map((item,index) => button('Befund ' + (index + 1) + ' · ' + displayDate(item.data.date) + ' · ' +
+        (item.data.examinationTime || 'Uhrzeit nicht erfasst') + ' · Fassung ' + item.version,
+        'letter-source:' + item.id + ':' + item.version,'file')).join('') + '</div>' :
+    row ? (row.data.toothStatus ? toothDetails(row.data,site) : '<p class="long-text">' + esc(row.data.body) + '</p>') :
       '<p>Für diesen Stand gibt es keinen eigenen Aktenbefund zum Zahn.</p>') +
-    (workspace.baseline ? toothComparison(tooth,workspace.baseline.get(tooth),row,site) : '') +
+    (workspace.baseline ? toothComparison(tooth,workspace.baseline.get(tooth),snapshot,site) : '') +
     (diagnoses.length ? '<h3>Offene Diagnosen für Zahn ' + esc(tooth) + '</h3><div class="actions">' +
       diagnoses.map(entry => link(entry.label + ' · ' + diagnosisCertainty[entry.certainty],'record/' + entry.id,'file')).join('') + '</div>' : '') +
     (treatments.length ? '<h3>Behandlungen an Zahn ' + esc(tooth) + '</h3>' + table(['Behandlungstag','Flächen','Maßnahme','Aktenbezug'],
@@ -912,7 +932,7 @@ async function toothRecord(row) {
     .filter(item => item.id !== row.id && item.data.examId === row.data.examId)
     .sort((a,b) => a.data.tooth.localeCompare(b.data.tooth)) : [];
   return '<a class="text-link back" href="#patient/' + row.patient + '/teeth">‹ Zahnschema</a>' +
-    pageHead(row.data.title,'Befunddatum ' + displayDate(row.data.date) + ' · Fassung ' + row.version,
+    pageHead(row.data.title,'Befunddatum ' + displayDate(row.data.date) + (row.data.examinationTime ? ' · ' + row.data.examinationTime + ' Uhr' : '') + ' · Fassung ' + row.version,
       (state.recovery ? '' : button('Befund berichtigen','edit:' + row.id,'edit') + diagnosisStart(row)) +
       button('Versionen anzeigen','history:' + row.id,'clock')) +
     panel('Dokumentierter Befund',
@@ -941,8 +961,9 @@ function toothEditor(tooth,entry) {
     }).join('') + '</section>' + area('body','Ergänzende Dokumentation',d.body,false);
 }
 
-function toothExam(patient,single,previous,initialSurface='') {
-  const originatingView = location.hash;
+async function toothExam(patient,single,previous,initialSurface='',context=clinicalRecordFormContext()) {
+  const patientInfo = await api('/patients/' + patient);
+  if (!context.canOpen()) return;
   let selected = previous?.data.tooth || single || '18';
   let selectedSurface = toothSurfaces(selected).some(([key]) => key === initialSurface) ? initialSurface : '';
   const entries = new Map(previous ? [[selected,previous.data]] : []);
@@ -951,28 +972,29 @@ function toothExam(patient,single,previous,initialSurface='') {
   const multi = !previous && !single;
   const examId = previous ? previous.data.examId : crypto.randomUUID();
   modal(previous ? 'Zahnbefund berichtigen' : multi ? 'Zahnbefunde erfassen' : 'Befund für Zahn ' + selected + ' erfassen',
-    input('date','Befunddatum',previous?.data.date || state.today,'date',true) +
+    patientFormIdentity(patientInfo) + input('date','Befunddatum',previous?.data.date || state.today,'date',true) +
+    input('examinationTime','Untersuchungsuhrzeit (optional)',previous?.data.examinationTime,'time') +
     '<dental-chart surfaces data-exam-chart ' + (multi ? 'mixed' : 'data-fixed-tooth="' + esc(selected) + '"') + '></dental-chart>' +
     (multi ? '<p data-exam-count aria-live="polite"></p>' : '') +
     '<div data-tooth-editor></div>' +
     (multi ? '<button class="btn quiet" type="button" data-exam-clear>Aus der Erfassung entfernen</button>' : '') +
     (previous ? area('correction','Grund der Berichtigung','') : ''),'Befund speichern',async form => {
-      if (location.hash !== originatingView) throw new Error('Die Ansicht wurde gewechselt. Kehren Sie zur ursprünglichen Ansicht zurück, um den Befund zu speichern. Ihre Eingaben bleiben bis dahin im Formular.');
+      context.checkView();
       saveDraft();
       const date = form.elements.date.value;
+      const examinationTime = form.elements.examinationTime.value;
       if (!entries.size) throw new Error('Wählen Sie für mindestens einen Zahn einen Zustand.');
       const incomplete = [...entries.values()].find(item => !item.toothStatus);
       if (incomplete) throw new Error('Wählen Sie einen Zustand für Zahn ' + incomplete.tooth + '.');
       if (previous) {
-        await api('/records/' + previous.id,'PUT',{...entries.get(selected),date,version:previous.version,correction:form.elements.correction.value});
+        await api('/records/' + previous.id,'PUT',{...entries.get(selected),date,examinationTime,version:previous.version,correction:form.elements.correction.value});
         success('Zahnbefund berichtigt.');
-        await render();
+        if (context.onOriginalView(form)) return () => render();
         return;
       }
-      const result = await api('/patients/' + patient + '/odontogram','POST',{date,examId,teeth:[...entries.values()]});
+      const result = await api('/patients/' + patient + '/odontogram','POST',{date,examinationTime,examId,teeth:[...entries.values()]});
       success(result.records.length === 1 ? 'Zahnbefund gespeichert.' : result.records.length + ' Zahnbefunde gespeichert.');
-      if (multi) await render();
-      else go('record/' + result.records[0]);
+      if (context.onOriginalView(form)) return () => multi ? render() : go('record/' + result.records[0]);
     });
   const editor = dialog.querySelector('[data-tooth-editor]');
   const chart = dialog.querySelector('[data-exam-chart]');
@@ -6994,13 +7016,25 @@ function diagnosisLookup(form,kind) {
   return {results,choices};
 }
 
+function toothSourceLabel(source) {
+  return (source.title || 'Zahnbefund') + ' · Befunddatum ' + (source.date ? displayDate(source.date) : 'nicht erfasst') +
+    ' · ' + (source.examinationTime ? source.examinationTime + ' Uhr' : 'Uhrzeit nicht erfasst') +
+    ' · Fassung ' + source.version + (source.current === undefined ? '' : source.current ? ' (aktuell)' : ' (früher)') +
+    ' · ' + (source.timestamp ? 'dokumentiert am ' + timestamp(source.timestamp) : 'Dokumentationszeit nicht verfügbar');
+}
+function distinguishSourceLabels(options) {
+  const counts = new Map();
+  for (const [,label] of options) counts.set(label,(counts.get(label) || 0) + 1);
+  return options.map(([key,label]) => [key,counts.get(label) > 1 ? label + ' · Eintragskennung ' + key : label]);
+}
+
 async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=clinicalRecordFormContext()) {
   const data = row?.data || {};
   const sourceKinds = ['note','tooth','parstatus','psi','radiograph','scan','attachment','letter'];
   const [person,entries] = await Promise.all([api('/patients/' + patient),list(null,patient)]);
   if (!context.canOpen()) return;
   const sourceOptions = new Map(entries.filter(entry => sourceKinds.includes(entry.kind)).map(entry => [entry.id + '/' + entry.version,{id:entry.id,version:entry.version,
-    title:entry.data.title,kind:entry.kind,tooth:entry.data.tooth,
+    title:entry.data.title,kind:entry.kind,tooth:entry.data.tooth,examinationTime:entry.data.examinationTime,timestamp:entry.timestamp,
     date:entry.kind === 'letter' || (entry.kind === 'attachment' && !entry.data.legacyImport) ? null : entry.data.date || null}]));
   const oldSource = data.source ? data.source.id + '/' + data.source.version : '';
   if (oldSource && !sourceOptions.has(oldSource)) sourceOptions.set(oldSource,data.source);
@@ -7023,8 +7057,9 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=cl
       select('certainty','Diagnosesicherheit',[['','Bitte auswählen'],...Object.entries(diagnosisCertainty)],data.certainty) +
       select('laterality','Seitenlokalisation',[['','Ohne Angabe'],...Object.entries(diagnosisSides)],data.laterality,false) +
       input('teeth','Zähne nach FDI',data.teeth?.join(' ') || tooth || linked?.tooth || '') +
-      select('source','Befundbezug',[['','Ohne Zuordnung'],...Array.from(sourceOptions,([key,item]) =>
-        [key,(kindNames[item.kind] || 'Akteneintrag') + ' · ' + item.title + ' · Fassung ' + item.version])],selection,false) +
+      select('source','Befundbezug',[['','Ohne Zuordnung'],...distinguishSourceLabels(Array.from(sourceOptions,([key,item]) =>
+        [key,item.kind === 'tooth' ? 'Zahnbefund · ' + toothSourceLabel(item) :
+          (kindNames[item.kind] || 'Akteneintrag') + ' · ' + item.title + ' · Fassung ' + item.version]))],selection,false) +
       '<p class="wide" id="diagnosis-source-status" role="status" aria-live="polite"></p>' +
       '<p class="wide" id="diagnosis-source-timing" role="status" aria-live="polite"></p>' +
       area('body','Klinische Einordnung und weiteres Vorgehen',data.body,false) +
@@ -9659,11 +9694,11 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   const d = row?.data || {};
   const educationForm = kind === 'consent' || kind === 'patientinfo';
   const visitNote = kind === 'note' && (d.visitAppointment || !row && extra?.kind === 'appointment');
-  const guardedForm = educationForm || visitNote;
+  const guardedForm = educationForm || visitNote || kind === 'tooth';
   const fixedEducationPatient = educationForm && Boolean(patientId);
   if (guardedForm && !context.canOpen()) return;
   if (kind === 'payer') return payerForm(row,patientId,extra);
-  if (kind === 'tooth' && (!row || d.toothStatus)) return toothExam(patientId || row?.patient,extra,row);
+  if (kind === 'tooth' && (!row || d.toothStatus)) return toothExam(patientId || row?.patient,extra,row,'',context);
   if (row?.kind === 'plan' && d.type === 'MKV') return mkvForm(id);
   if (row?.kind === 'plan' && d.type === 'KVA') return kvaForm(id);
   if (kind === 'plan') return hkpForm(id,patientId);
@@ -9687,7 +9722,7 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
     '<div data-treatment-plan></div><dental-chart mixed surfaces></dental-chart><div class="actions">' +
     '<button type="button" class="btn" data-treatment-add disabled>Zahn zur Behandlung hinzufügen</button></div>' +
     '<div data-treatment-targets></div></section>';
-  if (kind === 'tooth') split = title + date + detailList([['Zahn (FDI)',d.tooth]]) + body('Befund');
+  if (kind === 'tooth') split = title + date + input('examinationTime','Untersuchungsuhrzeit (optional)',d.examinationTime,'time') + detailList([['Zahn (FDI)',d.tooth]]) + body('Befund');
   if (kind === 'consent') {
     split = title + date + input('conversationTime','Gesprächsuhrzeit',d.conversationTime,'time') +
       input('participant','Aufklärende Person',d.participant || state.account.name,'text',true) +
@@ -9772,12 +9807,13 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   const correction = row && ['note','tooth','consent','patientinfo'].includes(kind) ? area('correction','Grund der Berichtigung','') : '';
   const showHealth = clinical() && ['note','consent'].includes(kind);
   const healthPatient = row?.patient || patientId;
-  const [preview,visitPatient,educationPatient,historicalAppointment] = await Promise.all([
+  const [preview,visitPatient,educationPatient,historicalAppointment,toothPatient] = await Promise.all([
     showHealth && healthPatient ? api('/patients/' + healthPatient + '/health-profile') : null,
     visitNote ? api('/patients/' + (appointment?.patient || row.patient)) : null,
     educationForm && healthPatient ? api('/patients/' + healthPatient) : null,
     d.visitAppointment ? api('/records/' + d.visitAppointment.id + '/history')
       .then(revisions => revisions.find(revision => revision.version === d.visitAppointment.version)) : null,
+    kind === 'tooth' ? api('/patients/' + (row?.patient || patientId)) : null,
   ]);
   const healthPreview = showHealth ? '<div data-health-preview>' + (preview ?
     '<h3>Aktueller Stand von Medikation und Allergien</h3>' + healthSummary(preview) : '') + '</div>' : '';
@@ -9791,7 +9827,7 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   ]) : detailList([['Terminfassung',String(d.visitAppointment.version)]])) : '';
   if (guardedForm && !context.canOpen()) return;
   modal(kindNames[kind] + (row ? ' bearbeiten' : ' erfassen'),appointmentContext +
-    (educationPatient ? patientFormIdentity(educationPatient) : '') + formIntro + healthPreview + grid(selected + split + correction) + additional,
+    (educationPatient ? patientFormIdentity(educationPatient) : '') + (toothPatient ? patientFormIdentity(toothPatient) : '') + formIntro + healthPreview + grid(selected + split + correction) + additional,
     kind === 'message' ? 'Nachricht senden' : kind === 'request' && !row ? 'Anfrage senden' : 'Speichern', async form => {
       if (guardedForm) context.checkView();
       const value = kind === 'invoice' ? positionValues(form.querySelector('.form-grid')) : serialize(form);
@@ -9990,14 +10026,13 @@ function setupNoteTeeth(form,row,patient,context) {
     const destination = item.querySelector('[data-treatment-source]');
     const current = preferred || parseKey(destination.querySelector('select')?.value);
     const sameTooth = findings.filter(finding => finding.tooth === item.dataset.treatmentTooth);
-    const options = sameTooth.filter(finding => finding.date <= form.elements.date.value).map(finding => [keyOf(finding),
-      finding.title + ' · ' + displayDate(finding.date) + versionLabel(finding)]);
+    const options = sameTooth.filter(finding => finding.date <= form.elements.date.value).map(finding => [keyOf(finding),toothSourceLabel(finding)]);
     const outside = sameTooth.find(finding => keyOf(finding) === keyOf(current) && finding.date > form.elements.date.value);
     if (current && !options.some(([key]) => key === keyOf(current))) {
-      options.unshift([keyOf(current),outside ? outside.title + ' · ab ' + displayDate(outside.date) + versionLabel(outside) :
+      options.unshift([keyOf(current),outside ? toothSourceLabel(outside) + ' · nach dem Behandlungstag' :
         'Zugeordnete Befundfassung ' + current.version]);
     }
-    destination.innerHTML = select('noteSource','Befundbezug',[['','Ohne Befundbezug'],...options],keyOf(current),false);
+    destination.innerHTML = select('noteSource','Befundbezug',[['','Ohne Befundbezug'],...distinguishSourceLabels(options)],keyOf(current),false);
     if (outside) flagFutureSource(destination,'Wählen Sie für diesen Zahn einen Befund bis zum Behandlungstag.');
   }
   function flagFutureSource(container,message) {
@@ -12073,7 +12108,7 @@ function historyContent(d) {
     ['Behandlungsdatum',d.mkv.treatment && displayDate(d.mkv.treatment.date)],['Grund der Rücknahme',d.mkv.withdrawn?.reason],
   ]);
   if ([...qmDocumentCategories,...qmCaseCategories].includes(d.category)) return qmContent(d);
-  const labels = { title:'Titel',date:'Datum',body:'Dokumentation',status:'Status',tooth:'Zahn',risks:'Risiken und Alternativen',decision:'Entscheidung',
+  const labels = { title:'Titel',date:'Datum',examinationTime:'Untersuchungsuhrzeit',body:'Dokumentation',status:'Status',tooth:'Zahn',risks:'Risiken und Alternativen',decision:'Entscheidung',
     participant:'Aufklärende Person',correction:'Grund der Berichtigung',start:'Beginn',end:'Ende',room:'Behandlungsplatz',type:'Art',amount:'Betrag',
     until:'Bis einschließlich',wholeDay:'Ganztägig',changeReason:'Grund der Änderung',releaseReason:'Grund der Aufhebung',
     findings:'Befund und Ausgangssituation',treatment:'Geplante Behandlung',standard:'Regelversorgung',alternative:'Alternativen',document:'PDF-Referenz',

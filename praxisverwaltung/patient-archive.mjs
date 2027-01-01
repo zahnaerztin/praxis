@@ -30,7 +30,7 @@ const labels = {
   plannedStart:'Geplanter Behandlungsbeginn',kigEvidence:'KIG-Messwert oder Befundnachweis',
   first:'Vorname',last:'Nachname',birth:'Geburtsdatum',insurance:'Versicherungsart',payer:'Kostenträger',
   member:'Versichertennummer',email:'E-Mail',phone:'Telefon',street:'Straße',city:'PLZ und Ort',
-  title:'Titel',date:'Datum',body:'Text',teeth:'Zähne',tooth:'Zahn',status:'Status',findings:'Befund',
+  title:'Titel',date:'Datum',examinationTime:'Uhrzeit der Untersuchung',body:'Text',teeth:'Zähne',tooth:'Zahn',status:'Status',findings:'Befund',
   reason:'Begründung',correction:'Berichtigungsgrund',filename:'Originaldateiname',type:'Art',language:'Sprache',
   hkpSource:'Besprochene HKP-Fassung',hkpExplanation:'Erläuterung zur Behandlungsplanung',
   hkpSupplement:'Geprüfte Erläuterungen zum Zahnersatz',explanation:'Erläuterungen',

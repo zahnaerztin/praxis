@@ -1697,7 +1697,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM visit_anamnesis_requests p JOIN records r ON r.id=p.appointment
       JOIN accounts a ON a.id=p.actor LEFT JOIN accounts w ON w.id=p.withdrawn_by
       WHERE r.patient=? ORDER BY p.requested_at,p.id`,patient.id);
-    return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
+    return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,

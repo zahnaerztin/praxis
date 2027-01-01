@@ -3065,6 +3065,15 @@ test('odontograms record mixed dentition atomically and preserve dated surface f
   const savedHistory = (await req('records/' + note.id + '/history',{cookie:admin})).data;
   assert.equal(savedHistory.at(-1).data.treatmentTargets.length,2);
   assert.equal((await req(planNotes,{cookie:admin})).data[0].targets[0].measure,'Berichtigte fiktive Versorgung');
+  const response = await fetch(origin + '/api/patients/' + first.id + '/archive',{headers:{cookie:admin}});
+  assert.equal(response.status,200);
+  const archive = unzipSync(new Uint8Array(await response.arrayBuffer()));
+  const treatmentArticle = Buffer.from(archive['Akte.html']).toString()
+    .split('<article id="eintrag-' + note.id + '">')[1].split('</article>')[0];
+  assert.ok(treatmentArticle.includes('href="#eintrag-' + id + '-fassung-' + saved.version + '"'));
+  assert.ok(!treatmentArticle.includes('href="#eintrag-' + id + '-fassung-' + corrected.version + '"'));
+  assert.ok(treatmentArticle.includes('href="#eintrag-' + plan.id + '-fassung-' + discussed.version + '"'));
+  assert.match(treatmentArticle,/Distal.*Okklusal|Okklusal.*Distal/);
   await req('patients/' + first.id,{cookie:admin,method:'PUT',body:{...first.details,version:first.version,birth:'2025-11-03'}});
   assert.deepEqual((await req(path,{cookie:admin,body:exam})).data,result);
   await req(path,{cookie:admin,body:{...exam,examId:randomUUID()},status:400});

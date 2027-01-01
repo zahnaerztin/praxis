@@ -452,10 +452,8 @@ async function patientView(id, tab = 'entries', tooth = '') {
     if (latest) for (const tooth of latest.data.teeth) {
       if (!findings.has(tooth.tooth)) findings.set(tooth.tooth,{status:tooth.status,detail:'PAR-Befund',count:Object.keys(tooth.sites || {}).length});
     }
-    const diagnoses = rows.filter(row => row.kind === 'diagnosis' && row.data.status === 'Offen' && row.data.teeth.length)
-      .sort((a,b) => b.data.date.localeCompare(a.data.date)).map(row => ({
-        id:row.id,teeth:row.data.teeth,label:diagnosisCodeLabel(row.data.icd),certainty:row.data.certainty,
-      }));
+    const diagnoses = activeToothDiagnoses(rows);
+    markToothDiagnoses(findings,diagnoses);
     const treatments = rows.filter(row => row.kind === 'note' && row.data.treatmentTargets?.length)
       .sort(byExamination).map(row => ({id:row.id,version:row.version,date:row.data.date,title:row.data.title,
         plan:row.data.treatmentPlan,targets:row.data.treatmentTargets}));
@@ -1289,6 +1287,19 @@ function toothDetails(data,active='') {
     (data.body ? '<p class="panel-copy long-text">' + esc(data.body) + '</p>' : '');
 }
 
+function activeToothDiagnoses(rows) {
+  return rows.filter(row => row.kind === 'diagnosis' && row.data.status === 'Offen' && row.data.teeth?.length)
+    .sort((a,b) => b.data.date.localeCompare(a.data.date)).map(row => ({
+      id:row.id,teeth:row.data.teeth,label:diagnosisCodeLabel(row.data.icd),certainty:row.data.certainty,
+    }));
+}
+function markToothDiagnoses(states,diagnoses) {
+  for (const diagnosis of diagnoses) for (const tooth of new Set(diagnosis.teeth)) {
+    const previous = states.get(tooth) || {};
+    states.set(tooth,{...previous,diagnosisCount:(previous.diagnosisCount || 0) + 1});
+  }
+  return states;
+}
 const workspaceToothStates = new WeakMap();
 function refreshToothWorkspace(chart) {
   const container = chart.parentElement;
@@ -1315,6 +1326,7 @@ function refreshToothWorkspace(chart) {
     states.set(tooth,{accent:'documented',...finding,
       detail:[finding?.detail,'Behandlung dokumentiert'].filter(Boolean).join(' · ')});
   }
+  if (!date) markToothDiagnoses(states,JSON.parse(preview.dataset.toothDiagnoses));
   if (dates) {
     dates.querySelector('[name="chartDate"]').max = state.today;
     dates.querySelector('[data-dental-date-label]').textContent = valid ?

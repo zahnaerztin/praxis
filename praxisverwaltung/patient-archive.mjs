@@ -9,6 +9,7 @@ import { swsProstheticFields } from './public/sws-prosthetic.mjs';
 import { swsInvoiceDetails } from './sws-invoices.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
+import { toothPositions,toothSurfaces } from './public/tooth-findings.js';
 import { kfo120Assessment } from './public/kfo-assessment.mjs';
 import { kfoBiteDiagnosis,kfoBiteTherapy,kfoToothOptions } from './public/kfo-findings.mjs';
 import { kfoAnamnesis,kfoDiagnosis,kfoTherapy,kfoDevices,kfoServices,kfoFindingGroups } from './public/kfo-plan-options.mjs';
@@ -331,10 +332,37 @@ function overview(archive,files) {
     return valueHtml(fields,'diagnosis') + '<dl><dt>Befundbezug</dt><dd>' + reference + timing + '</dd></dl>';
   }
   function noteFields(data) {
-    const {visitAppointment,healthView,healthProfile,...fields} = data;
+    const {visitAppointment,healthView,healthProfile,treatmentTargets,treatmentPlan,...fields} = data;
     const visit = visitAppointment ? '<dl><dt>Behandlungsbesuch</dt><dd>' +
       revisionReference(visitAppointment.id,visitAppointment.version,'Zugeordnete Terminfassung ' + visitAppointment.version) + '</dd></dl>' : '';
-    return valueHtml(fields,'note') + visit + healthViewFields(healthView,healthProfile);
+    const plan = treatmentPlan ? '<dl><dt>Behandlungsplan</dt><dd>' +
+      (treatmentPlan.id ? clinicalSourceReference(treatmentPlan.id,treatmentPlan.version,treatmentPlan.title || 'Behandlungsplan') :
+        'Planbezug nicht vollständig dokumentiert') + '</dd></dl>' + valueHtml(Object.fromEntries(
+          Object.entries(treatmentPlan).filter(([key]) => !['id','version','title'].includes(key)))) : '';
+    const targets = treatmentTargets?.length ? '<h4>Zahnbezogene Behandlung</h4><ol>' + treatmentTargets.map(target => {
+      const {tooth,surfaces,measure,source,...other} = target;
+      const labels = surfaceNames(tooth);
+      const surfacesText = Array.isArray(surfaces) && surfaces.length ? surfaces.map(code => labels.get(code) || String(code)).join(' · ') : 'Keine Flächen angegeben';
+      const reference = source?.id ? clinicalSourceReference(source.id,source.version,'Zahnbefund zu Zahn ' + tooth) : 'Kein Befundbezug dokumentiert';
+      const sourceDetails = source ? Object.fromEntries(Object.entries(source).filter(([key]) => !['id','version'].includes(key))) : {};
+      return '<li>' + valueHtml({...other,'Zahnposition':tooth,'Flächen':surfacesText,'Maßnahme':measure}) +
+        '<dl><dt>Zugeordneter Zahnbefund</dt><dd>' + reference + '</dd></dl>' + valueHtml(sourceDetails) + '</li>';
+    }).join('') + '</ol>' : '';
+    return valueHtml(fields,'note') + visit + healthViewFields(healthView,healthProfile) + plan + targets;
+  }
+  function clinicalSourceReference(id,version,label) {
+    return Number.isSafeInteger(version) && version > 0 ? revisionReference(id,version,label + ' · Fassung ' + version) :
+      (entries.has(id) ? '<a href="#eintrag-' + escape(id) + '">' + escape(label) +
+        ' öffnen</a> · Fassung nicht dokumentiert' : escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
+  }
+  function surfaceNames(tooth) {
+    return new Map(toothPositions.includes(tooth) ? toothSurfaces(tooth) : []);
+  }
+  function toothFields(data) {
+    if (!data.surfaces || typeof data.surfaces !== 'object' || Array.isArray(data.surfaces)) return valueHtml(data,'tooth');
+    const labels = surfaceNames(data.tooth);
+    const surfaces = Object.fromEntries(Object.entries(data.surfaces).map(([key,value]) => [labels.get(key) || key,value]));
+    return valueHtml({...data,surfaces},'tooth');
   }
   function anamnesisFields(data,record) {
     const reference = source => Number.isSafeInteger(source) && source > 0 ?
@@ -652,7 +680,7 @@ function overview(archive,files) {
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
-    ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],
+    ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],['tooth',toothFields],
     ['healthprofile',healthProfileFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],['kfopaper',kfoPaperFields],

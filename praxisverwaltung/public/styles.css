@@ -177,9 +177,14 @@ dental-chart { display:block; padding: 14px 18px; }
 .dental-chart-grid:has(.dental-row .dental-tooth:nth-child(10):last-child) .dental-row .dental-tooth:nth-child(5) { margin-right:6px; }
 .dental-chart-grid:has(.dental-row .dental-tooth:nth-child(10):last-child) .dental-row .dental-tooth:nth-child(8) { margin-right:0; }
 .dental-tooth { border:1px solid var(--border); border-radius:8px; min-width:33px; width:100%; min-height:58px;
-  display:grid; justify-items:center; align-content:center; padding:1px; background:#fff; color:var(--ink); cursor:pointer; font:inherit; }
+  display:grid; position:relative; justify-items:center; align-content:center; padding:1px; background:#fff; color:var(--ink); cursor:pointer; font:inherit; }
 .dental-tooth svg { display:block; width:27px; height:27px; }
 .dental-tooth span { font-size:.78rem; font-weight:650; }
+.dental-tooth .dental-diagnosis-badge { position:absolute; top:1px; right:1px; min-width:16px; height:16px; padding:0 2px;
+  display:grid; place-items:center; border:1px solid #fff; border-radius:9px; background:#6941a5; color:#fff;
+  font-size:.58rem; line-height:1; font-weight:700; }
+.dental-tooth .dental-diagnosis-badge[hidden] { display:none; }
+.dental-diagnosis-legend { color:var(--muted); font-size:.82rem; margin:.45rem 0 0; }
 .dental-tooth small { font-size:.62rem; line-height:1; color:var(--muted); }
 .dental-tooth:focus-visible,.dental-tooth[aria-pressed="true"] { outline:2px solid var(--teal); outline-offset:-2px; }
 .dental-tooth[data-mark="documented"] { background:#e2f1e9; }

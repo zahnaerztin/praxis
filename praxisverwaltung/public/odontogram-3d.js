@@ -14,6 +14,29 @@ const colors = {
   attention:0xf2bc94,unknown:0xd9cce7,restored:0x8dbbe5,active:0x58b9ab,
 };
 const rings = [[0,0.67],[0.20,0.84],[0.53,1],[0.83,0.98],[0.94,0.85],[1,0.50],[1.02,0.001]];
+const archPitchLimit = 1.05;
+const toothPitchLimit = 1.5;
+
+function diagnosisMarkerTexture() {
+  const badge = document.createElement('canvas');
+  badge.width = badge.height = 64;
+  const context = badge.getContext('2d');
+  context.beginPath();
+  context.arc(32,32,28,0,Math.PI*2);
+  context.fillStyle = '#6941a5';
+  context.fill();
+  context.strokeStyle = '#ffffff';
+  context.lineWidth = 5;
+  context.stroke();
+  context.fillStyle = '#ffffff';
+  context.font = 'bold 35px system-ui, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillText('D',32,33);
+  const texture = new THREE.CanvasTexture(badge);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
 
 function crownGeometry(profile) {
   const [width,depth,height,exponent,cusps] = shape[profile];
@@ -94,7 +117,7 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
     chewingButton = addControl('Kau- oder Schneidefläche',() => {
       if (!inspected) return;
       if (!isolated) frameTooth(true);
-      setView(frontAngle(),meshes.get(inspected).upper ? -1.5 : 1.5);
+      setView(frontAngle(),meshes.get(inspected).upper ? -toothPitchLimit : toothPitchLimit);
     });
   }
   const zoom = amount => {
@@ -128,6 +151,10 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
   } : null;
   const bandGeometry = surfaces ? new THREE.TorusGeometry(0.179,0.025,8,24) : null;
   const bandMaterial = surfaces ? new THREE.MeshBasicMaterial({color:0x235fac}) : null;
+  const diagnosisTexture = periodontal ? null : diagnosisMarkerTexture();
+  const diagnosisMaterial = diagnosisTexture ? new THREE.SpriteMaterial({
+    map:diagnosisTexture,depthTest:false,depthWrite:false,toneMapped:false,
+  }) : null;
   const meshes = new Map();
   const gums = [];
   const gumMaterial = material(0xcf8e92);
@@ -156,6 +183,15 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
       group.add(crown,marker);
       const proximal = (index < row.length/2 ? 1 : -1)*(arch ? 1 : -1);
       const [width,depth,height] = shape[profile];
+      const diagnosis = diagnosisMaterial ? new THREE.Sprite(diagnosisMaterial) : null;
+      if (diagnosis) {
+        diagnosis.position.set(0,height+0.38,depth*0.28);
+        diagnosis.scale.set(0.44,0.44,1);
+        diagnosis.renderOrder = 2;
+        diagnosis.userData.tooth = tooth;
+        diagnosis.visible = false;
+        group.add(diagnosis);
+      }
       const probes = new Map(), faces = new Map();
       if (periodontal) {
         for (const [site] of periodontalSites) {
@@ -192,7 +228,7 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
           faces.set(site,{point,band});
         }
       }
-      meshes.set(tooth,{group,upper:!arch,height,crown,marker,enamel,probes,faces});
+      meshes.set(tooth,{group,upper:!arch,width,height,crown,marker,diagnosis,enamel,probes,faces});
       scene.add(group);
     });
     const arc = new THREE.CatmullRomCurve3(coords);
@@ -200,11 +236,18 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
     scene.add(gum);
     gums.push(gum);
   });
-  const pickables = [...meshes.values()].flatMap(({crown,marker,probes,faces}) =>
-    [crown,marker,...probes.values(),...[...faces.values()].map(({point}) => point)]);
+  const pickables = [...meshes.values()].flatMap(({crown,marker,diagnosis,probes,faces}) =>
+    [crown,marker,...(diagnosis ? [diagnosis] : []),...probes.values(),...[...faces.values()].map(({point}) => point)]);
   function frameTooth(isolate) {
     isolated = isolate && meshes.has(inspected);
-    for (const [tooth,{group}] of meshes) group.visible = !isolated || tooth === inspected;
+    for (const [tooth,{group,width,diagnosis}] of meshes) {
+      group.visible = !isolated || tooth === inspected;
+      if (diagnosis && group.visible) {
+        diagnosis.position.x = isolated ? width + 0.3 : 0;
+        const size = isolated ? 0.28 : 0.44;
+        diagnosis.scale.set(size,size,1);
+      }
+    }
     for (const gum of gums) gum.visible = !isolated;
     if (isolated) {
       const {group,height,upper} = meshes.get(inspected);
@@ -235,7 +278,8 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
     const dx = event.clientX-activePointer.x, dy = event.clientY-activePointer.y;
     if (!activePointer.moved && Math.hypot(dx,dy) < 5) return;
     activePointer = {id:event.pointerId,x:event.clientX,y:event.clientY,moved:true};
-    setView(yaw-dx/138,THREE.MathUtils.clamp(pitch+dy/175,-1.05,1.05));
+    const limit = isolated ? toothPitchLimit : archPitchLimit;
+    setView(yaw-dx/138,THREE.MathUtils.clamp(pitch+dy/175,-limit,limit));
   },options);
   canvas.addEventListener('pointerup',event => {
     if (activePointer?.id !== event.pointerId) return;
@@ -245,7 +289,8 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
     const box = canvas.getBoundingClientRect();
     point.set((event.clientX-box.left)/box.width*2-1,-((event.clientY-box.top)/box.height*2-1));
     ray.setFromCamera(point,camera);
-    const pick = ray.intersectObjects(pickables.filter(o => o.visible && o.parent.visible),false)[0];
+    const hits = ray.intersectObjects(pickables.filter(o => o.visible && o.parent.visible),false);
+    const pick = hits.find(hit => hit.object.isSprite) || hits[0];
     if (pick) onPick(pick.object.userData.tooth,pick.object.userData.site);
   },options);
   canvas.addEventListener('pointercancel',() => { activePointer = null; },options);
@@ -276,12 +321,13 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
         };
         helper.textContent = 'Ziehen zum Drehen. Punkte am Zahn sind Messstellen. ' + meaning[probingView] + ' Gelb markiert die Auswahl.';
       }
-      for (const [tooth,{crown,marker,enamel,probes,faces}] of meshes) {
+      for (const [tooth,{crown,marker,diagnosis,enamel,probes,faces}] of meshes) {
         const state = states.get(tooth);
         const appearance = chartAppearance(state) || 'normal';
         enamel.color.setHex(tooth === selected ? colors.active : colors[appearance]);
         crown.visible = appearance !== 'missing';
         marker.visible = !crown.visible;
+        if (diagnosis) diagnosis.visible = Number.isSafeInteger(state?.diagnosisCount) && state.diagnosisCount > 0;
         const measurable = !state?.status || ['Zahn','Implantat'].includes(state.status);
         for (const [site,point] of probes) {
           const item = periodontalProbe(state?.sites?.[site],state?.previous?.[site],probingView);
@@ -316,6 +362,8 @@ export function createDentalViewer(host,arches,onPick,{periodontal=false,surface
       if (surfaceMaterials) for (const surfaceMaterial of Object.values(surfaceMaterials)) surfaceMaterial.dispose();
       bandGeometry?.dispose();
       bandMaterial?.dispose();
+      diagnosisTexture?.dispose();
+      diagnosisMaterial?.dispose();
       gumMaterial.dispose();
       renderer.dispose();
       renderer.forceContextLoss();

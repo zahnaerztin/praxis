@@ -22,7 +22,9 @@ const marks = {
   'Brückenglied':['implant','Brückenglied'],
 };
 export const chartAppearance = item => item?.accent || marks[item?.status]?.[0];
-const markLabel = item => [marks[item?.status]?.[1],item?.detail,item?.count != null ? item.count + ' Messstellen' : '']
+const diagnosisCount = item => Number.isSafeInteger(item?.diagnosisCount) && item.diagnosisCount > 0 ? item.diagnosisCount : 0;
+const markLabel = item => [marks[item?.status]?.[1],item?.detail,item?.count != null ? item.count + ' Messstellen' : '',
+  diagnosisCount(item) ? diagnosisCount(item) + (diagnosisCount(item) === 1 ? ' offene Diagnose' : ' offene Diagnosen') : '']
   .filter(Boolean).join(' · ');
 const siteNames = new Map(periodontalSites);
 
@@ -60,7 +62,8 @@ class DentalChart extends HTMLElement {
       '<button class="btn" type="button" data-dentition="primary" aria-pressed="' +
       (this.dentition === 'primary') + '">Milchgebiss</button></div>' : '') + '</div>' +
       '<div class="dental-viewport" hidden></div><p class="dental-unavailable" role="status" hidden></p>' +
-      '<div class="dental-chart-grid"></div><p class="dental-selection" aria-live="polite"></p>';
+      '<div class="dental-chart-grid"></div><p class="dental-diagnosis-legend" hidden>D = offene Diagnose; die Zahl gibt die Anzahl an.</p>' +
+      '<p class="dental-selection" aria-live="polite"></p>';
     if (this.hasAttribute('periodontal')) {
       this.querySelector('.dental-toolbar').insertAdjacentHTML('beforeend',
         '<div data-probe-display role="group" aria-label="Messwerte anzeigen" hidden>' +
@@ -100,7 +103,12 @@ class DentalChart extends HTMLElement {
       button.title = button.getAttribute('aria-label');
       button.querySelector('small').textContent = (this.hasAttribute('periodontal') && item?.status === 'Zahn' ? item?.count : null) ??
         (item?.count || (mark ? '●' : '·'));
+      const diagnosis = button.querySelector('[data-diagnosis-badge]');
+      const count = diagnosisCount(item);
+      diagnosis.hidden = !count;
+      diagnosis.textContent = count > 1 ? 'D' + count : 'D';
     }
+    this.querySelector('.dental-diagnosis-legend').hidden = ![...states.values()].some(diagnosisCount);
     this.updateProbeButtons();
     this.updateSurfaceButtons();
     const current = states.get(selected);
@@ -173,7 +181,8 @@ class DentalChart extends HTMLElement {
   }
   positionMarkup(tooth) {
     const crown = '<button class="dental-tooth" type="button" data-dental-tooth="' + tooth + '" aria-pressed="false">' +
-      toothIcon(tooth) + '<span>' + tooth + '</span><small aria-hidden="true"></small></button>';
+      toothIcon(tooth) + '<span>' + tooth + '</span><small aria-hidden="true"></small>' +
+      '<span class="dental-diagnosis-badge" data-diagnosis-badge aria-hidden="true" hidden></span></button>';
     if (this.hasAttribute('surfaces')) {
       const positions = toothSurfacePositions(tooth);
       const controls = toothSurfaces(tooth).map(([key,name]) => '<button class="tooth-face dental-surface" type="button" data-dental-surface="' + key +

@@ -1297,6 +1297,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function normalizePeriodontalStatus(input,patient,current) {
     const data = preparePeriodontalStatus(input);
     validateRecordedTime(data.date,data.examinationTime);
+    const sameTime = current && data.date === current.data.date && data.examinationTime === (current.data.examinationTime || '');
+    check(sameTime || !data.examinationTime || Number.isFinite(berlinInstant(data.date,data.examinationTime)),
+      'Diese Untersuchungsuhrzeit gibt es am gewählten Datum in der Berliner Zeitzone nicht.');
     const birth = readPatient(patient).details.birth;
     check(data.date >= birth,'Das Untersuchungsdatum liegt vor dem Geburtsdatum.');
     check(!data.radiologyDate || data.radiologyDate >= birth,'Das Datum der Röntgenaufnahme liegt vor dem Geburtsdatum.');
@@ -1312,10 +1315,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Wählen Sie einen anderen Parodontalstatus derselben Akte.');
       const retained = current?.data.baselineId === record.id && current.data.baselineVersion === input.baselineVersion;
       check(Number.isSafeInteger(input.baselineVersion) && (retained || record.version === input.baselineVersion),
-        'Der Vergleichsbefund wurde inzwischen geändert. Wählen Sie die aktuelle Fassung.',409);
-      const baseline = retained ? parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',record.id,input.baselineVersion)).data : record.data;
-      check(baseline.date < data.date || (baseline.date === data.date && baseline.examinationTime &&
-        data.examinationTime && baseline.examinationTime < data.examinationTime),
+        'Der Vergleichsbefund wurde inzwischen geändert. Wählen Sie die aktuelle Fassung.',409,'periodontal_baseline_changed');
+      const historical = retained ? parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',record.id,input.baselineVersion)) : null;
+      check(!retained || historical,'Die zugeordnete Vergleichsfassung wurde nicht gefunden.',409,'periodontal_baseline_changed');
+      const baseline = retained ? historical.data : record.data;
+      check(berlinDocumentedBefore(baseline,data) || retained && sameTime && !berlinDocumentedBefore(data,baseline),
       'Der Vergleichsbefund muss zeitlich vor dieser Untersuchung liegen.');
       data.baselineVersion = input.baselineVersion;
     }
@@ -4571,7 +4575,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(previous.kind !== 'paymentnotice','Festgeschriebene Zahlungsaufforderungen werden im Forderungsverlauf bearbeitet.',409);
       check(!['reprocessing','instrumentuse'].includes(previous.kind),'Verwenden Sie das Chargenbuch und den Behandlungseintrag.',409);
       check(!['gkvcase','gkvservice'].includes(previous.kind),'Verwenden Sie die Bearbeitung in der Kassenabrechnung.',409);
-      check(previous.version === input.version,'Der Eintrag wurde zwischenzeitlich geändert.',409);
+      check(previous.version === input.version,'Der Eintrag wurde zwischenzeitlich geändert.',409,
+        previous.kind === 'parstatus' ? 'periodontal_record_changed' : undefined);
       check(!['attachment','message'].includes(previous.kind),'Dieser Eintrag ist abgeschlossen.',409);
       check(previous.kind !== 'invoice' || previous.data.status === 'Entwurf','Freigegebene Rechnungen werden storniert und neu erstellt.',409);
       check(previous.kind !== 'request','Öffnen Sie die Terminanfrage und wählen Sie eine Aktion.',409);

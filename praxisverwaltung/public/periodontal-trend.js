@@ -1,5 +1,6 @@
 import { permanentArches } from './tooth-findings.js';
 import { periodontalPoint,periodontalSites } from './periodontal-sites.js';
+import { berlinDocumentedBefore } from '../berlin-time.mjs';
 
 const positions = permanentArches.flat();
 const scopes = {natural:['Zahn'],implant:['Implantat'],all:['Zahn','Implantat']};
@@ -13,15 +14,23 @@ function measuredSites(tooth,scope) {
 }
 
 export function periodontalBefore(older,newer) {
-  return older.date < newer.date || (older.date === newer.date && Boolean(older.examinationTime) &&
-    Boolean(newer.examinationTime) && older.examinationTime < newer.examinationTime);
+  return berlinDocumentedBefore(older,newer);
+}
+
+function latestPeriodontalExam(records) {
+  return records.find(row => records.every(other => other === row || periodontalBefore(other.data,row.data)));
 }
 
 export function selectPeriodontalTrend(records,currentId,baselineId) {
-  const current = currentId ? records.find(row => row.id === currentId) : records[0];
+  const current = currentId ? records.find(row => row.id === currentId) : latestPeriodontalExam(records);
   if (currentId && !current) throw new Error('Die gewählte spätere PAR-Erhebung wurde nicht gefunden.');
+  if (!currentId && records.length && !current) {
+    const error = new Error('Die jüngste PAR-Erhebung ist zeitlich nicht eindeutig. Wählen Sie eine Erhebung aus.');
+    error.code = 'periodontal_latest_ambiguous';
+    throw error;
+  }
   const earlier = current ? records.filter(row => periodontalBefore(row.data,current.data)) : [];
-  const baseline = baselineId ? earlier.find(row => row.id === baselineId) : earlier[0];
+  const baseline = baselineId ? earlier.find(row => row.id === baselineId) : latestPeriodontalExam(earlier);
   if (baselineId && !baseline) throw new Error('Die gewählte frühere PAR-Erhebung ist nicht verfügbar oder nicht eindeutig früher.');
   return {current,earlier,baseline};
 }
@@ -30,10 +39,10 @@ export function documentedPeriodontalTrend(patient,id,version,comparison) {
   const current = comparison?.observation;
   if (!Number.isSafeInteger(version) || version < 1 || !current || current.id !== id || current.patient !== patient ||
       current.version !== version || !current.data?.baselineId || current.data.baselineId !== comparison?.id ||
-      current.data.baselineVersion !== comparison.version || !comparison.data || !periodontalBefore(comparison.data,current.data)) {
+      current.data.baselineVersion !== comparison.version || !comparison.data || periodontalBefore(current.data,comparison.data)) {
     throw new Error('Der dokumentierte PAR-Vergleich ist in dieser Fassung nicht verfügbar.');
   }
-  return {current,baseline:comparison};
+  return {current,baseline:comparison,chronologyUncertain:!periodontalBefore(comparison.data,current.data)};
 }
 
 export function comparePeriodontalExams(older,newer,scope = 'all') {

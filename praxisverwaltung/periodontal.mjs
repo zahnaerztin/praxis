@@ -10,11 +10,19 @@ export const supportsUptExtension = tooth => tooth.status === 'Zahn' && Object.v
   .some(site => site.depth >= 5 || (site.depth >= 4 && site.bleeding));
 
 function measuredInteger(value,label,min,max) {
-  const clean = field(value,label,4);
+  check(value == null || typeof value === 'string' || typeof value === 'number',label + ' ist ungültig.');
+  const clean = field(String(value ?? ''),label,4);
   if (!clean) return null;
   check(/^-?\d{1,2}$/.test(clean) && Number(clean) >= min && Number(clean) <= max,
     label + ' muss als ganze Zahl zwischen ' + min + ' und ' + max + ' angegeben werden.');
   return Number(clean);
+}
+
+function populated(value) {
+  if (value == null) return false;
+  if (typeof value === 'string') return value.trim() !== '';
+  if (typeof value === 'object') return Object.values(value).some(populated);
+  return true;
 }
 
 function siteMeasurement(site,input) {
@@ -38,7 +46,13 @@ export function preparePeriodontalStatus(input) {
     check(permanentTooth.test(tooth),'Geben Sie eine bleibende FDI-Zahnposition zwischen 11 und 48 an.');
     const status = one(row.status,toothStates,'Zahnstatus');
     const note = field(row.note,'Anmerkung zu Zahn ' + tooth,1500,status === 'Nicht beurteilbar');
-    if (!['Zahn','Implantat'].includes(status)) return {tooth,status,note};
+    if (!['Zahn','Implantat'].includes(status)) {
+      check(!populated(row.sites) && !populated(row.mobility) && !populated(row.furcations),
+        'Für Zahn ' + tooth + ' passen die Messwerte oder Angaben zu Lockerung und Furkation nicht zum gewählten Status.');
+      return {tooth,status,note};
+    }
+    if (status === 'Implantat') check(!populated(row.mobility) && !populated(row.furcations),
+      'Für Implantatposition ' + tooth + ' sind die Angaben zu Zahnlockerung und Furkation nicht erfassbar.');
     check(row.sites && typeof row.sites === 'object' && !Array.isArray(row.sites),'Für Zahn ' + tooth + ' fehlen die Messstellen.');
     check(Object.keys(row.sites).every(site => probingSites.includes(site)),'Für Zahn ' + tooth + ' ist eine Messstelle ungültig.');
     const sites = Object.fromEntries(probingSites.filter(site => Object.hasOwn(row.sites,site)).map(site =>

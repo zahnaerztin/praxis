@@ -166,6 +166,35 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     assert.equal((await releaseCrowns([unfinishedCrown,post,{...finishedCrown,tooth:'17'}],200)).data.status,'Freigegeben');
   });
 
+  await t.test('bridge partial billing distinguishes a single abutment from an entire span',async () => {
+    const bridge = await setup({planDetails:{findings:[{number:'2.1',regions:'15 16 25 26',count:'2'}],
+      bema:[{number:'91a',count:'2'},{number:'91d',count:'0,5'},{number:'92',count:'2'},{number:'93b',count:'1'}]}});
+    const bridgeNote = await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date:today,
+      title:'Abbruch nach Funktionsprüfung',body:'Fiktiv',treatmentPlan:{id:bridge.plan.id,version:bridge.accepted.version}});
+    const bridgeReview = await team(bridge.path + '/partial-review',{...reviewInput,version:bridge.accepted.version,
+      payer:bridge.payer.id,payerVersion:bridge.approval.version,note:bridgeNote.id,noteVersion:bridgeNote.version,
+      rows:[{findingIndex:0,caseNumber:'8.3',quantity:'1',baseAmount:'239,03',confirmedAmount:'119,52'}]});
+    const draft = await team(bridge.path + '/partial-invoice',{
+      version:bridge.accepted.version,reviewVersion:bridgeReview.version,confirmed:true});
+    let bridgeInvoice = await team('records/' + draft.id);
+    const abutment = {...partialItem,code:'94a',partialBasis:'91a',tooth:'14',date:end};
+    const span = {...abutment,partialBasis:'92',tooth:'14-17'};
+    const adhesive = {...abutment,code:'94b',partialBasis:'93b',tooth:'12-21'};
+    const releaseBridge = async (positions,status) => {
+      bridgeInvoice = await team('records/' + draft.id,{...bridgeInvoice.data,version:bridgeInvoice.version,items:positions},200,'PUT');
+      return team('invoices/' + draft.id + '/action',{version:bridgeInvoice.version,action:'Freigeben',
+        partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Funktionsprüfung und weitere Maßnahmen geprüft'},status);
+    };
+    assert.match((await releaseBridge([abutment,{...abutment,code:'91a',partialBasis:'',completion:'Vollständig'}],409)).error,/91A für Zahn 14.*nur einmal/);
+    assert.match((await releaseBridge([span,{...span,tooth:'17 – 14'}],409)).error,/92 für Brückenspanne 14-17.*nur einmal/);
+    assert.match((await releaseBridge([span,{...span,code:'92',partialBasis:'',tooth:'17-14',completion:'Vollständig'}],409)).error,/92 für Brückenspanne 14-17.*nur einmal/);
+    assert.match((await releaseBridge([{...span,tooth:'14'}],409)).error,/beide Brückenpfeiler/);
+    assert.match((await releaseBridge([{...span,tooth:'14-44'}],409)).error,/desselben Kiefers/);
+    assert.match((await releaseBridge([{...adhesive,tooth:'12-12'}],409)).error,/beide Brückenpfeiler/);
+    assert.equal((await releaseBridge([abutment,span,{...span,tooth:'24-27'},adhesive,
+      {...abutment,partialBasis:'91d',tooth:'47',quantity:'0,5'}],200)).data.status,'Freigegeben');
+  });
+
   await t.test('98h can be released at most once per jaw across BEMA partial and full positions',async () => {
     const denture = await setup({planDetails:{findings:[{number:'3.1',regions:'OK UK',count:'2'}],
       bema:[{number:'96a',count:'2'},{number:'98h/1',count:'2'},{number:'98h/2',count:'1'}]}});

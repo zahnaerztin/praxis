@@ -1,5 +1,5 @@
 import { check, decimal, field, one } from './domain.mjs';
-import { bemaPartialBases,bemaPartialDeferredBases,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn,gozPartialBases } from './hkp-partial-codes.mjs';
+import { bemaBridgeSpan,bemaPartialBases,bemaPartialDeferredBases,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn,gozPartialBases } from './hkp-partial-codes.mjs';
 const ancillary = new Set(['Labor','Material','Auslage']);
 
 /**
@@ -68,9 +68,11 @@ export function prepareContinuationFeeReview(invoice,input) {
       } else if (item.type === 'BEMA') {
         check(!bemaPartialDeferredBases[code]?.includes(basis),
           'BEMA 99c zu 98f benötigt eine gesonderte Prüfung der Interimsversorgung und der Abgrenzung zu 98g. Der Nachweis ist hier noch nicht strukturiert erfassbar.',409);
-        check(Object.hasOwn(bemaPartialBases,code) && bemaPartialBases[code].includes(basis) &&
-          (/^[1-4][1-8]$/.test(item.tooth || '') || /^99[BC]$/.test(code) && /^(?:OK|UK)$/.test(item.tooth || '')),
-        'Diese BEMA-Teilleistung benötigt eine passende Grundleistung und eine eindeutige Region.');
+        check(Object.hasOwn(bemaPartialBases,code) && bemaPartialBases[code].includes(basis),
+          'Diese BEMA-Teilleistung benötigt eine passende Grundleistung.');
+        check(/^[1-4][1-8]$/.test(item.tooth || '') || (basis === '92' || basis === '93B') && bemaBridgeSpan(item.tooth) ||
+          /^99[BC]$/.test(code) && /^(?:OK|UK)$/.test(item.tooth || ''),
+          'Diese BEMA-Teilleistung benötigt eine eindeutige Region.');
         previousPercent = Number(one(String(value.previousPercent),['50','75'],'Geprüfter BEMA-Honorarstand'));
         check(bemaPartialPercentOptions(code,basis).includes(previousPercent),
           'Der geprüfte Honorarstand passt nicht zur BEMA-Teilleistung und ihrer Grundleistung.',409);

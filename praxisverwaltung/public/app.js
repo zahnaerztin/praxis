@@ -11416,11 +11416,23 @@ function updateInvoiceItem(item) {
   const bema22Hint = type.value === 'BEMA' && completion && (number === '22' || /^(?:18[ab]|20(?:[ab]i?|c))$/i.test(bemaBasis)) ?
     (number === '22' && completion.value !== 'Teilleistung' ? 'Wählen Sie für BEMA 22 den Leistungsstand Teilleistung. ' : '') +
     'Geben Sie einen einzelnen FDI-Zahn und Anzahl 1 an. Jede Grundleistung ist je Zahn einmal ansetzbar.' : '';
+  let bridgeHint = '';
+  if (type.value === 'BEMA' && completion) {
+    const basis = bemaBasis.toUpperCase();
+    if (basis === '92' || basis === '93B') bridgeHint =
+      'Geben Sie beide Brückenpfeiler desselben Kiefers an, zum Beispiel 14-17, mit Anzahl 1.' +
+      (basis === '92' && completion.value === 'Teilleistung' ?
+        ' Prüfen Sie die Funktionsprüfung der Brückenanker und die danach erbrachten Maßnahmen.' : '');
+    else if (/^(?:90|91[ABC])$/.test(basis)) bridgeHint = 'Geben Sie einen einzelnen FDI-Zahn und Anzahl 1 an.';
+    else if (basis === '91D') bridgeHint = 'Geben Sie den Pfeilerzahn an. Eine halbe Einheit setzt einen belegten Leistungsumfang voraus.';
+    else if (basis === '93A') bridgeHint = 'Geben Sie den Pfeilerzahn der einflügeligen Adhäsivbrücke an.';
+    else if (/^94[AB]$/i.test(number)) bridgeHint = 'Wählen Sie Teilleistung und geben Sie die geplante Grundleistung ein.';
+  }
   item.querySelector('.catalog-status').textContent = official ? official.description +
     (calculate ? ' · ' + official.points + ' Punkte' : ' · Betrag für die Bezugsleistung prüfen') + factorInfo +
     (minimum ? ' · Mindestens ' + minimum + ' Minuten je Leistung' : '') +
     (type.value === 'GOÄ analog' ? ' · Vergleichsleistung nach § 6 GOZ bei fehlender gleichwertiger GOZ-Leistung' : '') :
-    goae && number ? 'Die Nummer ist im GOÄ-Katalog für die Zahnmedizin nicht enthalten.' : jawHint || bema22Hint;
+    goae && number ? 'Die Nummer ist im GOÄ-Katalog für die Zahnmedizin nicht enthalten.' : jawHint || bema22Hint || bridgeHint;
 }
 function positionValues(fieldset) {
   const invoiceLine = fieldset.classList.contains('line-item');

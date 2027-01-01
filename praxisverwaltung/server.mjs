@@ -38,7 +38,7 @@ import { addCalendarMonths,berlinDocumentedBefore,berlinInstant } from './berlin
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
 import { estimateHkpSubsidy,hkpManualSubsidyRate,hkpSubsidyRateEditions } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
-import { bemaPartialPercentNote,bemaPartialPercentOptions,isHkpProstheticTreatmentPosition,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
+import { bemaBridgeSpan,bemaPartialPercentNote,bemaPartialPercentOptions,isHkpProstheticTreatmentPosition,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
 import { hkpPatientFormLayoutIssues,hkpPatientFormPlanIssues,renderHkpPatientForm } from './hkp-patient-form.mjs';
 import { renderHkpPatientSupplement } from './hkp-patient-supplement.mjs';
 import { calculatePartialSubsidy } from './hkp-partial-subsidy.mjs';
@@ -6929,6 +6929,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const sums = {BEMA:0,GOZ:0};
     for (const {source,remainingAmount,previousPercent,metalBaseTryInConfirmed} of positions) {
       if (source.type === 'BEMA' && source.completion === 'Teilleistung' && source.code.toUpperCase() !== '99A') {
+        if (source.partialBasis === '92' || source.partialBasis.toUpperCase() === '93B') {
+          check(bemaBridgeSpan(source.tooth),'Für die Resthonorarprüfung zu BEMA ' + source.partialBasis.toUpperCase() +
+            ' müssen beide Brückenpfeiler derselben Spanne auf der Teilrechnung belegt sein.',409);
+        }
         check(bemaPartialPercentOptions(source.code,source.partialBasis).includes(previousPercent),
           'Der erfasste BEMA-Honorarstand passt nicht zur Teil- und Grundleistung. Prüfen Sie die Position erneut.',409);
         check(!requiresBemaMetalBaseTryIn(source.code,source.partialBasis,previousPercent) || metalBaseTryInConfirmed === true,
@@ -7195,18 +7199,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Eine anatomische Abformung nach BEMA 99a ohne weitere prothetische Leistung begründet keinen Teilfestzuschuss der Befundklasse 8.',409);
     }
     const bema98hJaws = new Set();
-    const bemaCrownAndPosts = new Set();
+    const bemaIndividualPositions = new Set();
     for (const item of bemaItems) {
       const code = source.partialReview && item.completion === 'Teilleistung' ? item.partialBasis : item.code.toUpperCase();
       check(code,'Der Bezug zur geplanten BEMA-Grundleistung fehlt.',409);
-      if (source.partialReview && /^(?:18[AB]|20(?:[AB]I?|C))$/.test(code)) {
-        check(/^[1-4][1-8]$/.test(item.tooth || '') && item.quantity === 100,
-          'Erfassen Sie BEMA 18, 20 und zugehörige Teilleistungen nach 22 als einzelne Position mit einer FDI-Zahnnummer und Anzahl 1.',409);
+      if (source.partialReview && /^(?:18[AB]|20(?:[AB]I?|C)|90|91[ABC]|92|93B)$/.test(code)) {
+        const isSpan = code === '92' || code === '93B';
+        const unit = isSpan ? bemaBridgeSpan(item.tooth) : (/^[1-4][1-8]$/.test(item.tooth || '') ? item.tooth : '');
         const basis = code.startsWith('18') ? '18' : code.slice(0,3);
-        const key = basis + ':' + item.tooth;
-        check(!bemaCrownAndPosts.has(key),
-          'BEMA ' + basis + ' für Zahn ' + item.tooth + ' darf einschließlich zugehöriger Teilleistungen nur einmal angesetzt werden.',409);
-        bemaCrownAndPosts.add(key);
+        check(unit && item.quantity === 100, isSpan ?
+          'Geben Sie für BEMA ' + basis + ' beide Brückenpfeiler desselben Kiefers an, zum Beispiel 14-17, mit Anzahl 1.' :
+          'Geben Sie für BEMA ' + basis + ' genau eine FDI-Zahnnummer und Anzahl 1 an.',409);
+        const key = basis + ':' + unit;
+        check(!bemaIndividualPositions.has(key),
+          'BEMA ' + basis + ' für ' + (isSpan ? 'Brückenspanne ' : 'Zahn ') + unit +
+          ' darf einschließlich zugehöriger Teilleistungen nur einmal angesetzt werden.',409);
+        bemaIndividualPositions.add(key);
       }
       if (code === '98H/1' || code === '98H/2') {
         const jaw = (item.tooth || '').toUpperCase();

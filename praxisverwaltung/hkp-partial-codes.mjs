@@ -13,6 +13,14 @@ export const bemaPartialBases = {
 // Diese Tatsachen sind im derzeitigen Rechnungsmodell nicht strukturiert belegt.
 export const bemaPartialDeferredBases = {'99C':['98F']};
 
+export function bemaBridgeSpan(value) {
+  const pair = /^([1-4][1-8])\s*[-–]\s*([1-4][1-8])$/.exec(String(value || '').trim());
+  if (!pair) return '';
+  const [,first,last] = pair;
+  if (first === last || (first[0] <= '2') !== (last[0] <= '2')) return '';
+  return [first,last].sort().join('-');
+}
+
 // Zulässige fachlich zu bestätigende Anteile; kein Gebührenbetrag und keine
 // automatische Feststellung des tatsächlichen Behandlungsfortschritts.
 export function bemaPartialPercentOptions(code,basis) {

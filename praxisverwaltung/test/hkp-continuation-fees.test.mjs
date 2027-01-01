@@ -99,14 +99,17 @@ test('BEMA 99b and 99c honour the verified fee share, keeping 98f as a documente
   assert.deepEqual(bemaPartialPercentOptions('94a','91a'),[50,75]);
   assert.deepEqual(bemaPartialPercentOptions('94b','93a'),[50,75]);
   assert.deepEqual(bemaPartialPercentOptions('94b','93b'),[50,75]);
-  const bridge = percent => {
-    const item = {type:'BEMA',code:'94a',partialBasis:'92',tooth:'16',date:'2026-06-01',quantity:100,
+  const bridge = (percent,tooth='14-17') => {
+    const item = {type:'BEMA',code:'94a',partialBasis:'92',tooth,date:'2026-06-01',quantity:100,
       amount:percent * 100,completion:'Teilleistung'};
     return prepareContinuationFeeReview({...invoice,data:{...invoice.data,items:[item]}},{confirmed:true,note:'Fachlich geprüft',
       positions:[{sourceIndex:0,fullAmount:'100',previousPercent:String(percent),remainingAmount:String(100-percent),
         reference:'Funktionsprüfung und weitere Maßnahmen geprüft'}]});
   };
   assert.equal(bridge(75).remainingTotal,2500);
+  assert.equal(bridge(75,'17 – 14').positions[0].source.tooth,'17 – 14');
+  assert.equal(bridge(75,'16').positions[0].source.tooth,'16');
+  assert.throws(() => bridge(75,'14-47'),/eindeutige Region/);
   assert.throws(() => bridge(50),/Honorarstand passt nicht/);
   assert.deepEqual(bemaPartialPercentOptions('99a','96a'),[]);
   assert.deepEqual(bemaPartialPercentOptions('99c','98f'),[]);

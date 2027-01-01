@@ -4078,10 +4078,15 @@ async function practiceTemplateLibrary(group) {
     '" data-state="' + (template.recordId ? 'adopted' : 'available') + '"><summary>' +
     '<span lang="' + esc(template.language || 'de') + '">' + esc(template.title) + '</span> · ' +
       (education ? educationLanguageName(template.language) : esc(template.category)) + (template.recordId ? ' · Übernommen' : '') +
-    '</summary><div class="panel-copy"><p class="long-text" lang="' + esc(template.language || 'de') + '">' + esc(template.body) + '</p>' +
+    '</summary><div class="panel-copy"><div lang="' + esc(template.language || 'de') + '">' +
+    template.body.split('\n\n').map(section => {
+      const end = section.indexOf('\n');
+      return end < 0 ? '<p>' + esc(section) + '</p>' :
+        '<h3>' + esc(section.slice(0,end)) + '</h3><p class="long-text">' + esc(section.slice(end + 1)) + '</p>';
+    }).join('') + '</div>' +
     (template.guidance ? renderConversationGuide(template.guidance) : '') +
-    '<h4>Prüfpunkte für das Team</h4><ol>' + template.checklist.map(item => '<li>' + esc(item) + '</li>').join('') + '</ol>' +
-    '<h4>Quellen</h4>' + templateSources(template.sources) + '<div class="actions">' +
+    '<h3>Prüfpunkte für das Team</h3><ol>' + template.checklist.map(item => '<li>' + esc(item) + '</li>').join('') + '</ol>' +
+    '<h3>Quellen</h3>' + templateSources(template.sources) + '<div class="actions">' +
     (template.recordId ? link('Praxiskopie öffnen','record/' + template.recordId,'file') : state.recovery ? '' :
       button('Als Entwurf übernehmen','adopt-practice:' + group + ':' + template.key,'plus','primary')) + '</div></div></details>').join('');
   const back = education ? 'education' : 'quality';

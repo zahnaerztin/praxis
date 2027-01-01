@@ -47,6 +47,28 @@ const emergencyNumber = { title:'Notruf und Notaufnahme, gesund.bund.de',
   url:'https://gesund.bund.de/wege-im-gesundheitswesen/erwachsenenleben/notfaelle/notruf-und-notaufnahme' };
 const rootSurgeryCare = { title:'Ablauf und Nachsorge nach einer Wurzelspitzenresektion, KZBV',
   url:'https://www.kzbv.de/patienten/medizinische-infos/behandlung-der-zahnwurzel/wie-verlaeuft-eine-wurzelspitzenresektion/' };
+const orthodonticPlanning = { title:'Ablauf der kieferorthopädischen Behandlung, KZBV',
+  url:'https://www.kzbv.de/patienten/medizinische-infos/zahnfehlstellungen/ablauf-der-kieferorthopaedischen-behandlung/' };
+const orthodonticRetention = { title:'Retentionsphase, Universitätsklinikum Regensburg',
+  url:'https://www.ukr.de/kieferorthopaedie/leistungsspektrum/retentionsphase' };
+const oralMucosaGuideline = { title:'Abklärung von Mundschleimhautveränderungen, gesund.bund.de',
+  url:'https://gesund.bund.de/mundhoehlenkrebs-rachenkrebs' };
+const orthodonticFixed = { title:'Festsitzende kieferorthopädische Apparaturen, KZBV', url:'https://www.kzbv.de/patienten/medizinische-infos/zahnfehlstellungen/festsitzende-kieferorthopaedische-apparaturen/' };
+const orthodonticRemovable = { title:'Herausnehmbare kieferorthopädische Geräte, KZBV', url:'https://www.kzbv.de/patienten/medizinische-infos/zahnfehlstellungen/herausnehmbare-kieferorthopaedische-geraete/' };
+const orthodonticRisks = { title:'Risks of Orthodontic Treatment, British Orthodontic Society', url:'https://www.bos.org.uk/wp-content/uploads/2023/05/RisksOfOrthodonticTreatment-AdviceSheet-2023.pdf' };
+const orthodonticAligners = { title:'Information on orthodontic treatment for adults, British Orthodontic Society', url:'https://bos.org.uk/patients/treatments/orthodontics-for-adults/everything-you-need-to-know-before-having-your-teeth-straightened/' };
+const mucosaChange = {title:'Wunde Stellen im Mund, gesundheitsinformation.de',
+  url:'https://www.gesundheitsinformation.de/wunde-stellen-im-mund-was-kann-man-selbst-tun.html'};
+const mucosaBiopsy = {title:'Untersuchung und Gewebeprobe bei Mundhöhlenkrebs, Deutsche Krebshilfe',
+  url:'https://www.krebshilfe.de/informieren/ueber-krebs/krebsarten/krebs-im-mund-kiefer-gesichtsbereich/'};
+const oralDryness = { title:'Mundtrockenheit ernst nehmen, IZZ Baden-Württemberg',
+  url:'https://izzbw.de/presse/mundtrockenheit-ernst-nehmen/' };
+const anticoagulants = {title:'Gerinnungshemmer und Blutungen, gesundheitsinformation.de',
+  url:'https://www.gesundheitsinformation.de/gerinnungshemmer-wie-kann-ich-blutungen-vorbeugen.html'};
+const antiresorptives = {title:'Zahnimplantate bei Behandlung mit Knochenantiresorptiva, AWMF',
+  url:'https://register.awmf.org/de/leitlinien/detail/083-026'};
+const auditProtection = {title:'IT-Grundschutz-Baustein Protokollierung, BSI',
+  url:'https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Grundschutz/IT-GS-Kompendium_Einzel_PDFs_2023/04_OPS_Betrieb/OPS_1_1_5_Protokollierung_Edition_2023.pdf?__blob=publicationFile&v=3'};
 
 function document(key,title,category,sections,checklist,sources,edition = 1) {
   return {key,title,category,edition,body:sections.map(([heading,text]) => heading + '\n' + text).join('\n\n'),checklist,sources};
@@ -195,6 +217,33 @@ export const practiceTemplates = [
       'Welche Fragen wurden geklärt? Welche Vorgaben der zuständigen Stelle zu Vorbereitung, Begleitung, Erholung und Kontakt wurden im konkreten Fall abgestimmt?',
       'Welche getrennten anästhesiologischen und zahnärztlichen Unterlagen, Kopien und organisatorischen Hinweise wurden übergeben? Zuständigkeiten und noch offene Unterlagen festhalten.',
     ],[anesthesiaOptions,advice]),
+  conversationGuide('kieferorthopaedie','Kieferorthopädie mit Spange oder Alignern',
+    'Für die gemeinsame Entscheidung über eine aktive kieferorthopädische Behandlung nach abgeschlossener Diagnostik.',[
+      'Welche Fehlstellung liegt vor? Welche Apparatur und Behandlungsabschnitte sind geplant? Benennen Sie Kontrollen, mögliche Anpassungen und die anschließende Stabilisierung.',
+      'Welches funktionelle oder ästhetische Ziel wurde vereinbart? Was beeinflusst im konkreten Fall Dauer und Erfolg, etwa Wachstum, Zahnhalteapparat oder Mitarbeit?',
+      'Welche Risiken sind für die gewählte Apparatur relevant, etwa Reizungen, Entkalkungen, Zahnfleischprobleme, Wurzelveränderungen oder ein unvollständiges Ergebnis? Besprechen Sie die im Einzelfall nötigen Kontrollen.',
+      'Welche anderen Apparaturen, ein abgestuftes Vorgehen, eine fachliche Zweitmeinung oder ein Verzicht kommen infrage? Welche Auswirkungen sind jeweils zu erwarten und welche Kosten sind zu klären?',
+      'Was wurde zu Tragen, Pflege, Kontrollen und Kontakt bei Defekt oder Beschwerden verstanden? Klären Sie bei Minderjährigen, wer mitentscheidet und wie das Kind beteiligt wird.',
+      'Welche Fassung des Plans, welche Kosteninformation und welche schriftlichen Pflege- oder Tragehinweise wurden tatsächlich übergeben?',
+    ],[orthodonticPlanning]),
+  conversationGuide('kieferorthopaedie-retention','Kieferorthopädische Haltephase planen',
+    'Für die Entscheidung über die Stabilisierung nach aktiver Zahnbewegung und die Übergabe der Kontrollen.',[
+      'Für welchen Kiefer ist welche Haltevorrichtung vorgesehen? Wer setzt sie ein und wer prüft die Passform oder Befestigung?',
+      'Welche Zahnstellung soll erhalten werden und welche Faktoren beeinflussen ihre Stabilität? Welche Rolle spielen Kontrollen und Mitarbeit?',
+      'Besprechen Sie Rückverschiebung, Verlust, Bruch oder Ablösen. Welche Besonderheiten der Reinigung, des Zahnfleischs oder der bisherigen Behandlung sind relevant?',
+      'Welche festen, herausnehmbaren oder kombinierten Möglichkeiten passen zu diesem Befund? Besprechen Sie Folgen einer nicht getragenen oder fehlenden Haltevorrichtung sowie Kosten für Kontrolle und Ersatz.',
+      'Kann die Person den vereinbarten Trage- und Kontrollplan in eigenen Worten wiedergeben? Wer ist bei einem Defekt erreichbar und wann erfolgt die nächste Kontrolle?',
+      'Welche Trage- und Pflegehinweise und welche Informationen zur weiteren Betreuung wurden übergeben? Halten Sie Kiefer, Apparatur und Termin fest.',
+    ],[orthodonticPlanning,orthodonticRetention]),
+  conversationGuide('mundschleimhaut-abklaerung','Auffälligen Mundschleimhautbefund besprechen',
+    'Für ein Gespräch über einen unklaren Mundschleimhautbefund und die vereinbarte fachärztliche Abklärung.',[
+      'Welche Stelle ist betroffen, seit wann besteht die Veränderung und was ist der nächste konkrete Schritt? Erläutern Sie, wer weiter untersucht und ob eine Gewebeprobe in Betracht kommt.',
+      'Welche Frage soll die Untersuchung beantworten? Benennen Sie, was bereits bekannt ist, was noch unklar bleibt und warum die Abklärung im besprochenen Zeitrahmen erfolgen soll.',
+      'Welche Folgen kann eine verzögerte Abklärung in diesem Fall haben? Falls Sie selbst eine Probe planen, sprechen Sie die individuell relevanten Risiken und mögliche weitere Untersuchungen an.',
+      'Welche Alternativen kommen fachlich infrage und was lässt sich damit klären? Besprechen Sie eine Kontrolle nur, wenn sie für diesen Befund vertretbar ist, mit Termin und Kriterien für eine frühere Wiedervorstellung.',
+      'Welche Fragen oder Sorgen bestehen? Klären Sie, wer Termin, Befundmitteilung und Folgekontakt übernimmt und wie die Person bei fehlender Rückmeldung nachfragen kann.',
+      'Welche Überweisung oder Befundkopie wurde übergeben? Dokumentieren Sie den vereinbarten Rückmeldeweg und die Zuständigkeit für den Befundeingang.',
+    ],[oralMucosaGuideline]),
   document('qm-unterlagenuebergabe','Schriftliche Aufklärung und Nachsorgeunterlagen übergeben','Arbeitsanweisung',[
     ['Inhalt und Empfänger prüfen','Die verantwortliche Behandlerin oder der verantwortliche Behandler prüft die verständliche Fassung, die persönliche Situation und den vorgesehenen Empfänger. Eingriff, Empfehlungen, Warnzeichen, Kontrolltermin und Kontaktmöglichkeiten ergänzen. Unterzeichnete Unterlagen als Originalkopie der richtigen Akte und Fassung zuordnen.'],
     ['Fassung festschreiben und übergeben','Die geprüfte Patientenunterlage als PDF archivieren. Bei einer persönlichen Übergabe mit der betroffenen Person oder der berechtigten Vertretung abgleichen, welche Dokumente tatsächlich ausgehändigt wurden. Bei Post oder externer geschützter Übertragung Weg und vorhandenen Nachweis dokumentieren. Eine Bereitstellung im Portal und eine Empfangsbestätigung gesondert nachvollziehen.'],
@@ -478,6 +527,42 @@ export const practiceTemplates = [
   ],['Unterstützungsbedarf und Kommunikationsform mit der betroffenen Person abgestimmt.',
     'Verständigung, Rolle der Begleitung und Rückfragen nachvollziehbar dokumentiert.',
     'Nachsorge in zugänglicher Form bereitgestellt und nächster Kontakt geklärt.'],[qm,consultation,assistedCare]),
+  document('qm-kfo-verlauf','KFO-Apparatur eingliedern, kontrollieren und Retention begleiten','Arbeitsanweisung',[
+    ['Zuständigkeit und Plan','Die verantwortliche Behandlerin oder der verantwortliche Behandler prüft Identität, aktuellen Befund, Behandlungsplan und die für die konkrete Apparatur vereinbarte Versorgung. Das Team legt Zuständigkeiten für Eingliederung, Kontrolltermine, Vertretung und Rückfragen fest. Bei gemeinsamer Behandlung wird die jeweilige Aufgabe mit der kieferorthopädischen Praxis abgestimmt.'],
+    ['Eingliederung und Anleitung','Die zuständige Behandlerin oder der zuständige Behandler dokumentiert Art und Sitz der Apparatur, vereinbarte Ziele sowie die fallbezogene Aufklärung. Das Team erklärt die individuell angeordneten Trage-, Reinigungs- und Kontaktanweisungen und prüft das Verständnis. Hinweise und der nächste Termin werden der Person beziehungsweise ihrer berechtigten Vertretung zugänglich gemacht.'],
+    ['Kontrollen und ungeplante Kontakte','Bei vereinbarten Kontrollen werden Behandlungsfortschritt, Zustand und Sitz der Apparatur sowie Mundhygiene und Beschwerden fachlich geprüft. Lockerung, Verlust, Schmerzen oder andere Veränderungen nimmt das Team entgegen und leitet sie zeitnah zur individuellen Einschätzung an die zuständige Behandlerin oder den zuständigen Behandler weiter. Vereinbarte Maßnahmen und Folgetermine werden dokumentiert.'],
+    ['Retention und offene Termine','Vor Übergang in die Stabilisierung werden Apparatur, individueller Trageplan, zuständige Praxis und Kontrolltermine abgestimmt. Ausgefallene Termine erhalten eine Wiedervorlage mit Kontaktversuch und ärztlicher Bewertung. Das Behandlungsteam prüft die Umsetzung und dokumentiert Abschluss oder weiteren Handlungsbedarf.'],
+  ],['Zuständige Behandlerin oder zuständiger Behandler und Vertretung sind festgelegt.',
+    'Apparatur, Sitz, fallbezogene Anleitung und nächster Kontrolltermin sind dokumentiert.',
+    'Abweichungen und ausgefallene Kontrollen sind zugeordnet und nachverfolgt.',
+    'Retentionsplan, Kontrollzuständigkeit und Übergabe wurden bei Phasenwechsel geprüft.'],[qm,orthodonticPlanning]),
+  document('qm-schleimhaut-abklaerung','Auffälligen Schleimhautbefund abklären und Rücklauf verfolgen','Arbeitsanweisung',[
+    ['Befund und Einordnung','Die Behandlerin oder der Behandler dokumentiert Ort, Beschreibung, Beginn oder bekannte Dauer und klinische Einschätzung des auffälligen Befunds sowie die Informationsquelle. Ein Verdacht bleibt als solcher gekennzeichnet. Die Dringlichkeit und das weitere Vorgehen werden anhand des Einzelfalls festgelegt. Bei dringlichem Verdacht wird die Abklärung unmittelbar veranlasst.'],
+    ['Abklärung organisieren','Die beauftragte Person klärt mit der Patientin oder dem Patienten beziehungsweise der berechtigten Vertretung den empfohlenen nächsten Schritt. Die Überweisung nennt erforderliche Angaben, Dringlichkeit und erreichbare Ansprechperson. Anhaltende unklare Veränderungen werden zeitnah fachärztlich abgeklärt. Die abgestimmte Dringlichkeit und etwaige Gründe für eine sofortige Vorstellung werden festgehalten.'],
+    ['Rücklauf sichern','Eine benannte Person erfasst Empfänger, Übermittlungsdatum, erwarteten Rücklauf und Wiedervorlage. Bei fehlender Terminbestätigung oder ausbleibendem Befund fragt sie nach und informiert die zuständige Behandlerin oder den zuständigen Behandler. Nichterreichbarkeit und vereinbarte weitere Kontaktversuche werden dokumentiert.'],
+    ['Ergebnis und Abschluss','Der eingegangene Befund wird der richtigen Akte zugeordnet und zeitnah fachlich bewertet. Die Behandlerin oder der Behandler dokumentiert Ergebnisbesprechung, erforderliche Maßnahmen, Zuständigkeit und Termin der nächsten Kontrolle. Erst wenn Rücklauf und Folgeschritte geklärt sind, wird die Wiedervorlage abgeschlossen.'],
+  ],['Befund, Dauer soweit bekannt und Dringlichkeit sind nachvollziehbar festgehalten.',
+    'Empfangsstelle, Übermittlung, Rücklaufverantwortung und Wiedervorlage sind dokumentiert.',
+    'Ausbleibender Rücklauf ist nachverfolgt und fachlich eskaliert.',
+    'Befundergebnis, Besprechung und weitere Betreuung sind dokumentiert.'],[qm,documentation,oralMucosaGuideline]),
+  document('qm-arzneimittel-ruecksprache','Risikomedikation vor Eingriffen interdisziplinär abstimmen','Arbeitsanweisung',[
+    ['Ausgangslage','Bei der Vorbereitung gleicht das Behandlungsteam aktuelle Arzneimittelangaben, relevante Vorerkrankungen und den geplanten Eingriff mit der Akte und der betroffenen Person ab. Quelle, Aktualität und Unsicherheiten werden erfasst. Die Behandlerin oder der Behandler beurteilt, ob eine Rücksprache mit der verordnenden oder mitbehandelnden Stelle für die individuelle Entscheidung erforderlich ist.'],
+    ['Rückfrage und Zuständigkeit','Die verantwortliche Behandlerin oder der verantwortliche Behandler formuliert die konkrete Frage zum geplanten Eingriff und benennt die für die jeweilige Situation erforderlichen Informationen. Das Team stimmt den Kontaktweg und die Befugnis zur Weitergabe ab. Empfänger, Datum, übermittelte Unterlagen und die für das Nachfassen verantwortliche Person werden dokumentiert.'],
+    ['Antwort prüfen und zurückmelden','Die Antwort wird mit Absender und Zeitpunkt der richtigen Akte zugeordnet. Die verantwortliche Behandlerin oder der verantwortliche Behandler bewertet, ob die Frage für den konkreten Eingriff beantwortet ist, dokumentiert die fallbezogene Entscheidung und stimmt offene oder widersprüchliche Angaben erneut ab. Die betroffene Person erhält die individuell vereinbarten Hinweise und den Kontakt für Rückfragen. Änderungen verordneter Arzneimittel werden mit der zuständigen verordnenden Stelle geklärt.'],
+    ['Offene Rückmeldungen und Nachsorge','Das Team verfolgt vereinbarte Rückmeldungen per Wiedervorlage. Bei ausbleibender Antwort oder zwischenzeitlicher Änderung von Medikation oder Gesundheitszustand wird die Behandlungssituation erneut fachlich bewertet. Nach dem Eingriff werden Nachsorge, vereinbarter Informationsaustausch und gegebenenfalls Folgetermin dokumentiert.'],
+  ],['Medikationsstand, Herkunft und offene Angaben sind mit Datum dokumentiert.',
+    'Fragestellung, Empfänger und Rückmeldefrist sind festgehalten.',
+    'Die Rückmeldung wurde fachlich geprüft und die Entscheidung dokumentiert.',
+    'Hinweise, Nachsorge und nötige Rückmeldungen sind abgestimmt.'],[qm,documentation,antiresorptives,anticoagulants]),
+  document('qm-protokollarchiv','Zugriffsprotokoll getrennt prüfen und Abweichungen bearbeiten','Arbeitsanweisung',[
+    ['Verantwortung und Zugriff','Die Praxisleitung benennt eine verantwortliche Person und eine Vertretung für die Prüfung des getrennten Zugriffsarchivs. Speicherort, Zugriffskreis, Intervall und geschützter Kommunikationsweg werden im Betriebskonzept festgelegt. Für die Aufbewahrung und Sicherung des Archivdatenträgers gelten die dokumentierten Zugriffs- und Datenschutzvorgaben der Praxis.'],
+    ['Regelmäßige Kontrolle','Die verantwortliche Person prüft unter Einstellungen den Archivstatus, den Zeitpunkt der letzten Statusmeldung und gegebenenfalls ausstehende Einträge. Sie hält Prüfzeit, Ergebnis und offene Maßnahmen im vorgesehenen internen Nachweis fest. Bei fehlender oder veralteter Meldung werden Archivdienst, Zielmedium und Berechtigungen durch die zuständige technische Stelle geprüft.'],
+    ['Konflikt nach Wiederherstellung','Meldet das System eine Abweichung zwischen Praxisdatenbank und Archiv, wird der Sachverhalt an Praxisleitung und zuständige technische Stelle übergeben. Das vorhandene Archiv wird gesichert und für die Untersuchung aufbewahrt. Wiederhergestellte Fassung, Zeitpunkt und möglicher Zeitraum fehlender Daten werden anhand der verfügbaren Nachweise geprüft. Die Entscheidung über Fortsetzung und gegebenenfalls ein separates Archivziel wird mit Begründung dokumentiert.'],
+    ['Wirksamkeitsprüfung','Nach einer Korrektur werden erneuter Archivlauf, Statusmeldung und verbleibende Abweichungen geprüft. Zuständige Person, Prüfergebnis, weitere Maßnahmen und nächster Kontrolltermin werden festgehalten. Bei Verdacht auf einen Sicherheitsvorfall gilt zusätzlich der festgelegte Melde- und Bearbeitungsweg.'],
+  ],['Prüfzuständigkeit, Vertretung und Intervall sind festgelegt.',
+    'Archivstand und letzte Statusmeldung wurden im Nachweis festgehalten.',
+    'Bei Abweichung wurden Archiv und Untersuchungsstand gesichert und zugeordnet.',
+    'Korrektur, erneute Prüfung und offene Maßnahmen sind dokumentiert.'],[qm,security,auditProtection]),
   education('aufklaerung-fuellung','Zahnfüllung und mögliche Mehrkosten',[
     ['Worum geht es?','Eine Füllung verschließt einen Defekt am Zahn. Welches Material und welche Technik geeignet sind, hängt unter anderem von der Lage des Defekts und der erhaltenen Zahnsubstanz ab. Ihre Zahnärztin oder Ihr Zahnarzt bespricht mit Ihnen die vorgeschlagene Versorgung.'],
     ['Was sollten wir besprechen?','Welche Versorgung ist in Ihrer Situation möglich? Wie unterscheiden sich die vorgeschlagenen Varianten bei Haltbarkeit, Aussehen, Aufwand und Kosten? Sprechen Sie Unverträglichkeiten an. Nach der Versorgung können Beschwerden auftreten oder die Füllung muss bei verändertem Biss angepasst werden.'],
@@ -609,6 +694,78 @@ export const practiceTemplates = [
     ['Plan für Rückfragen','Lassen Sie sich Hinweise zur Wundpflege und zum Medikamentenplan für Ihren Eingriff geben. Bei einer anhaltenden Blutung, deutlicher Zunahme von Schwellung oder Schmerzen oder Fieber melden Sie sich umgehend bei der zuständigen Stelle. Halten Sie auch den Kontakt für Zeiten außerhalb der Sprechstunden fest.'],
   ],['Wurzelregion, Wundkontrolle und gegebenenfalls Nahtentfernung persönlich vereinbart.',
     'Verantwortung für die endgültige Zahnversorgung und Verlaufskontrolle festgelegt.'],[rootSurgeryCare,oralSurgeryCare]),
+  education('aufklaerung-kfo-fest','Festsitzende Zahnspange',[
+    ['Ziel und Ablauf','Eine festsitzende Zahnspange kann Zähne schrittweise bewegen. Dafür werden Brackets an den Zähnen befestigt und mit einem Draht verbunden. Die Praxis erklärt anhand Ihres Befunds, welche Veränderung angestrebt wird, welche Grenzen bestehen und wie lange die Behandlung voraussichtlich dauert.'],
+    ['Beschwerden und mögliche Risiken','Nach dem Einsetzen oder Nachstellen können Druck und vorübergehende Empfindlichkeit auftreten. Stellen an Wange oder Lippe können gereizt werden. Beläge um die Brackets erhöhen das Risiko für bleibende helle Flecken, Karies und Zahnfleischentzündungen. Zahnwurzeln können sich während einer kieferorthopädischen Behandlung verkürzen. Besprechen Sie Ihre persönlichen Risiken und frühere Zahnverletzungen.'],
+    ['Pflege und Kontrollen','Lassen Sie sich zeigen, wie Sie Zähne, Zahnzwischenräume und Brackets reinigen. Vereinbaren Sie die kieferorthopädischen Kontrollen und behalten Sie auch Ihre regulären zahnärztlichen Untersuchungen bei. Wenn ein Bracket oder Draht locker oder beschädigt ist oder stört, nehmen Sie möglichst bald Kontakt zur behandelnden Praxis auf.'],
+    ['Entscheidung und Zeit danach','Fragen Sie nach geeigneten Alternativen und den Folgen eines Abwartens, dem Kostenplan und Ihrer voraussichtlichen Eigenbeteiligung. Besprechen Sie schon vor Beginn, wie das Ergebnis nach der aktiven Behandlung gehalten werden soll und welche Kontrollen dafür geplant sind.'],
+  ],['Befund, geplante Zahnbewegungen, persönliche Risiken und Alternativen einschließlich Abwarten besprochen.',
+    'Hygienehilfen, Verhalten bei Lockerung, Kontrollplan, voraussichtliche Kosten und Retention individuell erläutert.'],[orthodonticFixed,orthodonticPlanning,orthodonticRisks]),
+  education('aufklaerung-kfo-herausnehmbar','Herausnehmbare Zahnspange',[
+    ['Wozu dient das Gerät?','Eine herausnehmbare Zahnspange kann je nach Bauart bestimmte Zahnstellungen beeinflussen oder die Entwicklung des Kiefers begleiten. Die Praxis erklärt, welches Ziel bei Ihnen oder Ihrem Kind erreichbar ist und welche Bewegungen mit dem gewählten Gerät begrenzt sind.'],
+    ['Tragen und Pflege','Die Wirkung hängt unter anderem von der vereinbarten Tragezeit ab. Lassen Sie sich zeigen, wie das Gerät eingesetzt, herausgenommen, gereinigt und aufbewahrt wird. Fragen Sie nach einem schriftlichen Trageplan und ob und wie eine eventuell vorhandene Schraube nach Anweisung verstellt werden soll.'],
+    ['Kontrolle und mögliche Probleme','Das Gerät kann anfangs ungewohnt sein und vorübergehend Druck verursachen. Melden Sie sich bei anhaltenden Schmerzen, einer Druckstelle, Verlust, Bruch oder wenn die Spange nicht mehr richtig passt. Bei Kontrollen prüft das Team Passung und Behandlungsfortschritt und bespricht notwendige Anpassungen.'],
+    ['Ihre Entscheidung','Fragen Sie nach anderen für Ihren Befund geeigneten Geräten und den Folgen eines Abwartens. Besprechen Sie voraussichtliche Kosten, erforderliche Mitarbeit und die geplante Sicherung des Ergebnisses nach der aktiven Behandlung.'],
+  ],['Bauart, Behandlungsziel, Grenzen und geeignete Alternativen für den konkreten Befund besprochen.',
+    'Individuellen Trage- und Pflegeplan, Kontrollabstände, Kontakt bei Problemen und Kosten erklärt.'],[orthodonticRemovable,orthodonticPlanning,orthodonticRisks]),
+  education('aufklaerung-kfo-aligner','Aligner: Behandlung mit herausnehmbaren Zahnschienen',[
+    ['Was ist geplant?','Bei einer Aligner-Behandlung werden aufeinander abgestimmte herausnehmbare Schienen verwendet, um Zähne schrittweise zu bewegen. Ob die gewünschte Veränderung damit erreichbar ist, hängt von der Zahnstellung und dem Behandlungsziel ab. Die Praxis erklärt, ob für Ihren Fall zusätzliche Hilfsmittel oder weitere Behandlungsschritte vorgesehen sind.'],
+    ['Trageplan und Verlauf','Die Praxis legt fest, wie lange Sie die Schienen täglich tragen und wann Sie zur nächsten Schiene wechseln. Der Verlauf wird untersucht und bei Bedarf neu geplant. Bitten Sie um Ihren persönlichen Plan und fragen Sie, wie Sie die Schienen reinigen und sicher aufbewahren.'],
+    ['Mögliche Beschwerden und Grenzen','Nach einem Schienenwechsel können vorübergehend Druck oder Empfindlichkeit auftreten. Eine Schiene kann verloren gehen, brechen oder nicht mehr passen. Unzureichende Reinigung kann Karies und Zahnfleischprobleme begünstigen. Auch bei dieser Zahnbewegung können sich Zahnwurzeln verkürzen. Sprechen Sie die individuellen Risiken und Ihre früheren Zahnverletzungen an.'],
+    ['Entscheidung und Rückfragen','Besprechen Sie eine geeignete Alternative, zum Beispiel eine feste Apparatur, sowie die Folgen eines Abwartens. Klären Sie voraussichtliche Kosten, mögliche zusätzliche Schienen und die anschließende Retention. Kontaktieren Sie die behandelnde Praxis, wenn die Schiene beschädigt ist, nicht passt oder Schmerzen anhalten.'],
+  ],['Eignung für die geplanten Bewegungen, individuelle Risiken, mögliche Hilfsmittel und Alternativen erläutert.',
+    'Trage- und Wechselplan, Kontrollen, Kosten, Umgang mit Problemen und Retention konkret vereinbart.'],[orthodonticAligners,orthodonticPlanning,orthodonticRisks]),
+  education('aufklaerung-kfo-retention','Zahnstellung nach der Behandlung stabilisieren',[
+    ['Warum ist Retention vorgesehen?','Nach der aktiven Behandlung können Zähne ihre Stellung wieder verändern. Eine Halteapparatur soll das erreichte Ergebnis sichern. Welche Form und Dauer zu Ihrer Ausgangslage passen, entscheidet die Praxis mit Ihnen. Veränderungen lassen sich nicht in jedem Fall vollständig verhindern.'],
+    ['Welche Möglichkeiten gibt es?','Eine Halteschiene oder Platte kann herausgenommen werden. Ein festsitzender Retainer ist ein an der Zahninnenseite befestigter Draht. In manchen Fällen werden beide Formen kombiniert. Besprechen Sie Unterschiede bei Pflege, Tragezeit, Kontrollen und voraussichtlichen Kosten.'],
+    ['Pflege und Tragen','Lassen Sie sich zeigen, wie Sie die Halteapparatur und die Zähne darum reinigen. Bei herausnehmbaren Geräten vereinbaren Sie die Tragezeiten und Aufbewahrung mit der Praxis. Halten Sie auch die Kontrollen ein, damit Veränderungen und Schäden früh erkannt werden.'],
+    ['Wann melden?','Melden Sie sich möglichst bald, wenn sich der Draht oder eine Klebestelle löst, das Gerät verloren geht, beschädigt ist oder nicht mehr passt. Fragen Sie, wer außerhalb der Sprechzeiten erreichbar ist und wann die nächste Kontrolle stattfinden soll.'],
+  ],['Retentionsform, erreichbare Stabilität, individuelle Tragedauer und mögliche Kosten erläutert.',
+    'Reinigung, Kontrollen und Vorgehen bei Verlust oder Lockerung mit der Person vereinbart.'],[orthodonticPlanning,orthodonticRemovable,orthodonticRisks]),
+  englishEducation('aufklaerung-kfo-fest','Fixed orthodontic braces',[
+    ['Your treatment','Fixed braces use brackets attached to the teeth and a connecting wire to move teeth gradually. Ask your clinician to explain the aim for your teeth, the expected stages and likely duration. Discuss other suitable options and what may happen if you choose to wait.'],
+    ['Effects and possible risks','Teeth can feel tender or under pressure after the brace is fitted or adjusted. The brace may rub your lips or cheeks. Plaque around brackets can contribute to permanent white marks, tooth decay and gum inflammation. Tooth roots may shorten during orthodontic treatment. Tell the team about previous injuries to your teeth and ask which risks are relevant to you.'],
+    ['Cleaning and appointments','Ask the team to demonstrate how to clean your teeth, between the teeth and around the brace. Attend your orthodontic reviews and continue your regular dental check-ups. Contact the treating practice promptly if a bracket or wire becomes loose, breaks or causes persistent discomfort.'],
+    ['Planning ahead','Ask about the expected costs and what you may need to pay. Discuss how the result will be held after active treatment, including the type of retainer and follow-up checks.'],
+  ],['Behandlungsziel, Befund, persönliche Risiken, Alternativen und erwartete Kosten verständlich erklärt.',
+    'Individuellen Pflege- und Kontrollplan sowie Vorgehen bei Schäden und die Retention besprochen.'],[orthodonticFixed,orthodonticPlanning,orthodonticRisks]),
+  englishEducation('aufklaerung-kfo-retention','Keeping teeth in position after orthodontic treatment',[
+    ['Why is a retainer recommended?','Teeth can move again after active orthodontic treatment. A retainer helps hold the result. Ask your clinician which type and duration suit your situation. Some changes in tooth position may still occur.'],
+    ['Types of retainer','A removable retainer may be a clear appliance or a plate. A fixed retainer is a wire bonded behind teeth. Your clinician may recommend one type or a combination. Ask about cleaning, wear time, review visits and expected costs before deciding.'],
+    ['Your care plan','Ask the team to show you how to clean your teeth and retainer. For a removable retainer, agree when to wear it and how to store it. Attend the agreed reviews so the practice can check the fit, the wire and the position of your teeth.'],
+    ['When to contact the practice','Contact the treating practice promptly if the retainer is lost or broken, no longer fits, or if the fixed wire or a bonded point becomes loose. Ask who to contact outside opening hours and when your next review is due.'],
+  ],['Retentionsart, voraussichtliche Tragedauer, Grenzen und Kosten individuell erläutert.',
+    'Pflege, Kontrollplan und Kontakt bei Schäden oder Verlust vereinbart.'],[orthodonticPlanning,orthodonticRemovable,orthodonticRisks]),
+  education('aufklaerung-mundschleimhaut','Veränderung der Mundschleimhaut abklären',[
+    ['Was wurde festgestellt?','Bei der Untersuchung ist an Ihrer Mundschleimhaut eine Veränderung aufgefallen. Veränderungen können unterschiedliche Ursachen haben. Die Praxis erklärt Ihnen, wo die Stelle liegt, wie sie aussieht und welche Bedeutung der Befund in Ihrer Situation haben kann.'],
+    ['Welche Schritte sind geplant?','Je nach Befund kommen eine gezielte Untersuchung, eine vereinbarte Kontrolle oder eine Überweisung zur weiteren Abklärung infrage. Manchmal wird eine Gewebeprobe benötigt. Besprechen Sie, welches Vorgehen empfohlen wird, weshalb es sinnvoll ist und welche anderen Möglichkeiten bestehen.'],
+    ['Wie geht es weiter?','Klären Sie, wann und wo der nächste Termin stattfindet und wer das Ergebnis mit Ihnen bespricht. Wenn die Stelle wächst, stärker schmerzt, anschwillt oder blutet, melden Sie sich zeitnah bei der Praxis. Bei akuter Atemnot wählen Sie den Notruf 112.'],
+  ],['Lage, Erscheinungsbild, Beschwerden, individuelle Einschätzung und vereinbarte Abklärung festgehalten.',
+    'Termin oder Überweisung, frühere Kontaktgründe und Verantwortlichkeit für die Ergebnismitteilung geklärt.'],[mucosaChange,mucosaBiopsy,emergencyNumber]),
+  education('aufklaerung-gewebeprobe-mund','Gewebeprobe an der Mundschleimhaut',[
+    ['Wozu dient die Untersuchung?','Mit einer Gewebeprobe kann eine Veränderung genauer untersucht werden. Das entnommene Gewebe wird in einem spezialisierten Labor unter dem Mikroskop beurteilt. Die Praxis erklärt, welche Frage bei Ihnen geklärt werden soll und ob die Entnahme hier oder in einer anderen Einrichtung erfolgt.'],
+    ['Wie wird geplant?','Besprechen Sie die vorgesehene Stelle, Betäubung und Durchführung sowie Alternativen und mögliche Folgen eines Aufschubs. Informieren Sie das Team über Ihre Medikamente, Erkrankungen, Allergien und frühere Probleme mit Betäubungen. Zu den möglichen Folgen gehören Schmerzen, Schwellung und Blutungen. Welche Risiken für Sie besonders wichtig sind, hängt von der Lage und Ihrer Gesundheit ab.'],
+    ['Was geschieht danach?','Fragen Sie nach Ihrem persönlichen Verhalten nach dem Eingriff, dem vereinbarten Kontaktweg bei Beschwerden und der Wundkontrolle. Klären Sie, wer den Befund erhält, wann Sie sich nach dem Ergebnis erkundigen und welche weiteren Schritte möglich sind.'],
+  ],['Indikation, Entnahmestelle, Ablauf, Betäubung, Risiken und fallbezogene Alternativen erläutert.',
+    'Nachsorge, Empfänger des Laborbefunds und Zeitpunkt der Ergebnisbesprechung verbindlich abgestimmt.'],[mucosaBiopsy]),
+  education('aufklaerung-mundtrockenheit','Mundtrockenheit und Schutz der Zähne',[
+    ['Was bedeutet Mundtrockenheit?','Ein trockener Mund kann das Sprechen, Kauen und Schlucken erschweren. Er kann verschiedene Ursachen haben. Ihre Praxis klärt mit Ihnen, wann die Beschwerden auftreten, welche Medikamente und Erkrankungen bekannt sind und ob weitere ärztliche Abklärung sinnvoll ist.'],
+    ['Was können wir gemeinsam tun?','Besprechen Sie, was Ihren Mund befeuchtet und wie Sie Ihre Zähne und Schleimhäute schützen können. Je nach Situation können kleine Schlucke Wasser, zuckerfreier Kaugummi oder Speichelersatz hilfreich sein. Stimmen Sie die Trinkmenge bei ärztlich verordneter Flüssigkeitsbeschränkung mit Ihrem Behandlungsteam ab.'],
+    ['Wann melden?','Wenig Speichel kann das Kariesrisiko erhöhen. Vereinbaren Sie eine auf Sie abgestimmte Mundpflege und Kontrolle. Melden Sie zunehmende Schmerzen, wunde Stellen oder Probleme beim Essen und Trinken. Fragen Sie, wer bei anhaltenden Beschwerden die weitere Abklärung koordiniert.'],
+  ],['Beschwerden, mögliche Einflussfaktoren, Untersuchungsbedarf und etwaige Flüssigkeitsbeschränkung individuell berücksichtigt.',
+    'Passende Mundpflege, Kontrolle und Kontakt bei zunehmenden Beschwerden abgestimmt.'],[oralDryness]),
+  education('aufklaerung-gerinnungshemmung','Zahnbehandlung bei gerinnungshemmenden Medikamenten',[
+    ['Was sollte die Praxis wissen?','Gerinnungshemmende Medikamente vermindern die Bildung von Blutgerinnseln und können Blutungen verlängern. Nennen Sie dem Team vor der Behandlung alle regelmäßig und gelegentlich verwendeten Medikamente. Bringen Sie Ihren aktuellen Medikamentenplan oder Medikamentenpass und, falls vorhanden, aktuelle Befunde mit.'],
+    ['Wie wird der Eingriff geplant?','Ihre Zahnärztin oder Ihr Zahnarzt bewertet den geplanten Eingriff und Ihr persönliches Blutungsrisiko. Bei Bedarf stimmt sich die Praxis mit der verordnenden Ärztin oder dem verordnenden Arzt ab. Ändern oder unterbrechen Sie Ihre verordneten Medikamente nur nach der gemeinsamen ärztlichen Anweisung. Fragen Sie auch vor der Einnahme zusätzlicher Schmerzmittel nach möglichen Wechselwirkungen.'],
+    ['Was gilt nach dem Eingriff?','Lassen Sie sich Ihren persönlichen Plan zur Wundversorgung und den Kontaktweg bei Nachblutungen erklären. Melden Sie eine starke oder anhaltende Blutung umgehend. Bei einer lebensbedrohlichen Blutung oder einem anderen akuten Notfall wählen Sie 112.'],
+  ],['Aktueller Medikationsplan, Blutungsanamnese und erforderliche ärztliche Abstimmung berücksichtigt.',
+    'Individueller Plan, Nachsorge und Kontakt bei Blutungen mit der Person abgestimmt.'],[anticoagulants,emergencyNumber]),
+  education('aufklaerung-antiresorptiva','Zahnbehandlung bei knochenwirksamen Medikamenten',[
+    ['Welche Angaben sind wichtig?','Einige Medikamente wirken auf den Knochen und werden zum Beispiel bei Osteoporose oder bestimmten Krebserkrankungen eingesetzt. Teilen Sie Ihrer Zahnarztpraxis mit, ob Sie solche Medikamente erhalten oder früher erhalten haben. Hilfreich sind Medikamentenname, Anlass, bisherige Dauer und Ihre verordnende Praxis.'],
+    ['Wie beeinflusst das die Planung?','Bei bestimmten knochenwirksamen Medikamenten kann es zu einer schwer heilenden Schädigung des Kieferknochens kommen. Das persönliche Risiko hängt unter anderem von Medikament, Erkrankung und geplanter Behandlung ab. Die Praxis bespricht den Befund, Möglichkeiten der Vorbeugung, Alternativen und bei Bedarf die Abstimmung mit Ihren anderen Behandelnden.'],
+    ['Wie geht es weiter?','Fragen Sie nach einem auf Sie abgestimmten Plan für Behandlung, Mundpflege und Kontrollen. Melden Sie anhaltende Schmerzen, Schwellung oder eine nicht heilende Stelle im Mund. Ändern Sie eine verordnete Behandlung nur nach ärztlicher Rücksprache.'],
+  ],['Medikamentenanamnese, Grunderkrankung, Behandlungsziel und individuelle Risikoabwägung dokumentiert.',
+    'Abstimmung mit mitbehandelnden Stellen, Prävention, Nachsorge und Kontaktweg geklärt.'],[antiresorptives]),
   englishEducation('aufklaerung-entscheidung','Questions to ask before deciding about dental treatment',[
     ['What has the dentist found?','Ask which tooth or area is affected, what the examination showed and how urgent the problem is. Ask what could happen if you wait. You can ask the dentist to show you the finding and explain any words you are unfamiliar with.'],
     ['What are my choices?','Ask what each option involves, how likely it is to help, what could go wrong and what recovery would involve. Discuss any relevant alternatives and their costs. Tell the team which outcomes matter most to you.'],

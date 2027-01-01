@@ -1549,7 +1549,7 @@ test('practice templates are editable, sourced drafts and cannot leak into publi
     return result;
   };
   await request('login',{login:'admin',password:'Test-Vorlagen-Only-123'});
-  for (const [group,expected] of [['qm',42],['education',34],['conversation',13]]) {
+  for (const [group,expected] of [['qm',46],['education',45],['conversation',16]]) {
     const path = 'practice-templates/' + group;
     const templates = await request(path);
     assert.equal(templates.length,expected);
@@ -1564,13 +1564,16 @@ test('practice templates are editable, sourced drafts and cannot leak into publi
   assert.deepEqual(await request('education/templates'),[]);
   assert.equal((await request('qm/handbook')).documents.length,0);
   const catalog = await request('practice-templates/education');
-  assert.equal(catalog.filter(entry => entry.language === 'en').length,10);
-  assert.equal(catalog.filter(entry => entry.language === 'de').length,24);
+  assert.equal(catalog.filter(entry => entry.language === 'en').length,12);
+  assert.equal(catalog.filter(entry => entry.language === 'de').length,33);
+  assert.ok(catalog.some(entry => entry.key === 'aufklaerung-kfo-aligner' && entry.language === 'de'));
+  assert.ok(catalog.some(entry => entry.key === 'aufklaerung-gewebeprobe-mund' && entry.language === 'de'));
   const template = catalog.find(entry => entry.key === 'aufklaerung-dvt');
   assert.ok(template.sources.some(source => source.url.includes('/083-005')));
   const qmTemplates = await request('practice-templates/qm');
   const emergency = qmTemplates.find(entry => entry.key === 'qm-ausfallbetrieb');
   assert.equal(emergency.category,'Notfallmanagement');
+  assert.ok(qmTemplates.some(entry => entry.key === 'qm-protokollarchiv' && entry.sources.some(source => new URL(source.url).hostname === 'www.bsi.bund.de')));
   await request('practice-templates/education',{keys:[emergency.key]},400);
   const path = 'records/' + template.recordId;
   const draft = await request(path);
@@ -1584,7 +1587,7 @@ test('practice templates are editable, sourced drafts and cannot leak into publi
   assert.deepEqual(await request('education/templates'),[{
     id:template.recordId,version:release.version,title:template.title,body:amended.data.body,language:'de',
   }]);
-  const english = catalog.find(entry => entry.key === 'aufklaerung-endo-en');
+  const english = catalog.find(entry => entry.key === 'aufklaerung-kfo-retention-en');
   const englishDraft = await request('records/' + english.recordId);
   const {today} = await request('session');
   const testPatient = await request('patients',patient);
@@ -1603,7 +1606,7 @@ test('practice templates are editable, sourced drafts and cannot leak into publi
   assert.deepEqual(await request('consents/templates'),[]);
   const conversations = await request('practice-templates/conversation');
   assert.ok(conversations.every(item => Object.keys(item.guidance).length === 6));
-  const selectedGuide = conversations.find(item => item.key === 'gespraech-fuellung');
+  const selectedGuide = conversations.find(item => item.key === 'gespraech-mundschleimhaut-abklaerung');
   const guidePath = 'records/' + selectedGuide.recordId;
   const releasePath = 'qm/' + selectedGuide.recordId + '/release';
   const draftGuide = await request(guidePath);

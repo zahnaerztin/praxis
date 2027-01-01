@@ -365,6 +365,8 @@ def render(payload):
             description = " | ".join(x for x in (item["type"], item.get("code") if not item["type"].endswith(" analog") else "",
                                                     " ".join(item["description"].split())) if x)
             lines = [description]
+            if item.get("completion") == "Teilleistung":
+                lines.append("T – Teilleistung" + (" zu " + item["type"] + " " + item["partialBasis"] if item.get("partialBasis") else ""))
             if item.get("tooth"):
                 lines.append("Zahn / Region: " + item["tooth"])
             if item.get("minutes"):
@@ -390,12 +392,15 @@ def render(payload):
         if invoice.get("hkpBilling"):
             billing = invoice["hkpBilling"]
             direct = billing["mode"] == "direct"
-            story += [Spacer(1, 12), para("Zahnersatz · Direktabrechnung" if direct else "Zahnersatz · Eigenanteil", SECTION),
-                      para("Behandlungsabschluss: " + date(billing["completed"])),
+            story += [Spacer(1, 12), para(("Zahnersatz · Teilrechnung · " if billing.get("partialReview") else "Zahnersatz · ") +
+                                       ("Direktabrechnung" if direct else "Eigenanteil"), SECTION),
+                      para(("Behandlungsabbruch: " if billing.get("partialReview") else "Behandlungsabschluss: ") + date(billing["completed"])),
                       para("Gesamtkosten der erbrachten Versorgung: " + euro(billing["gross"]))]
             if direct:
-                story += [para("Festzuschuss laut Bescheid zur Beantragung bei der Krankenkasse: " + euro(billing["funding"])),
+                story += [para(("Geprüfter Teilzuschuss" if billing.get("partialReview") else "Festzuschuss laut Bescheid") + " zur Beantragung bei der Krankenkasse: " + euro(billing["funding"])),
                           para("Für die Auszahlung reichen Sie den beigefügten Vordruck 3e zusammen mit der Rechnung bei Ihrer Krankenkasse ein.")]
+            elif billing.get("partialReview"):
+                story.append(para("Abzüglich geprüfter Teilzuschuss: " + euro(billing["credit"])))
             elif billing.get("repairWaiver"):
                 story.append(para("Abzüglich anrechenbarer Festzuschuss: " + euro(billing["credit"])))
             elif billing.get("coveredCost") is not None:

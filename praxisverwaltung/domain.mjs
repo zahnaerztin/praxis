@@ -165,7 +165,8 @@ export function validateInvoiceItem(item,{hkp=false}={}) {
   const goae = goaeTypes.includes(type);
   const inputCode = field(item.code,'Gebührennummer',30,goz || goae || type === 'BEMA');
   const code = goae ? goaeCode(inputCode) : inputCode;
-  if (type === 'BEMA') check(quantity % 100 === 0 || code.toUpperCase() === '91D' && quantity % 50 === 0,
+  if (type === 'BEMA') check(quantity % 100 === 0 || (code.toUpperCase() === '91D' ||
+    hkp && code.toUpperCase() === '94A' && String(item.partialBasis || '').toUpperCase() === '91D') && quantity % 50 === 0,
     'BEMA-Positionen benötigen eine ganze Anzahl oder, bei BEMA 91d, eine halbe Einheit.');
   const entry = goz && Object.hasOwn(gozCatalog,code) ? gozCatalog[code] : null;
   if (goz) check(entry,'Die GOZ-Nummer ist im Gebührenverzeichnis nicht enthalten.');
@@ -329,6 +330,35 @@ export function validateRecord(kind,input,options) {
     case 'invoice': {
       check(Array.isArray(input.items) && input.items.length && input.items.length <= 100,'Erfassen Sie 1 bis 100 Rechnungspositionen.');
       const items = input.items.map(item => validateInvoiceItem(item,options));
+      if (options?.partial) items.forEach((item,index) => {
+        if (['Labor','Material','Auslage'].includes(item.type)) return;
+        item.completion = one(input.items[index].completion,['Vollständig','Teilleistung'],'Leistungsstand');
+        if (item.type === 'BEMA') {
+          const bemaBases = {'22':['18B','20A','20B','20C'],
+            '94A':['90','91A','91B','91C','91D','91E','92'], '94B':['93A','93B'],
+            '99A':['96A','96B','96C','97A','97B','98E','98G','98H/1','98H/2'],
+            '99B':['96A','96B','96C','97A','97B','98E','98G','98H/1','98H/2'],
+            '99C':['96A','96B','96C','97A','97B','98E','98G','98H/1','98H/2']};
+          const code = item.code.toUpperCase();
+          if (item.completion === 'Teilleistung') {
+            check(Object.hasOwn(bemaBases,code),'Verwenden Sie für die unvollendete BEMA-Leistung eine passende Teilleistungsnummer.');
+            item.partialBasis = one(field(input.items[index].partialBasis,'BEMA-Grundleistung',10,true).toUpperCase(),bemaBases[code],
+              'BEMA-Grundleistung zur Teilleistung');
+          } else check(!Object.hasOwn(bemaBases,code),'Kennzeichnen Sie die BEMA-Teilleistungsnummer als Teilleistung.');
+        }
+        if (item.type === 'GOZ' && ['2230','2240','5050','5060'].includes(item.code))
+          check(item.completion === 'Teilleistung','Kennzeichnen Sie die GOZ-Teilleistungsposition als Teilleistung.');
+        if (item.type === 'GOZ' && item.completion === 'Teilleistung') {
+          const basisOptions = {'2230':['2200','2210','2220'],'2240':['2200','2210','2220'],
+            '5050':['5000','5010','5020','5030','5040'],'5060':['5000','5010','5020','5030','5040']};
+          check(Object.hasOwn(basisOptions,item.code),'Unvollendete GOZ-Leistungen benötigen eine passende Teilleistungs- oder geprüfte Analogposition.');
+          item.partialBasis = one(input.items[index].partialBasis,basisOptions[item.code],'GOZ-Grundleistung zur Teilleistung');
+          const share = ['2230','5050'].includes(item.code) ? 0.5 : 0.75;
+          const expected = Math.round(gozCatalog[item.partialBasis].points * gozPointValue / 100000 * share);
+          check(Math.abs(item.fee - expected) <= 1,
+            'Der eingegebene einfache Satz für die GOZ-Teilleistung passt nicht zur Grundleistung und ihrem Anteil.');
+        }
+      });
       const date = day(input.date,'Rechnungsdatum');
       const due = day(input.due,'Zahlungsziel',false);
       check(!due || due >= date,'Das Zahlungsziel liegt vor dem Rechnungsdatum.');

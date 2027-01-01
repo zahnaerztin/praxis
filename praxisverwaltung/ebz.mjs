@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { check, day, decimal, field, one } from './domain.mjs';
 import { estimateHkpSubsidy,isHkpSubsidyFinding } from './hkp-subsidy.mjs';
+import { hkpApprovalEnd } from './payer-workflow.mjs';
 import { prepareHkpRepairWaiver } from './hkp-repair-waiver.mjs';
 import { supportsUptExtension } from './periodontal.mjs';
 
@@ -222,7 +223,7 @@ export function buildEbzTestHkpExtension({original,previous,input,now}) {
   const issued = day(input.issueDate,'Ausstellungsdatum der Mitteilung');
   check(issued >= original.approved && (!previous || issued >= previous.issued),
     'Die Mitteilung liegt vor der ursprünglichen Testgenehmigung oder der vorherigen Mitteilung.');
-  return buildTestApplication({type:'MIT',issued,input,parties:original.parties,now,render:orderNumber => tags('mit',{
+  const artifact = buildTestApplication({type:'MIT',issued,input,parties:original.parties,now,render:orderNumber => tags('mit',{
     Verarbeitungskennzeichen:previous ? '21' : '10',
     Mitteilungsnummer:orderNumber,
     Mitteilungsnummer_urspruengliche_Mitteilung:previous?.orderNumber || '',
@@ -231,6 +232,9 @@ export function buildEbzTestHkpExtension({original,previous,input,now}) {
     Art_der_Mitteilung:'7',
     Datum_Behandlungsplan:formatDate(original.issued),
   })});
+  check(previous || artifact.submissionDate <= hkpApprovalEnd({noticeDate:original.approved}),
+    'Die erste Verlängerungsmitteilung muss bis zum Ende der Bewilligungsfrist erstellt werden.');
+  return artifact;
 }
 
 export function hkpFirstIssueDate(origin,previous) {

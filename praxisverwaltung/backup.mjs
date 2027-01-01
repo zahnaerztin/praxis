@@ -284,6 +284,23 @@ function summary(db) {
       coalesce(json_extract(v.data,'$.event.hkpDecision.planVersion'),0)<>b.version)
     LIMIT 1`).get();
   assert(!invalidHkpDecision,'Mindestens ein zugeordneter Zahnersatzbescheid verweist auf eine abweichende Planfassung.');
+  const invalidHkpSupplement = db.prepare(`SELECT v.record FROM revisions v JOIN records r ON r.id=v.record
+    LEFT JOIN revisions prev ON prev.record=v.record AND prev.version=json_extract(v.data,'$.event.previousDecisionVersion')
+    LEFT JOIN revisions origin ON origin.record=v.record AND origin.version=json_extract(v.data,'$.event.hkpDecision.approvalVersion')
+    WHERE r.kind='payer' AND json_extract(v.data,'$.event.action') IN ('hkpExtension','hkpIncrease') AND (
+      prev.version IS NULL OR origin.version IS NULL OR prev.version>=v.version OR origin.version>prev.version OR
+      json_extract(v.data,'$.event.recordedVersion') IS NOT v.version OR
+      json_extract(origin.data,'$.event.action') IS NOT 'approve' OR
+      json_extract(prev.data,'$.event.hkpDecision.status') IS NOT 'Genehmigt' OR
+      json_extract(v.data,'$.event.hkpDecision.planVersion') IS NOT json_extract(prev.data,'$.event.hkpDecision.planVersion') OR
+      json_extract(v.data,'$.event.hkpDecision.planVersion') IS NOT json_extract(origin.data,'$.event.hkpDecision.planVersion') OR
+      json_extract(v.data,'$.event.hkpDecision.noticeDate') IS NOT json_extract(origin.data,'$.event.hkpDecision.noticeDate') OR
+      (json_extract(v.data,'$.event.action')='hkpExtension' AND
+        json_extract(v.data,'$.event.hkpDecision.subsidy') IS NOT json_extract(prev.data,'$.event.hkpDecision.subsidy')) OR
+      (json_extract(v.data,'$.event.action')='hkpIncrease' AND
+        json_extract(v.data,'$.event.hkpDecision.validUntil') IS NOT json_extract(prev.data,'$.event.hkpDecision.validUntil')))
+    LIMIT 1`).get();
+  assert(!invalidHkpSupplement,'Mindestens eine HKP-Fortschreibung passt nicht zu ihrer vorherigen Entscheidung und ursprünglichen Bewilligung.');
   const invalidHkpAbort = db.prepare(`SELECT r.id FROM records r JOIN revisions a ON a.record=r.id
     LEFT JOIN records p ON p.id=json_extract(a.data,'$.plan.id')
     LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(a.data,'$.plan.version')
@@ -291,6 +308,7 @@ function summary(db) {
     LEFT JOIN revisions nv ON nv.record=n.id AND nv.version=json_extract(a.data,'$.treatment.version')
     LEFT JOIN records k ON k.id=json_extract(a.data,'$.payer.id')
     LEFT JOIN revisions kv ON kv.record=k.id AND kv.version=json_extract(a.data,'$.payer.version')
+    LEFT JOIN revisions ko ON ko.record=k.id AND ko.version=coalesce(json_extract(kv.data,'$.event.hkpDecision.approvalVersion'),kv.version)
     WHERE r.kind='hkpabort' AND (p.kind IS NOT 'plan' OR p.patient IS NOT r.patient OR pv.record IS NULL OR
       json_extract(pv.data,'$.type') IS NOT 'HKP' OR json_extract(pv.data,'$.status') IS NOT 'Angenommen' OR
       n.kind IS NOT 'note' OR n.patient IS NOT r.patient OR nv.record IS NULL OR
@@ -299,7 +317,8 @@ function summary(db) {
       k.kind IS NOT 'payer' OR k.patient IS NOT r.patient OR kv.record IS NULL OR
       json_extract(kv.data,'$.event.hkpDecision.planVersion') IS NOT pv.version OR
       json_extract(kv.data,'$.event.hkpDecision.status') IS NOT 'Genehmigt' OR
-      json_type(kv.data,'$.event.document') IS NOT 'object') LIMIT 1`).get();
+      json_extract(ko.data,'$.event.action') IS NOT 'approve' OR
+      json_type(ko.data,'$.event.document') IS NOT 'object') LIMIT 1`).get();
   assert(!invalidHkpAbort,'Ein Abbruch-Prüfstand verweist nicht auf seine gesicherten Plan-, Behandlungs- und Bescheidfassungen.');
   const duplicateHkpAbort = db.prepare(`SELECT json_extract(data,'$.plan.id') AS plan FROM current_records
     WHERE kind='hkpabort' AND json_extract(data,'$.status')='Aktiv'
@@ -307,7 +326,9 @@ function summary(db) {
   const conflictingHkpInvoice = db.prepare(`SELECT a.id FROM current_records a JOIN current_records i
     ON i.kind='invoice' AND json_extract(i.data,'$.hkpBilling.plan')=json_extract(a.data,'$.plan.id')
     WHERE a.kind='hkpabort' AND json_extract(a.data,'$.status')='Aktiv'
-      AND json_extract(i.data,'$.status') IN ('Entwurf','Freigegeben','Bereitgestellt') LIMIT 1`).get();
+      AND json_extract(i.data,'$.status') IN ('Entwurf','Freigegeben','Bereitgestellt')
+      AND (json_extract(i.data,'$.hkpBilling.partialReview.id') IS NOT a.id OR
+        json_extract(i.data,'$.hkpBilling.partialReview.version') IS NOT a.version) LIMIT 1`).get();
   assert(!duplicateHkpAbort && !conflictingHkpInvoice,'Ein aktiver Abbruch-Prüfstand ist doppelt angelegt oder überschneidet sich mit einer Vollrechnung.');
   if (tables.has('patientinfo_handouts')) {
     const invalidHkp = db.prepare(`SELECT n.id FROM current_records n

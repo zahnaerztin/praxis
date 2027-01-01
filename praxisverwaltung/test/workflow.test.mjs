@@ -1000,9 +1000,13 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   assert.match(previewText.stdout,/450,00/);
   assert.match(previewText.stdout,/400,00/);
   const infoPath = path + '/patient-information';
-  const values = {explanation:'Fiktive Erläuterung zur Keramikkrone.',confirmed:true};
+  const values = {clinician:'Dr. Beispiel',confirmed:true,explanation:{
+    treatment:'Fiktive Erläuterung zur Keramikkrone.',alternatives:'Besprochene Alternativen.',
+    risks:'Persönliche Risiken besprochen.',aftercare:'Hinweise zur Nachsorge.',
+  }};
   await team(infoPath,{...values,version:ready.version},409);
   const discussed = await team(path + '/action',{version:ready.version,action:'discuss',date,confirmed:true});
+  await team(infoPath,{...values,version:discussed.version,explanation:{...values.explanation,risks:''}},400);
   const pdf = spawnSync(pdfPython(),['-I','-B','-c','import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72, 700, "Synthetic HKP form fixture"); p.save()']);
   assert.equal(pdf.status,0,pdf.stderr.toString());
   const attached = {title:'Fiktives Originalformular',filename:'fiktives-original.pdf',content:pdf.stdout.toString('base64')};
@@ -1021,6 +1025,12 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const hPath = version => 'education/' + first.id + '/handouts/' + version + '/pdf';
   const pdf1 = await team(hPath(first.version));
   assert.equal(pdf1.subarray(0,5).toString(),'%PDF-');
+  const supplementText = spawnSync(pdfPython(),['-I','-B','-c',
+    'import io,sys; from pypdf import PdfReader; sys.stdout.buffer.write("\\n".join(p.extract_text() for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages).encode("utf-8"))'],
+    {input:pdf1,encoding:'utf8'});
+  assert.equal(supplementText.status,0,supplementText.stderr);
+  assert.match(supplementText.stdout,/Persönliche Risiken besprochen/);
+  assert.doesNotMatch(supplementText.stdout,/Interner Entwurf|Interne Befunderläuterung/);
   await portal(hPath(first.version),undefined,404);
   await team('records/' + first.id,{...first.data,version:first.version,body:'Änderung'},409,'PUT');
   const shared = await team('publications/' + first.id,{publish:true,version:first.version,sharedVersion:null,patientFacing:true});
@@ -1067,6 +1077,42 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const invoiceInput = {version:accepted.version,payer:payer.id,payerVersion:approval.version,completed:date,
     reference:'Fiktiver Abschluss',confirmed:true};
   await team(path + '/invoice',invoiceInput,409);
+  const partialInvoiceInput = {version:accepted.version,reviewVersion:review.version,confirmed:true};
+  await portal(path + '/partial-invoice',partialInvoiceInput,403);
+  const partialInvoice = await team(path + '/partial-invoice',partialInvoiceInput);
+  await team(path + '/partial-invoice',partialInvoiceInput,409);
+  await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:'Test'},409);
+  const partialDraft = await team('records/' + partialInvoice.id);
+  const partialItem = {type:'BEMA',code:'22',date,tooth:'16',description:'Teilleistung Krone',quantity:'1',fee:'300',factor:'1',completion:'Teilleistung',partialBasis:'20a'};
+  await team('records/' + partialInvoice.id,{...partialDraft.data,version:partialDraft.version,items:[{...partialItem,completion:''}]},400,'PUT');
+  await team('records/' + partialInvoice.id,{...partialDraft.data,version:partialDraft.version,items:[{...partialItem,code:'20a'}]},400,'PUT');
+  const partialUpdated = await team('records/' + partialInvoice.id,{...partialDraft.data,version:partialDraft.version,items:[partialItem]},200,'PUT');
+  assert.equal(partialUpdated.data.amount,18048);
+  const duplicateFull = {...partialItem,code:'20a',partialBasis:'',completion:'Vollständig'};
+  const duplicateDraft = await team('records/' + partialInvoice.id,{...partialUpdated.data,version:partialUpdated.version,
+    items:[partialItem,duplicateFull]},200,'PUT');
+  await team('invoices/' + partialInvoice.id + '/action',{version:duplicateDraft.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Test'},409);
+  const cleanedPartial = await team('records/' + partialInvoice.id,{...duplicateDraft.data,version:duplicateDraft.version,items:[partialItem]},200,'PUT');
+  await team('invoices/' + partialInvoice.id + '/action',{version:cleanedPartial.version,action:'Freigeben'},400);
+  await team('invoices/' + partialInvoice.id + '/action',{version:cleanedPartial.version,action:'Freigeben',
+    partialConfirmed:true,partialFeeReview:'Test'},400);
+  const issuedPartial = await team('invoices/' + partialInvoice.id + '/action',{version:cleanedPartial.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Zuschuss und tatsächlich erbrachte Gebühren geprüft'});
+  assert.equal(issuedPartial.data.status,'Freigegeben');
+  assert.equal(issuedPartial.data.hkpBilling.partialReview.id,review.id);
+  const partialPdf = await team('invoices/' + partialInvoice.id + '/pdf');
+  assert.equal(partialPdf.subarray(0,5).toString(),'%PDF-');
+  const partialPdfText = spawnSync(pdfPython(),['-I','-B','-c',
+    'import io,sys; from pypdf import PdfReader; sys.stdout.buffer.write("\\n".join(p.extract_text() for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages).encode("utf-8"))'],
+    {input:partialPdf,encoding:'utf8'});
+  assert.equal(partialPdfText.status,0,partialPdfText.stderr);
+  assert.match(partialPdfText.stdout,/Teilrechnung/);
+  assert.match(partialPdfText.stdout,/Behandlungsabbruch/);
+  assert.match(partialPdfText.stdout,/T [-–] Teilleistung/);
+  await saveBackup(database,join(directory,'partial-snapshot.sqlite'));
+  await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:'Test'},409);
+  await team('invoices/' + partialInvoice.id + '/action',{version:issuedPartial.version,action:'Stornieren',reason:'Fiktiver Test'});
   await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:''},400);
   const cancelled = await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:'Irrtum fachlich geklärt'});
   assert.equal(cancelled.data.status,'Aufgehoben');
@@ -1075,11 +1121,54 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   await team(reviewPath,reviewInput,409);
   const invoiceDraft = await team('records/' + fullInvoice.id);
   await team('invoices/' + fullInvoice.id + '/action',{version:invoiceDraft.version,action:'Verwerfen',reason:'Fiktiver Test'});
+  const early = '2026-01-01';
+  const directPlan = await team('records/plan',{...hkpInput,date:early,care:'Andersartige Versorgung',patient:own.id});
+  const directPath = 'hkp/' + directPlan.id;
+  const directDiscussed = await team(directPath + '/action',{version:directPlan.version,action:'discuss',date:early,confirmed:true});
+  const directAccepted = await team(directPath + '/action',{version:directDiscussed.version,action:'accept',date:early,confirmed:true,reference:'Zusage'});
+  const directPayer = await team('records/payer',{patient:own.id,date:early,title:'Bewilligung',status:'Offen',body:'Test',
+    category:'Zahnersatz und HKP',plan:directPlan.id});
+  const directApproval = await team('payers/' + directPayer.id + '/events',{...payerEvent,version:directPayer.version,
+    date:early,noticeDate:early,validUntil:'2026-07-01'});
+  const directNote = await team('records/note',{patient:own.id,title:'Abbruch Direktfall',date,body:'Fiktiver Behandlungsabbruch',
+    treatmentPlan:{id:directPlan.id,version:directAccepted.version}});
+  const directReview = await team(directPath + '/partial-review',{...reviewInput,version:directAccepted.version,
+    payer:directPayer.id,payerVersion:directApproval.version,note:directNote.id,noteVersion:directNote.version,
+    rows:[{...partialRow,confirmedAmount:'70'}]});
+  const directInput = {version:directAccepted.version,reviewVersion:directReview.version,confirmed:true};
+  await team(directPath + '/partial-invoice',directInput,400);
+  await team(directPath + '/partial-invoice',{...directInput,copy:ownCopy.id},400);
+  const directInvoice = await team(directPath + '/partial-invoice',{...directInput,copy:ownCopy.id,copyReviewed:true});
+  const directDraft = await team('records/' + directInvoice.id);
+  const gozPartial = {type:'GOZ',code:'2230',date:'2026-07-02',tooth:'16',description:'Nicht vollendete Krone',quantity:'1',
+    fee:'37,18',factor:'2,3',completion:'Teilleistung',partialBasis:'2200'};
+  const directUpdated = await team('records/' + directInvoice.id,{...directDraft.data,version:directDraft.version,items:[gozPartial]},200,'PUT');
+  assert.equal(directUpdated.data.amount,8551);
+  await team('invoices/' + directInvoice.id + '/action',{version:directUpdated.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'GOZ-Teilleistung und Vordruck geprüft'},409);
+  const duplicateGoz = {...gozPartial,code:'2200',fee:'',date:'2026-06-01',completion:'Vollständig',partialBasis:''};
+  const directDuplicate = await team('records/' + directInvoice.id,{...directUpdated.data,version:directUpdated.version,
+    items:[{...gozPartial,date:'2026-06-01'},duplicateGoz]},200,'PUT');
+  await team('invoices/' + directInvoice.id + '/action',{version:directDuplicate.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'GOZ-Prüfung'},409);
+  const timely = await team('records/' + directInvoice.id,{...directDuplicate.data,version:directDuplicate.version,
+    items:[{...gozPartial,date:'2026-06-01'}]},200,'PUT');
+  const directIssued = await team('invoices/' + directInvoice.id + '/action',{version:timely.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'GOZ-Teilleistung und Vordruck geprüft'});
+  assert.equal(directIssued.data.hkpBilling.mode,'direct');
+  assert.equal(directIssued.data.hkpBilling.credit,0);
+  const directPdf = await team('invoices/' + directInvoice.id + '/pdf');
+  const directText = spawnSync(pdfPython(),['-I','-B','-c',
+    'import io,sys; from pypdf import PdfReader; sys.stdout.buffer.write("\\n".join(p.extract_text() for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages).encode("utf-8"))'],
+    {input:directPdf,encoding:'utf8'});
+  assert.equal(directText.status,0,directText.stderr);
+  assert.match(directText.stdout,/Teilrechnung/);
+  assert.match(directText.stdout,/GOZ 2200/);
   const {basisVersion} = await team(infoPath);
   assert.equal(basisVersion,discussed.version);
-  await team(infoPath,{...input,version:accepted.version,explanation:'Zweite Fassung'},409);
+  await team(infoPath,{...input,version:accepted.version,explanation:{...values.explanation,treatment:'Zweite Fassung'}},409);
   const corrected = await team(infoPath,{...input,version:accepted.version,informationVersion:first.version,
-    explanation:'Fiktiv berichtigte Erläuterung.',reason:'Formulierung verständlicher gefasst'});
+    explanation:{...values.explanation,treatment:'Fiktiv berichtigte Erläuterung.'},reason:'Formulierung verständlicher gefasst'});
   assert.equal(corrected.sharedVersion,null);
   assert.equal(corrected.data.hkpSource.version,discussed.version);
   await portal(hPath(shared.version),undefined,404);
@@ -1095,7 +1184,9 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   await team('publications/' + first.id,{publish:true,version:corrected.version,sharedVersion:null,patientFacing:true},409);
   const files = unzipSync(await team('patients/' + own.id + '/archive'));
   const archived = JSON.parse(Buffer.from(files['Akte.json']).toString('utf8'));
+  assert.ok(Array.isArray(archived.entries),'Akte.json enthält strukturierte Akteneinträge');
   const abortRecord = archived.entries.find(record => record.id === review.id);
+  assert.ok(abortRecord,'Der Abbruch-Prüfstand ist Teil des Aktenexports');
   assert.equal(abortRecord.versions.length,2);
   assert.equal(abortRecord.versions[0].data.confirmedTotal,11952);
   assert.equal(abortRecord.versions[1].data.revocation.reason,'Irrtum fachlich geklärt');
@@ -1104,8 +1195,12 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const archivePage = Buffer.from(files['Akte.html']).toString();
   assert.ok(archivePage.includes('href="#' + historyAnchor + '"'));
   assert.ok(archivePage.includes('id="' + historyAnchor + '"'));
-  const archivedHandout = JSON.parse(Buffer.from(files['Dateiverzeichnis.json']).toString()).files
-    .find(file => file.path === 'Patientenunterlagen/Unterlage-' + first.id + '-V' + first.version + '.pdf');
+  const manifest = JSON.parse(Buffer.from(files['Dateiverzeichnis.json']).toString('utf8'));
+  assert.ok(Array.isArray(manifest.files),'Das Dateiverzeichnis enthält eine Dateiliste');
+  const archivedHandout = manifest.files.find(file =>
+    file.path === 'Patientenunterlagen/Unterlage-' + first.id + '-V' + first.version + '.pdf');
+  assert.ok(archivedHandout,'Die erste Besprechungsunterlage ist im Dateiverzeichnis erfasst');
+  assert.deepEqual(Buffer.from(files[archivedHandout.path]),pdf1);
   assert.equal(archivedHandout.version,first.version);
   await saveBackup(database,join(directory,'snapshot.sqlite'));
 });
@@ -3728,6 +3823,9 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   await importReply(ebzReply({order:ebz.orderNumber,payer:'100000009'}),422);
   await importReply(ebzReply({order:'0300000012612ZE000000000000000'}),404);
   await importReply(ebzReply({order:ebz.orderNumber,made:'20261230'}),422);
+  const correctionWithoutApproval = testAnswer.replace('<r:Verarbeitungskennzeichen>10','<r:Verarbeitungskennzeichen>24');
+  await validateWithOfficialSchema(correctionWithoutApproval,'2.1.0',directory);
+  await importReply(correctionWithoutApproval,422);
   const mismatchedVersion = ebzReply({order:ebz.orderNumber,version:'3.0.0',made:'20270103'});
   await validateWithOfficialSchema(mismatchedVersion,'3.0.0',directory);
   assert.match((await importReply(mismatchedVersion,422)).error,/dieselbe logische Version/);
@@ -3868,6 +3966,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
     '<r:Verarbeitungskennzeichen>10</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>' + correctedExtension.orderNumber +
     '</r:Antragsnummer_Mitteilungsnummer><r:Antwortkennzeichen>1</r:Antwortkennzeichen><r:Datum_der_Entscheidung>20270104</r:Datum_der_Entscheidung>'});
   await validateWithOfficialSchema(extensionAnswer,'3.0.0',directory);
+  await importReply(extensionAnswer.replace('<r:Verarbeitungskennzeichen>10','<r:Verarbeitungskennzeichen>24'),422);
   const confirmedExtension = await importReply(extensionAnswer);
   assert.equal(confirmedExtension.entry,correctedExtension.id);
   assert.equal((await admin('ebz/' + ebz.id)).hkpExtensions.length,2);

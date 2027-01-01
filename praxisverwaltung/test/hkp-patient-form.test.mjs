@@ -27,13 +27,14 @@ function extracted(pdf) {
 
 test('HKP preview preserves costs and teeth and marks every page as non-official',() => {
   const input = base();
+  input.plan.hkp.remarks = 'Ästhetik und Größe überprüft';
   const pdf = renderHkpPatientForm(input);
   assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
   const pages = extracted(pdf);
   assert.ok(pages.length >= 2);
   assert.ok(pages.every(page => page.includes('INTERNE VORSCHAU - KEIN AMTLICHER VORDRUCK')));
   const text = pages.join('\n');
-  for (const expected of ['Mia Hoffmann','Noch nicht vergeben','18','21','Vollkrone','300,00 EUR','398,38 EUR','239,03 EUR']) {
+  for (const expected of ['Mia Hoffmann','Noch nicht vergeben','18','21','Vollkrone','300,00 EUR','398,38 EUR','239,03 EUR','Ästhetik und Größe überprüft']) {
     assert.ok(text.includes(expected),expected);
   }
 });

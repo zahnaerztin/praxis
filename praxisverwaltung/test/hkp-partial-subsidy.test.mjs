@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculatePartialSubsidy } from '../hkp-partial-subsidy.mjs';
+import { validateRecord } from '../domain.mjs';
 
 const calculate = (caseNumber,baseFinding,baseAmount = 10001,quantity = 1) =>
   calculatePartialSubsidy({caseNumber,baseFinding,baseAmount,quantity});
@@ -35,4 +36,18 @@ test('rejects inappropriate classes, absent amounts, invalid counts and overflow
   }
   for (const amount of [-1,0.5,'100',null,Number.MAX_SAFE_INTEGER]) assert.throws(() => calculate('8.1','1.1',amount));
   for (const count of [0,100,1.5,'1',null]) assert.throws(() => calculate('8.1','1.1',100,count));
+});
+
+test('partial GOZ positions require the correct underlying fee and an explicit completion status', () => {
+  const item = {type:'GOZ',code:'2230',date:'2026-12-31',tooth:'16',quantity:'1',fee:'37,18',factor:'2,3',
+    description:'Nicht vollendete Krone',completion:'Teilleistung',partialBasis:'2200'};
+  const input = {title:'Teilrechnung',date:'2026-12-31',items:[item]};
+  const options = {hkp:true,partial:true};
+  const result = validateRecord('invoice',input,options);
+  assert.equal(result.items[0].partialBasis,'2200');
+  assert.equal(result.items[0].completion,'Teilleistung');
+  assert.throws(() => validateRecord('invoice',{...input,items:[{...item,fee:'100'}]},options));
+  assert.throws(() => validateRecord('invoice',{...input,items:[{...item,partialBasis:'5000'}]},options));
+  assert.throws(() => validateRecord('invoice',{...input,items:[{...item,completion:'Vollständig'}]},options));
+  assert.throws(() => validateRecord('invoice',{...input,items:[{...item,code:'2200'}]},options));
 });

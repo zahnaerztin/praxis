@@ -137,7 +137,7 @@ def build(data):
 
 
 try:
-    sys.stdout.buffer.write(build(json.load(sys.stdin)))
+    sys.stdout.buffer.write(build(json.loads(sys.stdin.buffer.read().decode('utf-8'))))
 except ValueError as exc:
     if str(exc) == 'unsupported-character':
         sys.exit(2)

@@ -16,11 +16,11 @@ export function renderInvoicePdf({invoice,cancellation=null,annexes=[]}) {
   check(number && date && sender?.name && recipient?.name && Array.isArray(items),
     'Die festgeschriebenen Rechnungsdaten sind für die PDF-Ausgabe unvollständig.',409);
   const payload = {
-    invoice:{number,date,due,sender,recipient,items:items.map(({type,code,description,reason,tooth,quantity,fee,factor,date,amount,minutes}) =>
-      ({type,code,description,reason,tooth,quantity,fee,factor,date,amount,minutes})),mkv,body,amount,replacementOf,
+    invoice:{number,date,due,sender,recipient,items:items.map(({type,code,description,reason,tooth,quantity,fee,factor,date,amount,minutes,completion,partialBasis}) =>
+      ({type,code,description,reason,tooth,quantity,fee,factor,date,amount,minutes,completion,partialBasis})),mkv,body,amount,replacementOf,
       hkpBilling:hkpBilling ? {gross:hkpBilling.gross,funding:hkpBilling.funding,credit:hkpBilling.credit,
         mode:hkpBilling.mode,completed:hkpBilling.completed,coveredCost:hkpBilling.coveredCost,
-        repairWaiver:Boolean(hkpBilling.repairWaiver)} : null},
+        repairWaiver:Boolean(hkpBilling.repairWaiver),partialReview:Boolean(hkpBilling.partialReview)} : null},
     cancellation:cancellation ? {number:cancellation.number,date:cancellation.date,reason:cancellation.reason} : null,
     annexes:annexes.map(({filename}) => filename),
     payment:cancellation ? null : paymentPdfBlock(sender,number,amount),

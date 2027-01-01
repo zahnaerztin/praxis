@@ -5,7 +5,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {buildEbzTestHkp,hkpFirstIssueDate,prepareHkp} from '../ebz.mjs';
+import {buildEbzTestHkp,buildEbzTestHkpExtension,hkpFirstIssueDate,prepareHkp} from '../ebz.mjs';
 import {readEbzHkpParties} from '../ebz-reply.mjs';
 
 const person={details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Ada',last:'Beispiel',birth:'1990-01-05'}};
@@ -69,4 +69,18 @@ test('ZER corrections preserve the first issue date across multiple amendments',
     input:{...input,submissionDate:'2027-01-02'}});
   assert.match(newPlan.xml,/<zer:Zuschusshoehe>4<\/zer:Zuschusshoehe>/);
   assert.throws(()=>hkpFirstIssueDate({id:'first',plan:'plan',issued:'2026-12-01'},()=>({id:'first',plan:'plan',issued:'2026-12-01'})),/ungültig/);
+});
+
+test('the first MIT 7 test notice must be created within the initial approval period',()=>{
+  const plan = {data:prepareHkp({...data,date:'2027-01-30'})};
+  const reference = buildEbzTestHkp({plan,patient:person,practice,input:{...input,submissionDate:'2027-01-30'}});
+  const original = {orderNumber:reference.orderNumber,issued:'2027-01-30',approved:'2027-01-31',
+    parties:readEbzHkpParties(reference.xml)};
+  const notice = {synthetic:true,unchanged:true,issueDate:'2027-07-31',submissionDate:'2027-07-31'};
+  const initial = buildEbzTestHkpExtension({original,input:notice});
+  assert.match(initial.xml,/<mit:Art_der_Mitteilung>7<\/mit:Art_der_Mitteilung>/);
+  assert.throws(() => buildEbzTestHkpExtension({original,input:{...notice,submissionDate:'2027-08-01'}}),/Bewilligungsfrist/);
+  const correction = buildEbzTestHkpExtension({original,previous:{issued:notice.issueDate,orderNumber:initial.orderNumber},
+    input:{...notice,issueDate:'2027-08-01',submissionDate:'2027-08-01'}});
+  assert.match(correction.xml,/<mit:Verarbeitungskennzeichen>21<\/mit:Verarbeitungskennzeichen>/);
 });

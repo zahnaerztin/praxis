@@ -85,9 +85,30 @@ test('therapy test exports are atomic, retained, grouped and protect member plan
   await call('ebz/plans/'+first.id,{...input,version:reaccepted.version},409);
   await call('hkp/'+first.id+'/ebz-amendment',{...input,version:reaccepted.version,original:saved.items[0].id,confirmed:true,reason:'Änderung'},409);
   const [single,fresh]=await Promise.all([accepted(),accepted()]);
-  await call('ebz/plans/'+single.id,{...input,version:single.version});
+  const singleExport=await call('ebz/plans/'+single.id,{...input,version:single.version});
   await call('hkp/'+single.id+'/ebz-therapy-steps',{...request,steps:[single,fresh].map(({id,version})=>({id,version}))},409);
   assert.equal((await call('hkp/'+fresh.id+'/test-applications')).length,0);
+  const answer=(code,time)=>'<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0" ' +
+    'xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0" ik_krankenkasse="100000001" ' +
+    'erstellungsdatum="20261231" erstellungszeit="'+time+'" verfahrenskennzeichen="TEBZ0" logische_version="2.1.0" nachrichtentyp="ANW">' +
+    '<Antwort><r:Verarbeitungskennzeichen>'+code+'</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>'+singleExport.orderNumber+
+    '</r:Antragsnummer_Mitteilungsnummer><r:Antwortkennzeichen>1</r:Antwortkennzeichen><r:Datum_der_Entscheidung>20261231</r:Datum_der_Entscheidung>'+
+    '<r:Angaben_zur_Bewilligung_von_Zahnersatz><r:Zuschusshoehe>0</r:Zuschusshoehe><r:Festzuschuesse><r:Befund_fuer_Festzuschuss>'+
+    '<r:Befundnummer>1.1</r:Befundnummer><r:Anzahl>1</r:Anzahl><r:Festzuschussbetrag>100,00</r:Festzuschussbetrag>'+
+    '</r:Befund_fuer_Festzuschuss><r:Summe_Festzuschussbetraege>100,00</r:Summe_Festzuschussbetraege>'+
+    '</r:Festzuschuesse></r:Angaben_zur_Bewilligung_von_Zahnersatz></Antwort></Nutzdaten>';
+  async function importAnswer(xml,status) {
+    const response=await fetch(origin+'/api/ebz/replies',{method:'POST',headers:{origin,cookie:auth,'content-type':'application/xml'},body:xml});
+    assert.equal(response.status,status,await response.clone().text());
+    return response.json();
+  }
+  await importAnswer(answer('24','11:00:00'),422);
+  await importAnswer(answer('10','10:00:00'),200);
+  await importAnswer(answer('24','09:00:00'),422);
+  await importAnswer(answer('24','11:00:00'),200);
+  assert.equal((await call('ebz/'+singleExport.id)).replies[0].message.outcome,'Genehmigung geändert');
+  await call('ebz/plans/'+single.id,{...input,version:single.version,payerId:'100000002'},409);
+  assert.equal((await call('hkp/'+single.id+'/test-applications')).length,1);
   const otherFinding=await accepted({teeth:[{tooth:'16',finding:'ww',standard:'K',therapy:'KM'}]});
   await call('hkp/'+fresh.id+'/ebz-therapy-steps',{...request,steps:[fresh,otherFinding].map(({id,version})=>({id,version}))},400);
   await saveBackup(database,join(dir,'backup.sqlite'));

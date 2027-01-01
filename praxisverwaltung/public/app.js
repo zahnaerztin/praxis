@@ -3040,6 +3040,7 @@ async function qualityRecordView(id) {
 const payerActions = {
   sent:'Externe Übermittlung dokumentieren',query:'Rückfrage dokumentieren',approve:'Genehmigung dokumentieren',
   partial:'Teilgenehmigung dokumentieren',deny:'Ablehnung dokumentieren',contact:'Kontakt vermerken',
+  hkpExtension:'Bewilligte HKP-Fristverlängerung erfassen',hkpIncrease:'Erhöhten HKP-Festzuschuss erfassen',
   deadline:'Wiedervorlage ändern',close:'Vorgang abschließen',reopen:'Vorgang wieder eröffnen',correct:'Letzten Verlaufseintrag berichtigen',
 };
 const payerTypes = ['Zahnersatz und HKP','Parodontalbehandlung','KFO und Aufbissschienen','Versicherungsnachweis','Kostenentscheidung','Sonstiger Vorgang'];
@@ -3110,6 +3111,10 @@ async function payerView(id) {
         (event.hkpDecision ? '<small>Bescheid vom ' + esc(displayDate(event.hkpDecision.noticeDate)) +
           (event.hkpDecision.subsidy != null ? ' · Festzuschuss ' + esc(money(event.hkpDecision.subsidy)) : '') + '</small>' +
           (event.hkpDecision.conditions ? '<small class="long-text">' + esc(event.hkpDecision.conditions) + '</small>' : '') : '') +
+        (event.action === 'hkpExtension' ? '<small>Verlängerung beantragt am ' + esc(displayDate(event.hkpDecision.extension.requestedOn)) +
+          ' · Kassenrückmeldung vom ' + esc(displayDate(event.hkpDecision.extension.date)) + '</small>' : '') +
+        (event.action === 'hkpIncrease' ? '<small>Kassenrückmeldung vom ' + esc(displayDate(event.hkpDecision.increase.date)) +
+          ' · bisher ' + esc(money(event.hkpDecision.increase.previousSubsidy)) + '</small>' : '') +
         (event.corrects ? '<small>Berichtigung zu Fassung ' + esc(event.corrects) + '</small>' : '') +
       ([event.channel,event.reference].some(Boolean) ? '<small>' + esc([event.channel,event.reference].filter(Boolean).join(' · ')) + '</small>' : '') +
         (event.validUntil ? '<small>Gültig bis ' + esc(displayDate(event.validUntil)) + '</small>' : '') +
@@ -3243,12 +3248,14 @@ async function ebzDetail(id) {
     )).join('') : empty('Zu diesem Testantrag liegt noch keine Rückmeldung vor.'));
 }
 async function ebzHkpExtensionForm(id,previous) {
-  const {entry,hkpApprovalDate,hkpExtensions} = await api('/ebz/' + id);
+  const {entry,hkpApprovalDate,hkpExpiryDate,hkpExtensions} = await api('/ebz/' + id);
   const prior = hkpExtensions.find(row => row.notice === previous);
-  const firstPossible = [state.today,hkpApprovalDate,prior?.issued].filter(Boolean).sort().at(-1);
+  const todayInWindow = !prior && hkpExpiryDate && state.today > hkpExpiryDate ? hkpExpiryDate : state.today;
+  const firstPossible = [todayInWindow,hkpApprovalDate,prior?.issued].filter(Boolean).sort().at(-1);
   modal(prior ? 'HKP-Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
     detailList([['Ursprüngliche Antragsnummer',entry.order_number],['Planfassung',entry.plan_version],
       ['Testgenehmigung vom',displayDate(hkpApprovalDate)],
+      ['Reguläres Fristende',displayDate(hkpExpiryDate)],
       ...(prior ? [['Berichtigte Mitteilung',prior.notice_number]] : [])]) +
     '<p>Die unsignierte MIT-7-Testdatei übernimmt die Versicherten-, Kassen- und Praxisangaben aus dem ursprünglichen Testantrag.</p>' +
     grid(input('issueDate','Ausstellungsdatum der Mitteilung',firstPossible,'date',true) +
@@ -3261,6 +3268,10 @@ async function ebzHkpExtensionForm(id,previous) {
     success(saved.existing ? 'Diese Testmitteilung ist bereits vorhanden.' : 'MIT-7-Testmitteilung erstellt.');
     go('ebz/' + saved.id);
   });
+  if (!prior && hkpExpiryDate) {
+    const form = dialog.querySelector('form');
+    form.elements.issueDate.max = form.elements.submissionDate.max = hkpExpiryDate;
+  }
 }
 async function ebzHkpAmendmentForm(id) {
   const [row,{origin}] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/ebz-amendment')]);
@@ -4923,7 +4934,8 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
       const note = decision ? '<small>Bescheid vom ' + esc(displayDate(decision.noticeDate)) + ' · Vorgangsfassung ' + esc(decision.version) + '</small>' +
         (decision.status !== 'Abgelehnt' ? '<small>' + esc(validity[decision.validity]) +
           (decision.validUntil ? ' · bis ' + esc(displayDate(decision.validUntil)) +
-            (decision.validitySource === 'standard' ? ' · errechnet' : ' · laut Bescheid') : '') + '</small>' : '') +
+            (decision.validitySource === 'standard' ? ' · errechnet' :
+              decision.validitySource === 'extension' ? ' · laut Verlängerung' : ' · laut Bescheid') : '') + '</small>' : '') +
         (decision.conditions ? '<small class="long-text">' + esc(decision.conditions) + '</small>' : '') : '<small>Kein Fachbescheid zugeordnet</small>';
       return [
         '<strong>' + esc(entry.insurer) + '</strong><small>Planfassung ' + esc(entry.planVersion || '–') +
@@ -4932,7 +4944,10 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
         decision?.subsidy != null ? esc(money(decision.subsidy)) : '—',
         link('Kostenträgervorgang öffnen','record/' + entry.id,'file','quiet') +
           (decision?.reference ? '<small>' + esc(decision.reference) + '</small>' : '') +
-          (decision?.proof ? '<br><a class="text-link" href="/api/payers/' + entry.id + '/evidence/' + decision.version + '">Original-PDF herunterladen</a>' : ''),
+          (decision?.proof ? '<br><a class="text-link" href="/api/payers/' + entry.id + '/evidence/' + decision.version + '">' +
+            (decision.approvalVersion ? 'Letzte Kassenrückmeldung als PDF' : 'Original-PDF herunterladen') + '</a>' : '') +
+          (decision?.approvalVersion && decision.approvalProof ?
+            '<br><a class="text-link" href="/api/payers/' + entry.id + '/evidence/' + decision.approvalVersion + '">Ursprüngliche Bewilligung als PDF</a>' : ''),
       ];
     }),'Für diesen Heil- und Kostenplan gibt es noch keinen internen Kostenträgervorgang.','Kassenbescheide zum Zahnersatz')),
     '<div class="actions">' + (overview.invoice ? link('Zahnersatzrechnung öffnen','record/' + overview.invoice.id,'file') :
@@ -4983,6 +4998,8 @@ async function hkpView(row) {
         status(review.data.status) + '<small>' + esc(displayDate(review.data.date)) + '</small>',
         esc(String(review.data.plan.version)),esc(review.data.treatmentState),esc(money(review.data.confirmedTotal)),
         button('Details','hkp-partial-details:' + row.id + ':' + review.id,'file','quiet') +
+          (!state.recovery && review.data.status === 'Aktiv' && !decisions.invoice && review.data.plan.version === row.version ?
+            button('Teilrechnung vorbereiten','hkp-partial-invoice:' + row.id + ':' + review.id,'file') : '') +
           (!state.recovery && review.data.status === 'Aktiv' ? button('Prüfstand aufheben','hkp-partial-revoke:' + row.id + ':' + review.id,'close') : ''),
       ]),'','Abbruch-Prüfstände') + '<p>Aktive Prüfstände sperren eine Vollabrechnung. Die Dokumentation begründet keine Forderung.</p>') : '') +
       panel('Planpositionen und Nachweise',
@@ -5035,16 +5052,22 @@ async function hkpInformationForm(id) {
   if (!basis.basisVersion) throw new Error('Die besprochene Planfassung ist nicht mehr aktuell.');
   const previous = basis.documents.find(doc => doc.source.version === basis.basisVersion);
   const title = previous ? 'Besprechungsunterlage berichtigen' : 'Besprechungsunterlage erstellen';
+  const supplement = previous?.supplement;
   modal(title,'<p>' + esc(plan.data.title) + ' · Besprochene Planfassung ' + esc(basis.basisVersion) + '</p>' +
-    grid(area('explanation','Verständliche Erläuterung zur geplanten Behandlung',previous?.explanation) +
+    grid(input('clinician','Behandelnde Person',supplement?.clinician || state.account.name,'text',true) +
+      area('treatment','Geplante Behandlung in verständlicher Sprache',supplement?.explanation.treatment) +
+      area('alternatives','Besprochene Möglichkeiten',supplement?.explanation.alternatives) +
+      area('risks','Individuelle Risiken und Grenzen',supplement?.explanation.risks) +
+      area('aftercare','Hinweise zur Nachsorge',supplement?.explanation.aftercare) +
       select('copy','Extern ausgefülltes Formular ' + basis.form,[['','Ohne Original-PDF'],...files.map(file => [file.id,file.data.title])],
         previous?.copy || '',false) +
       (previous ? area('reason','Grund der Berichtigung','') : '')) +
     '<div data-hkp-copy>' + boolField('copyReviewed','Das ausgefüllte Originalformular gehört zu dieser Planfassung und Patientenakte.') + '</div>' +
     boolField('confirmed','Die Erläuterung, die voraussichtlichen Kosten und die Zuordnung zur betroffenen Person sind geprüft.'),
     'PDF festschreiben',async form => {
-    const values = serialize(form);
-    const saved = await api('/hkp/' + id + '/patient-information','POST',{...values,version:plan.version,
+    const {treatment,alternatives,risks,aftercare,...values} = serialize(form);
+    const saved = await api('/hkp/' + id + '/patient-information','POST',{...values,
+      explanation:{treatment,alternatives,risks,aftercare},version:plan.version,
       informationVersion:previous?.version,confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed.checked});
     success('Besprechungsunterlage festgeschrieben.');
     if (location.hash === '#record/' + saved.id) await render();
@@ -5052,6 +5075,7 @@ async function hkpInformationForm(id) {
   });
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
+  for (const key of ['treatment','alternatives','risks','aftercare']) form.elements[key].maxLength = 3200;
   const sync = () => {
     setFormGroup(form.querySelector('[data-hkp-copy]'),Boolean(form.elements.copy.value));
     form.elements.copyReviewed.required = Boolean(form.elements.copy.value);
@@ -5101,7 +5125,7 @@ async function hkpPartialSubsidyForm(id) {
 async function hkpPartialReviewForm(id) {
   const [plan,overview] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions')]);
   const notes = (await list('note',plan.patient)).filter(note => note.data.treatmentPlan?.id === id && note.data.treatmentPlan.version === plan.version);
-  const approvals = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt' && entry.decision.proof);
+  const approvals = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt' && (entry.decision.approvalProof || entry.decision.proof));
   if (!approvals.length) throw new Error('Für diese Planfassung muss ein vollständiger schriftlicher Kassenbescheid als PDF vorliegen.');
   if (!notes.length) throw new Error('Legen Sie zuerst einen Behandlungseintrag zum Abbruch mit Bezug auf diese angenommene Planfassung an.');
   const findingOptions = [['','Bitte auswählen'],...plan.data.hkp.findings.map((item,index) => [String(index),
@@ -5151,6 +5175,28 @@ function renderHkpPartialReview(review) {
     link('Kostenträgervorgang öffnen','record/' + d.payer.id,'file') + '</p>' +
     '<p>Behandlungseintrag Fassung ' + esc(d.treatment.version) + ' · Kassenbescheid Fassung ' + esc(d.payer.version) +
     '.</p>';
+}
+async function hkpPartialInvoiceForm(id,reviewId) {
+  const [plan,reviews] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/partial-review')]);
+  const review = reviews.active;
+  if (!review || review.id !== reviewId || review.data.plan.version !== plan.version) throw new Error('Der Abbruch-Prüfstand ist nicht mehr aktuell.');
+  const direct = plan.data.hkp.directBilling || plan.data.hkp.care === 'Andersartige Versorgung';
+  const files = direct ? await list('attachment',plan.patient) : [];
+  modal('Teilrechnung vorbereiten',
+    '<p>Der Entwurf verwendet die geprüften Teilzuschüsse aus Prüfstand Fassung ' + esc(review.version) +
+    '. Erfassen Sie anschließend die tatsächlich erbrachten Leistungen. Die KZV-Abrechnung erfolgt separat.</p>' +
+    (direct ? select('copy','Ausgefüllter Vordruck 3e',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
+      boolField('copyReviewed','Der Vordruck 3e ist zu dieser Teilabrechnung und Patientenakte geprüft.') : '') +
+    boolField('confirmed','Abbruch, Bescheid und Abrechnungsweg sind fachlich geprüft.'),
+    'Teilrechnungsentwurf anlegen',async form => {
+      const saved = await api('/hkp/' + id + '/partial-invoice','POST',{...serialize(form),version:plan.version,reviewVersion:review.version,
+        confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed?.checked === true});
+      success('Teilrechnungsentwurf angelegt.');
+      go('record/' + saved.id);
+    });
+  const form = dialog.querySelector('form');
+  form.elements.confirmed.required = true;
+  if (direct) form.elements.copyReviewed.required = true;
 }
 async function hkpPartialReviewDetails(id,reviewId) {
   const {history} = await api('/hkp/' + id + '/partial-review');
@@ -5225,16 +5271,17 @@ function renderInvoice(d) {
       ...(d.replacementOf ? [['Ersetzt Rechnung',d.replacementOf.number],['Zugehöriger Stornobeleg',d.replacementOf.cancellationNumber]] : [])]) +
     table(['Datum','Ziffer / Leistung','Zahn / Region','Anzahl','Einfacher Satz','Faktor','Betrag'],d.items.map(i => [esc(displayDate(i.date)),
       '<strong>' + esc([i.type,i.type.endsWith(' analog') ? '' : i.code,i.description].filter(Boolean).join(' · ')) + '</strong>' +
+      (i.completion === 'Teilleistung' ? '<small>T · Teilleistung' + (i.partialBasis ? ' zu ' + esc(i.type) + ' ' + esc(i.partialBasis) : '') + '</small>' : '') +
       (i.minutes ? '<small>' + esc(i.minutes) + ' Minuten je Leistung</small>' : '') + (i.reason ? '<small>' + esc(i.reason) + '</small>' : ''),
       esc(i.tooth),esc(decimal(i.quantity)),esc(money(i.fee)),esc(decimal(i.factor)),esc(money(i.amount))])) +
     (d.mkv ? detailList([['Kosten der gewählten Versorgung',money(d.mkv.gross)],
       ...d.mkv.baselines.map(b => ['Abzüglich Kassenanteil · BEMA ' + b.bema + ' · Zahn ' + b.tooth,money(b.credit)])]) : '') +
     (d.hkpBilling ? detailList([
-      ['Behandlungsabschluss',displayDate(d.hkpBilling.completed)],
+      [d.hkpBilling.partialReview ? 'Behandlungsabbruch' : 'Behandlungsabschluss',displayDate(d.hkpBilling.completed)],
       ['Gesamtkosten der erbrachten Versorgung',money(d.hkpBilling.gross)],
       ...(d.hkpBilling.coveredCost != null ? [['Übernommene tatsächliche Kosten laut Nachweis',money(d.hkpBilling.coveredCost)]] : []),
       d.hkpBilling.mode === 'direct' ? ['Festzuschuss zur Beantragung bei der Krankenkasse',money(d.hkpBilling.funding)] :
-        [d.hkpBilling.repairWaiver ? 'Abzüglich anrechenbarer Festzuschuss' : 'Abzüglich Festzuschuss laut Bescheid',money(d.hkpBilling.credit)],
+        [d.hkpBilling.partialReview ? 'Abzüglich geprüfter Teilzuschuss' : d.hkpBilling.repairWaiver ? 'Abzüglich anrechenbarer Festzuschuss' : 'Abzüglich Festzuschuss laut Bescheid',money(d.hkpBilling.credit)],
     ]) : '') +
     '<p class="invoice-total">' + (d.hkpBilling && d.items.length && d.amount === 0 ? 'Kein Eigenanteil' : 'Gesamtbetrag') + ' <strong>' + esc(money(d.amount)) + '</strong></p>' +
     (d.hkpBilling && d.status === 'Entwurf' && !d.items.length ? '<p>Ergänzen Sie die tatsächlich erbrachten Leistungen, um den Rechnungsbetrag zu berechnen.</p>' : '') +
@@ -5260,7 +5307,7 @@ async function invoiceView(id) {
   }
   if (staff && draft && !state.recovery) actions += button('Bearbeiten','edit:' + id,'edit') +
     (!d.mkv && !d.kva && !d.hkpBilling ? button('Privatleistungen übernehmen','private-charge-import:' + row.patient + ':' + id,'plus') : '') +
-    (d.items.length ? button('Freigeben','invoice:' + id + ':Freigeben','check','primary') : '') +
+    (d.items.length && (!d.hkpBilling?.partialReview || clinical()) ? button('Freigeben','invoice:' + id + ':Freigeben','check','primary') : '') +
     (d.hkpBilling ? button('Entwurf verwerfen','invoice:' + id + ':Verwerfen','close') : '');
   if (staff && d.status === 'Freigegeben' && !d.billingAddress) actions += button('Im Portal bereitstellen','invoice:' + id + ':Bereitstellen','arrow');
   if (staff && issued && !(d.hkpBilling && d.amount === 0)) actions += button('Zahlung erfassen','invoice-payment:' + id,'plus');
@@ -6389,6 +6436,7 @@ async function ebzForm(id,therapyGroup = false) {
     '<div class="wide">' + boolField('reviewConfirmed','Gesamtbefund, Reihenfolge, Versorgungsplanung und Festzuschuss des gesamten Behandlungsfalls sind geprüft.') + '</div>') : '';
   modal(therapyGroup ? 'EBZ-Testgruppe für Therapieschritte' : upt ? 'EBZ-Testdatei für UPT-Verlängerung' : par ? 'EBZ-Testdatei für Parodontitis' : 'EBZ-Testdatei für Zahnersatz',
     '<p>Der Download enthält eine unsignierte XML-Datei für den Testfall. Verwenden Sie ausschließlich erfundene Versicherten-, Praxis- und Kostenträgerdaten.</p>' +
+    (!par && !therapyGroup ? '<p>Ein Kassenwechsel während eines bereits genehmigten Testfalls wird hier noch nicht unterstützt. Erstellen Sie dafür keinen neuen Erstantrag.</p>' : '') +
     '<p>' + esc(row.data.title) + ' · Fassung ' + row.version + (par ? '' : ' · ' + esc(money(row.data.amount))) + '</p>' +
     (therapyGroup ? '<p>Wählen Sie zwei bis vier aktuelle, angenommene Pläne derselben Akte. Der aktuelle Plan muss enthalten sein. Alle Schritte müssen denselben Gesamtbefund beschreiben und werden gemeinsam geprüft.</p>' + therapyFields : '') +
     grid(input('submissionDate','Simuliertes Erstellungsdatum',row.data.date > state.today ? row.data.date : state.today,'date',true)) +
@@ -6483,13 +6531,15 @@ async function editPatient(id) {
 }
 const privateChargeTypes = ['GOZ','GOZ analog','GOÄ','GOÄ analog'];
 const invoicePositionTypes = hkp => [...privateChargeTypes,...(hkp ? ['BEMA'] : []),'Auslage','Labor','Material'];
-function invoiceItem(item = {},planning = false,locked = false,{types = invoicePositionTypes(false),removable = true,actual = !planning} = {}) {
+function invoiceItem(item = {},planning = false,locked = false,{types = invoicePositionTypes(false),removable = true,actual = !planning,partial = false} = {}) {
   return '<fieldset class="line-item"' + (locked ? ' disabled' : '') + (actual ? ' data-actual-fee' : '') + '><legend>Leistungsposition</legend>' + grid(
     select('type','Positionsart',types,item.type) +
     (planning ? '' : input('date','Leistungsdatum',item.date || state.today,'date',true)) +
     input('code','Gebührennummer',item.code) + input('tooth','Zahn / Region',item.tooth) + input('description','Leistungsbezeichnung',item.description,'text',true) +
     input('quantity','Anzahl',decimal(item.quantity) || '1','text',true) + input('fee','Einfacher Satz / Einzelbetrag (€)',decimal(item.fee),'text') +
     input('factor','Faktor',decimal(item.factor) || '1','text',true) + input('agreement','Nachweis Honorarvereinbarung',item.agreement) +
+    (partial ? select('completion','Leistungsstand (bei Gebührenpositionen)',[['','Bitte prüfen'],['Vollständig','Vollständig erbracht'],['Teilleistung','Teilleistung']],item.completion || '',false) +
+      input('partialBasis','Geplante Grundleistung bei Teilleistung (BEMA oder GOZ)',item.partialBasis) : '') +
     area('reason','Begründung',item.reason,false) +
     '<div data-fee-duration>' + input('minutes','Dokumentierte Minuten je Leistung',item.minutes,'number') + '</div>' +
     '<div data-goae-basis>' + input('goaeBasis','Zugeordnete GOÄ-Leistungsnummer',item.goae?.basis,'text') + '</div>' +
@@ -7126,10 +7176,10 @@ async function recordForm(kind,id,patientId,extra) {
         area('hkpBemaDeviationNote','Nachweis für zusätzliche BEMA-Begleitleistungen',d.hkpBilling.bemaDeviationNote,false) : '') + (d.hkpBilling?.hardshipEligible ?
         input('hkpCoveredCost','Übernommene tatsächliche Kosten laut Nachweis (€)',decimal(d.hkpBilling.coveredCost)) +
         area('hkpCoverageReference','Nachweis der übernommenen Kosten',d.hkpBilling.coverageReference,false) : '');
-    additional = '<div id="invoice-items"' + (d.hkpBilling ? ' data-hkp-items' : '') + '>' +
+    additional = '<div id="invoice-items"' + (d.hkpBilling ? ' data-hkp-items' : '') + (d.hkpBilling?.partialReview ? ' data-partial-items' : '') + '>' +
       (d.items?.length ? d.items : [{date:d.hkpBilling?.completed}]).map((item,index) =>
         invoiceItem({...item,description:item.enteredDescription ?? item.description},false,!!d.mkv || index < (d.privateCharges?.length || 0),
-          {types:invoicePositionTypes(Boolean(d.hkpBilling))})).join('') + '</div>' +
+          {types:invoicePositionTypes(Boolean(d.hkpBilling)),partial:Boolean(d.hkpBilling?.partialReview)})).join('') + '</div>' +
       (d.mkv ? d.items.map((item,index) => minimumFeeDuration(item.type,item.code) ?
         input('mkvMinutes' + index,'Dokumentierte Minuten je Leistung · Position ' + (index + 1) + ' (' + item.code + ')',item.minutes,'number') : '').join('') :
         button('Position hinzufügen','add-item','plus'));
@@ -7525,9 +7575,10 @@ async function payerEventForm(id) {
       (d.due && d.due < state.today ? '<p class="payer-form-hint">Die bisherige Wiedervorlage vom ' + esc(displayDate(d.due)) +
         ' ist vergangen. Wählen Sie bei Bedarf ein neues Datum. Ein leeres Feld entfernt die Wiedervorlage.</p>' : '') + '</div>' +
     '<div data-payer-decision>' + input('validUntil','Gültig bis laut Bescheid','','date') + '</div>' +
-    (hkpBasis ? '<div class="wide" data-payer-hkp>' + grid(input('noticeDate','Datum des Bescheids',state.today,'date',true) +
+    (hkpBasis ? '<div class="wide" data-payer-hkp>' + grid(input('noticeDate','Datum des Bescheids oder der Kassenrückmeldung',state.today,'date',true) +
+      '<div data-payer-extension>' + input('requestedOn','Übermittelt am','','date',true) + '</div>' +
       '<div data-payer-subsidy>' + input('subsidy','Festzuschuss laut Bescheid in Euro','','text',true) + '</div>' +
-      area('conditions','Bewilligter Umfang oder Auflagen','',false) +
+      '<div class="wide" data-payer-conditions>' + area('conditions','Bewilligter Umfang oder Auflagen','',false) + '</div>' +
       '<div class="wide" data-payer-hardship>' + boolField('hkpHardshipApproved','Der Bescheid bestätigt die Härtefallregelung.') + '</div>' +
       boolField('hkpConfirmed','Person, Krankenkasse, Originalbescheid und angenommene Planfassung sind abgeglichen.')) + '</div>' : '') +
     '<p class="wide" data-payer-correction>Die Berichtigung stellt Stand und Wiedervorlage vor dem letzten Verlaufseintrag wieder her. Der ursprüngliche Eintrag bleibt einsehbar.</p>' +
@@ -7535,7 +7586,7 @@ async function payerEventForm(id) {
     const {file,...values} = serialize(form);
     if (file?.size) values.document = {title:file.name,...await encodePdfFile(file)};
     await api('/payers/' + id + '/events','POST',{...values,version:row.version,hkpConfirmed:form.elements.hkpConfirmed?.checked === true,
-      hkpHardshipApproved:form.elements.action.value === 'approve' && form.elements.hkpHardshipApproved?.checked === true});
+      hkpHardshipApproved:['approve','hkpIncrease'].includes(form.elements.action.value) && form.elements.hkpHardshipApproved?.checked === true});
     success('Verlaufseintrag gespeichert.');
     await render();
   });
@@ -7545,16 +7596,22 @@ async function payerEventForm(id) {
   const sync = () => {
     const action = form.elements.action.value;
     const decision = ['approve','partial','deny'].includes(action);
-    const proof = decision || ['sent','query'].includes(action);
+    const extension = action === 'hkpExtension';
+    const increase = action === 'hkpIncrease';
+    const hkpDecision = decision || extension || increase;
+    const proof = hkpDecision || ['sent','query'].includes(action);
     form.elements.due.min = form.elements.date.value;
     setFormGroup(form.querySelector('[data-payer-contact]'),proof || action === 'contact');
     setFormGroup(form.querySelector('[data-payer-deadline]'),proof || action === 'deadline');
-    setFormGroup(form.querySelector('[data-payer-decision]'),decision);
+    setFormGroup(form.querySelector('[data-payer-decision]'),decision || extension);
+    form.elements.validUntil.required = extension;
     if (hkpBasis) {
-      setFormGroup(form.querySelector('[data-payer-hkp]'),decision);
-      setFormGroup(form.querySelector('[data-payer-subsidy]'),decision && action !== 'deny');
-      setFormGroup(form.querySelector('[data-payer-hardship]'),action === 'approve');
-      form.elements.hkpConfirmed.required = decision;
+      setFormGroup(form.querySelector('[data-payer-hkp]'),hkpDecision);
+      setFormGroup(form.querySelector('[data-payer-extension]'),extension);
+      setFormGroup(form.querySelector('[data-payer-subsidy]'),decision && action !== 'deny' || increase);
+      setFormGroup(form.querySelector('[data-payer-conditions]'),decision);
+      setFormGroup(form.querySelector('[data-payer-hardship]'),action === 'approve' || increase);
+      form.elements.hkpConfirmed.required = hkpDecision;
       form.elements.conditions.required = action === 'partial';
     }
     form.querySelector('[data-payer-proof]').hidden = !proof;
@@ -7646,9 +7703,15 @@ async function invoiceAction(id,action) {
     '. ' + (kvaLabor.notified == null ? 'Es ist keine Kostenmitteilung dokumentiert.' :
       'Zuletzt mitgeteilt wurden ' + esc(money(kvaLabor.notified)) + '.') +
     '</p>' + area('kvaLaborReview','Wann wurde die Abweichung bekannt und welche Unterrichtung wurde geprüft?','') + '</div>' : '';
-  modal(action,'<p>' + explanations[action] + '</p>' + laborFields + (['Stornieren','Verwerfen'].includes(action) ?
+  const partialFields = action === 'Freigeben' && row.data.hkpBilling?.partialReview ?
+    '<p>Prüfen Sie Abbruchgrund, tatsächlich erbrachte Leistungen, GOZ-/BEMA-Bewertung, Teilzuschüsse und Laborbelege anhand der Unterlagen.</p>' +
+    area('partialFeeReview','Fachlicher Prüfvermerk zur Teilrechnung','') +
+    boolField('partialInsurerNotified','Die Krankenkasse wurde über den Behandlungsabbruch informiert.') +
+    boolField('partialConfirmed','Die Teilrechnung einschließlich Abrechnungsweg und Beträgen ist fachlich geprüft.') : '';
+  modal(action,'<p>' + explanations[action] + '</p>' + laborFields + partialFields + (['Stornieren','Verwerfen'].includes(action) ?
     area('reason',action === 'Stornieren' ? 'Stornogrund für den Rechnungsempfang' : 'Grund für das Verwerfen','') : ''),action,async form => {
-    await api('/invoices/' + id + '/action','POST',{ ...serialize(form),version:row.version,action });
+    await api('/invoices/' + id + '/action','POST',{ ...serialize(form),version:row.version,action,
+      partialConfirmed:form.elements.partialConfirmed?.checked === true,partialInsurerNotified:form.elements.partialInsurerNotified?.checked === true });
     success('Rechnungsstatus aktualisiert.');
     await render();
   });
@@ -8528,6 +8591,7 @@ async function runAction(action, target) {
     case 'hkp-partial-subsidy': await hkpPartialSubsidyForm(a); break;
     case 'hkp-partial-review': await hkpPartialReviewForm(a); break;
     case 'hkp-partial-details': await hkpPartialReviewDetails(a,b); break;
+    case 'hkp-partial-invoice': await hkpPartialInvoiceForm(a,b); break;
     case 'hkp-partial-revoke': await hkpPartialReviewRevoke(a,b); break;
     case 'kva-new': await kvaForm(null,a); break;
     case 'kva-edit': await kvaForm(a); break;
@@ -8558,7 +8622,7 @@ async function runAction(action, target) {
     case 'add-item': {
       const items = dialog.querySelector('#invoice-items');
       items.insertAdjacentHTML('beforeend',invoiceItem({},items.hasAttribute('data-planned-items'),false,
-        {types:invoicePositionTypes(items.hasAttribute('data-hkp-items'))}));
+        {types:invoicePositionTypes(items.hasAttribute('data-hkp-items')),partial:items.hasAttribute('data-partial-items')}));
       updateInvoiceItem(items.lastElementChild);
       if (dialog.querySelector('[data-kva-fields]')) items.lastElementChild.querySelector('[name=type]').focus();
       break;

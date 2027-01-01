@@ -19,6 +19,8 @@ const transitions = {
   approve:{from:pending,status:'Genehmigt',communication:true,proof:true,decision:true},
   partial:{from:pending,status:'Teilgenehmigt',communication:true,proof:true,decision:true},
   deny:{from:pending,status:'Abgelehnt',communication:true,proof:true,decision:true},
+  hkpExtension:{from:['Genehmigt','Erledigt'],communication:true,proof:true,hkpUpdate:true},
+  hkpIncrease:{from:['Genehmigt','Erledigt'],communication:true,proof:true,hkpUpdate:true},
   contact:{from:active,communication:true},
   deadline:{from:active,deadline:true},
   close:{from:active,status:'Erledigt'},
@@ -26,14 +28,15 @@ const transitions = {
   correct:{from:[...active,'Erledigt']},
 };
 
-export function payerOptions(data) {
+export function payerOptions(data,previousDecision) {
   return Object.entries(transitions).filter(([action,rule]) => rule.from.includes(data.status) &&
+    (!rule.hkpUpdate || previousDecision?.status === 'Genehmigt') &&
     (action !== 'correct' || Boolean(data.event?.before) && data.event.action !== 'correct')).map(([action]) => action);
 }
 
-export function applyPayerEvent(data,input,today,document,hkpBasis,version) {
+export function applyPayerEvent(data,input,today,document,hkpBasis,version,previousDecision) {
   const action = one(input.action,Object.keys(transitions),'Vorgangsaktion');
-  check(payerOptions(data).includes(action),'Diese Aktion ist für den aktuellen Vorgangsstand nicht verfügbar.',409);
+  check(payerOptions(data,previousDecision).includes(action),'Diese Aktion ist für den aktuellen Vorgangsstand nicht verfügbar.',409);
   const rule = transitions[action];
   const date = day(input.date,'Vorgangsdatum');
   check(date >= (data.event?.date || data.date) && date <= today,
@@ -45,7 +48,8 @@ export function applyPayerEvent(data,input,today,document,hkpBasis,version) {
   check(!document || rule.communication,'PDF-Nachweise können nur einem Kommunikationsvorgang zugeordnet werden.');
   const due = rule.deadline || rule.proof ? day(input.due,'Wiedervorlagedatum',false) : data.due || '';
   check(!due || !(rule.deadline || rule.proof) || due >= date,'Die Wiedervorlage liegt vor dem Vorgangsdatum.');
-  const validUntil = rule.decision ? day(input.validUntil,'Gültig bis laut Bescheid',false) : '';
+  const validUntil = rule.decision || action === 'hkpExtension' ?
+    day(input.validUntil,'Gültig bis laut Bescheid',action === 'hkpExtension') : '';
   const before = {status:data.status,due:data.due || '',hkpDecisionVersion:data.hkpDecisionVersion || null};
   const event = {action,date,note,before,...(channel ? {channel} : {}),...(reference ? {reference} : {}),
     ...(document ? {document} : {}),...(validUntil ? {validUntil} : {})};
@@ -62,6 +66,37 @@ export function applyPayerEvent(data,input,today,document,hkpBasis,version) {
     const hardshipApproved = input.hkpHardshipApproved === true;
     check(!hardshipApproved || action === 'approve','Der bestätigte Härtefall braucht eine vollständige Genehmigung.');
     event.hkpDecision = {status:rule.status,noticeDate,subsidy,validUntil,conditions,hardshipApproved,planVersion:hkpBasis.version};
+    hkpDecisionVersion = version;
+  }
+  if (rule.hkpUpdate) {
+    check(input.hkpConfirmed === true,'Bestätigen Sie den Abgleich von Rückmeldung, Person, Krankenkasse und angenommener Planfassung.');
+    check(channel !== 'Telefon' || document,'Hinterlegen Sie nach telefonischem Kontakt die schriftliche Rückmeldung als PDF.');
+    const updateDate = day(input.noticeDate,'Datum der Kassenrückmeldung');
+    const updated = {...previousDecision,approvalVersion:previousDecision.approvalVersion || before.hkpDecisionVersion};
+    check(updateDate >= updated.noticeDate && updateDate <= date,
+      'Die Kassenrückmeldung muss zwischen Erstbewilligung und dokumentiertem Eingang liegen.');
+    if (action === 'hkpExtension') {
+      const requestedOn = day(input.requestedOn,'Datum des übermittelten Verlängerungsantrags');
+      const previousEnd = hkpApprovalEnd(previousDecision);
+      check(requestedOn >= (previousDecision.extension?.requestedOn || updated.noticeDate) && requestedOn <= previousEnd && updateDate >= requestedOn,
+        'Der Verlängerungsantrag muss bis zum bisherigen Fristende und vor der Kassenrückmeldung übermittelt worden sein.');
+      check(validUntil > previousEnd,'Das neue Gültigkeitsende muss nach der bisherigen Frist liegen.');
+      updated.validUntil = validUntil;
+      updated.extension = {date:updateDate,requestedOn,previousEnd};
+    } else {
+      const subsidy = decimal(input.subsidy,'Neuer Festzuschuss laut Kassenrückmeldung',0,9999999999);
+      const hardshipApproved = previousDecision.hardshipApproved === true || input.hkpHardshipApproved === true;
+      check(!previousDecision.increase || updateDate >= previousDecision.increase.date,
+        'Die Rückmeldung liegt vor der bereits dokumentierten Zuschusserhöhung.');
+      check(subsidy > previousDecision.subsidy ||
+        subsidy === previousDecision.subsidy && hardshipApproved && !previousDecision.hardshipApproved,
+      'Dokumentieren Sie einen höheren Festzuschuss oder eine erstmalig bewilligte Härtefallregelung.');
+      updated.subsidy = subsidy;
+      updated.hardshipApproved = hardshipApproved;
+      updated.increase = {date:updateDate,previousSubsidy:previousDecision.subsidy};
+    }
+    event.hkpDecision = updated;
+    event.previousDecisionVersion = before.hkpDecisionVersion;
     hkpDecisionVersion = version;
   }
   if (action === 'correct') return {...data,...data.event.before,hkpDecisionVersion:data.event.before.hkpDecisionVersion || null,

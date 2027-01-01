@@ -10,6 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
+import {readEbzHkpParties} from './ebz-reply.mjs';
 
 const execute = promisify(execFile);
 const databaseOptions = {readOnly:true,enableForeignKeyConstraints:true};
@@ -377,6 +378,30 @@ function summary(db) {
         OR coalesce(json_extract(t.data,'$.submissionDate'),'')<max(json_extract(t.data,'$.newCoverageStart'),json_extract(z.message,'$.date'))
         OR coalesce(json_extract(t.data,'$.evidence'),'')='' LIMIT 1`).get();
     assert(!invalid,'Eine PAR-Kassenwechselprüfung hat widersprüchliche Versicherungs- oder Genehmigungsbezüge.');
+  }
+  if (tables.has('ebz_hkp_transfer_reviews')) {
+    const invalid = db.prepare(`SELECT t.id FROM ebz_hkp_transfer_reviews t
+      JOIN ebz_exports e ON e.id=t.original_export JOIN ebz_test_replies a ON a.id=t.approval_reply
+      JOIN ebz_test_replies z ON z.id=t.coverage_end_reply
+      JOIN revisions v ON v.record=t.plan AND v.version=t.plan_version
+      WHERE e.message_type IS NOT 'ZER' OR e.plan IS NOT t.plan OR e.plan_version IS NOT t.plan_version
+        OR json_extract(v.data,'$.type') IS NOT 'HKP' OR json_extract(v.data,'$.status') IS NOT 'Angenommen'
+        OR a.export IS NOT e.id OR z.export IS NOT e.id OR a.kind IS NOT 'ANW' OR z.kind IS NOT 'ANW'
+        OR coalesce(json_extract(a.message,'$.outcome'),'') NOT IN ('Genehmigt','Genehmigung geändert')
+        OR json_extract(z.message,'$.code') IS NOT '26' OR coalesce(json_extract(z.message,'$.ended'),'')=''
+        OR json_extract(a.message,'$.payerId') IS NOT json_extract(z.message,'$.payerId')
+        OR json_extract(a.message,'$.decided')>min(json_extract(z.message,'$.decided'),json_extract(z.message,'$.ended'))
+        OR (json_extract(a.message,'$.date')||json_extract(a.message,'$.time')) > (json_extract(z.message,'$.date')||json_extract(z.message,'$.time'))
+        OR json_extract(t.data,'$.payerId') IS json_extract(a.message,'$.payerId')
+        OR coalesce(json_extract(t.data,'$.newCoverageStart'),'')<=json_extract(z.message,'$.ended')
+        OR coalesce(json_extract(t.data,'$.submissionDate'),'')<max(json_extract(t.data,'$.newCoverageStart'),json_extract(z.message,'$.date'))
+        OR coalesce(json_extract(t.data,'$.payerName'),'')='' OR coalesce(json_extract(t.data,'$.evidence'),'')='' LIMIT 1`).get();
+    assert(!invalid,'Eine Zahnersatz-Kassenwechselprüfung hat widersprüchliche Versicherungs- oder Genehmigungsbezüge.');
+    for (const row of db.prepare(`SELECT e.xml,json_extract(a.message,'$.payerId') AS payer
+      FROM ebz_hkp_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export
+      JOIN ebz_test_replies a ON a.id=t.approval_reply`).iterate()) {
+      assert(readEbzHkpParties(row.xml).payerId === row.payer,'Eine Zahnersatz-Kassenwechselprüfung verweist auf ein falsches Kassen-IK.');
+    }
   }
   if (tables.has('ebz_pmb_basis')) {
     const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan

@@ -3583,7 +3583,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false,pmb = fa
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = []} = await api('/ebz/' + id);
+  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = []} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
@@ -3604,12 +3604,14 @@ async function ebzDetail(id) {
     button('PMB-Testanzeige ändern','ebz-pmb-amendment:' + entry.id,'file') : '';
   const parTransferAction = parTransferCandidate && !state.recovery ?
     button('PAR-Kassenwechsel vorbereiten','ebz-par-transfer:' + entry.id,'file') : '';
+  const hkpTransferAction = hkpTransferCandidate && !state.recovery ?
+    button('Zahnersatz-Kassenwechsel prüfen','ebz-hkp-transfer:' + entry.id,'file') : '';
   const endedParWithoutTransfer = par && entry.message_type === 'PAR' && !parTransferCandidate &&
     replies.some(reply => reply.message.type === 'ANW' && reply.message.code === '26');
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
     pageHead(entry.title,(pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
-      extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + parTransferAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
+      extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + parTransferAction + hkpTransferAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
         [kbr || cpt || pmb ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
@@ -3650,6 +3652,12 @@ async function ebzDetail(id) {
       ['Anspruchsgrundlage',{care_grade:'Pflegegrad',integration_assistance:'Eingliederungshilfe',both:'Pflegegrad und Eingliederungshilfe'}[pmbBasis.entitlement] || pmbBasis.entitlement],
       ['Nachweis',pmbBasis.evidence],
     ]) + '<p class="panel-copy">Diese Angaben sind intern zum Testvorgang dokumentiert.</p>') : '') +
+    (hkpTransferReviews.length ? panel('Zahnersatz-Kassenwechsel · Testprüfungen',hkpTransferReviews.map(review =>
+      '<section class="ebz-reply"><div class="panel-heading"><h3>Prüfung vom ' + esc(timestamp(review.created)) + '</h3></div>' +
+      detailList([['Neue fiktive Krankenkasse',review.payerName],['Haupt-IK',review.payerId],
+        ['Neuer Leistungsanspruch ab',displayDate(review.newCoverageStart)],['Simuliertes Erstellungsdatum',displayDate(review.submissionDate)],
+        ['Prüfvermerk',review.evidence]]) + '</section>').join('') +
+      '<p class="panel-copy">Die Angaben sind als lokale Testprüfung dokumentiert. Es wurde keine EBZ-Datei erstellt und keine Kostenübernahme bestätigt.</p>') : '') +
     (parTransferReviews.length ? panel('Vorbereitete PAR-Kassenwechsel',parTransferReviews.map(review =>
       '<section class="ebz-reply"><div class="panel-heading"><h3>Prüfung vom ' + esc(timestamp(review.created)) + '</h3></div>' +
       detailList([['Neue fiktive Krankenkasse',review.payerName],['Haupt-IK',review.payerId],
@@ -7666,6 +7674,50 @@ async function hkpAction(id,action) {
   const confirmation = dialog.querySelector('[name="confirmed"]');
   if (confirmation) confirmation.required = true;
 }
+async function hkpTransferReviewForm(original) {
+  const {entry,hkpTransferCandidate:previous} = await api('/ebz/' + original);
+  if (!previous || entry.message_type !== 'ZER') {
+    throw new Error('Für diesen Zahnersatz-Testvorgang ist keine Kassenwechselprüfung verfügbar. Laden Sie die Ansicht erneut.');
+  }
+  const plan = await api('/records/' + entry.plan);
+  if (plan.version !== entry.plan_version || plan.data.status !== 'Angenommen') {
+    throw new Error('Die angenommene HKP-Fassung hat sich geändert. Laden Sie die Ansicht erneut.');
+  }
+  const nextDay = new Date(previous.old_coverage_end + 'T12:00:00Z');
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  const coverageMinimum = nextDay.toISOString().slice(0,10);
+  const submissionMinimum = [coverageMinimum,previous.ended_message_date,'2026-04-01'].filter(Boolean).sort().at(-1);
+  modal('Zahnersatz-Kassenwechsel als Test prüfen',
+    '<p>Diese lokale Prüfung verwendet ausschließlich fiktive Daten. Sie erstellt keine EBZ-Datei, übermittelt nichts und bestätigt keine Kostenübernahme durch die neue Krankenkasse.</p>' +
+    detailList([['Bisherige Test-Antragsnummer',previous.original_order_number],['Bisherige fiktive Krankenkasse',previous.old_payer_name],
+      ['Bisheriges Haupt-IK',previous.old_payer_id],['Letzter bisheriger Leistungstag',displayDate(previous.old_coverage_end)],
+      ['Datum der Test-Rückmeldung',displayDate(previous.ended_message_date)]]) + grid(
+      input('payerName','Neue fiktive Krankenkasse','','text',true) + input('payerId','Neues fiktives Haupt-IK','','text',true) +
+      input('newCoverageStart','Beginn des neuen Leistungsanspruchs','','date',true) +
+      input('submissionDate','Simuliertes Erstellungsdatum',[state.today,submissionMinimum].sort().at(-1),'date',true) +
+      area('evidence','Prüfvermerk zum neuen fiktiven Versicherungsnachweis','')) +
+    boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.') +
+    boolField('confirmed','Kassenwechsel, Anspruchsnachweis und unveränderte Praxis sind im Testfall geprüft.'),
+    'Kassenwechselprüfung speichern',async form => {
+      const values = serialize(form);
+      await api('/ebz/plans/' + entry.plan + '/transfer-review','POST',{version:plan.version,original,
+        payerName:values.payerName,payerId:values.payerId,newCoverageStart:values.newCoverageStart,
+        submissionDate:values.submissionDate,evidence:values.evidence,synthetic:form.elements.synthetic.checked,
+        patientAgreement:form.elements.patientAgreement.checked,confirmed:form.elements.confirmed.checked});
+      success('Kassenwechselprüfung gespeichert. Es wurde keine EBZ-Datei erstellt.');
+      return () => render();
+    });
+  const form = dialog.querySelector('form');
+  form.elements.newCoverageStart.min = coverageMinimum;
+  form.elements.payerName.maxLength = 45;
+  form.elements.payerId.maxLength = 9;
+  form.elements.payerId.inputMode = 'numeric';
+  form.elements.evidence.maxLength = 1500;
+  for (const name of ['synthetic','patientAgreement','confirmed']) form.elements[name].required = true;
+  const sync = () => { form.elements.submissionDate.min = [submissionMinimum,form.elements.newCoverageStart.value].filter(Boolean).sort().at(-1); };
+  form.elements.newCoverageStart.addEventListener('change',sync);
+  sync();
+}
 async function parTransferReviewForm(original) {
   const {entry,parTransferCandidate} = await api('/ebz/' + original);
   if (!parTransferCandidate || entry.source_kind !== 'parstatus' || entry.message_type !== 'PAR') {
@@ -11102,6 +11154,7 @@ async function runAction(action, target) {
     }
     case 'ebz': await ebzForm(a); break;
     case 'ebz-par-transfer': await parTransferReviewForm(a); break;
+    case 'ebz-hkp-transfer': await hkpTransferReviewForm(a); break;
     case 'ebz-pmb': await ebzPmbForm(a); break;
     case 'ebz-pmb-amendment': {
       const {entry} = await api('/ebz/' + a);

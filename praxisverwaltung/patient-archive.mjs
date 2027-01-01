@@ -110,6 +110,7 @@ const additional = {
   ebzParAmendments:'EBZ-Teständerungen zur Parodontitisbehandlung',
   ebzParInputs:'AIT-Zuordnung je Zahn in PAR-Testanträgen',
   parTransferReviews:'Lokale PAR-Kassenwechselprüfungen',
+  hkpTransferReviews:'Lokale Zahnersatz-Kassenwechselprüfungen',
   cptOrigins:'PAR-Bezugsnachweise der CPT-Testmitteilungen',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',

@@ -7872,9 +7872,9 @@ function area(name,label,value,required = true) {
 const grid = inner => '<div class="form-grid">' + inner + '</div>';
 const serialize = form => Object.fromEntries(new FormData(form));
 const keepDialogOpen = Symbol('keepDialogOpen');
-function modal(title,content,submit,handler) {
+function modal(title,content,submit,handler,options = {}) {
   dialog.innerHTML = '<div class="dialog-heading"><h2 id="dialog-title">' + esc(title) + '</h2><button class="icon-btn" type="button" aria-label="Schließen" data-action="close">' + icon('close') +
-    '</button></div><form><div class="dialog-content">' + content + '<p class="form-error" role="alert" hidden></p></div><div class="dialog-footer">' +
+    '</button></div><form><div class="dialog-content">' + content + '<p class="form-error" role="alert"' + (options.focusErrors ? ' tabindex="-1"' : '') + ' hidden></p></div><div class="dialog-footer">' +
     button(handler ? 'Abbrechen' : 'Schließen','close') + (handler ? '<button class="btn primary" type="submit">' + esc(submit) + '</button>' : '') + '</div></form>';
   if (!dialog.open) dialog.showModal();
   dialog.querySelector('form').addEventListener('submit',async e => {
@@ -7894,6 +7894,7 @@ function modal(title,content,submit,handler) {
       if (dialog.open && dialog.querySelector('form') === form) {
         errorField.textContent = error.message;
         errorField.hidden = false;
+        if (options.focusErrors) { errorField.focus({preventScroll:true}); errorField.scrollIntoView({block:'nearest'}); }
       } else displayError(error);
     } finally { submitButton.disabled = false; }
   });
@@ -9438,7 +9439,7 @@ async function kfoAdditionalForm(id,previousId = '') {
       grid(select('additionalMode','Umfang der Mitteilung',[['services','BEMA-Leistungen, gegebenenfalls mit Material- und Laborkosten'],['costOnly','Ausschließlich Material- und Laborkosten']],previous && !previous.services?.length || !courseServices.length ? 'costOnly' : 'services')) +
       (!courseServices.length ? '<p>Der BEMA-Katalog ist derzeit leer. Eine Mitteilung ausschließlich zu Material- und Laborkosten kann weiterhin erstellt werden.</p>' : '') +
       '<p>Bei BEMA-Leistungen eine bis 30 unterschiedliche Gebührennummern erfassen. Geben Sie eine Nummer oder einen Suchbegriff ein und wählen Sie aus dem BEMA-Katalog. Leistungen aus Teil 1 und 2 sind nur bei KFO-Bezug vorgesehen. Prüfen Sie die fachliche Zulässigkeit und die Gültigkeit am Ausstellungsdatum im Einzelfall.</p>' +
-      '<datalist id="kfo-additional-catalog">' + courseServices.map(item => '<option value="' + esc(item.code) + '">' + esc((item.short || 'BEMA ' + item.code) + ' · BEMA-Teil ' + item.part) + '</option>').join('') + '</datalist>' +
+      '<datalist id="kfo-additional-catalog">' + courseServices.map(item => '<option value="' + esc(item.code) + '">' + esc((item.short || 'BEMA ' + item.code) + ' · BEMA-Teil ' + item.part + (['1','2'].includes(String(item.part)) ? ' · nur bei KFO-Bezug' : '')) + '</option>').join('') + '</datalist>' +
       '<div data-kfo-additional-service-fields><div data-kfo-additional-services>' + existing.map(serviceRow).join('') + '</div><button type="button" class="btn" data-kfo-additional-add>Leistung hinzufügen</button></div>' +
       '<p data-kfo-cost-only-hint>Bei ausschließlichen Material- und Laborkosten sind ein positiver Betrag und eine aussagekräftige Erläuterung erforderlich.</p></section>' +
     grid(input('labor','Gesamte Material- und Laborkosten in Euro (optional)',previous?.laborCents != null ? (previous.laborCents / 100).toFixed(2) : '','number') +
@@ -9463,7 +9464,7 @@ async function kfoAdditionalForm(id,previousId = '') {
         ...(previous ? {previousId,correctionEvidence} : {})});
       success('KFO-Testmitteilung erstellt.');
       return () => go('ebz/' + saved.id);
-    });
+    },{focusErrors:true});
   const form = dialog.querySelector('form'),list = form.querySelector('[data-kfo-additional-services]'),add = form.querySelector('[data-kfo-additional-add]');
   form.elements.synthetic.required = true;
   form.elements.explanation.maxLength = 600;
@@ -9530,7 +9531,7 @@ async function kfoCourseForm(id,previousId = '') {
         reasons,explanation:values.explanation.trim(),...(previous ? {previousId,correctionEvidence} : {})});
       success('KFO-Testmitteilung erstellt.');
       return () => go('ebz/' + saved.id);
-    });
+    },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.synthetic.required = true;
   form.elements.explanation.maxLength = 600;
@@ -9569,7 +9570,7 @@ async function kfoResumptionForm(id) {
         ...(late ? {exceptionEvidence} : {})});
       success(saved.existing ? 'Diese Testmitteilung ist bereits vorhanden.' : 'Wiederaufnahme-Testmitteilung erstellt.');
       return () => go('ebz/' + saved.id);
-    });
+    },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.goalReachable.required = form.elements.synthetic.required = true;
   form.elements.eventDate.min = eligible.abandonmentSentOn;
@@ -9618,7 +9619,7 @@ async function kfoEndingForm(id,kind) {
         ...(abandoned ? {reasons,...(explanation ? {explanation} : {})} : {})});
       success(saved.existing ? 'Diese Testmitteilung ist bereits vorhanden.' : 'KFO-Testmitteilung erstellt.');
       return () => go('ebz/' + saved.id);
-    });
+    },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.synthetic.required = true;
   form.elements.eventDate.min = endingEligible.basisApprovedOn;
@@ -9808,7 +9809,7 @@ async function kfoPlanForm(caseId,id = '',followupKind = '') {
         await api('/kfo/cases/' + kase.id + '/plans','POST',{...payload,caseVersion:kase.version});
       success('KFO-Plan gespeichert.');
       return () => go('record/' + saved.id);
-    });
+    },{focusErrors:true});
   const form = dialog.querySelector('form');
   if (!followup) form.elements.kigConfirmed.required = true;
   form.elements.kigEvidence.maxLength = 1500;
@@ -9964,7 +9965,7 @@ async function ebzKfoForm(id) {
         synthetic:form.elements.synthetic.checked,patientAgreement:form.elements.patientAgreement.checked});
       success(saved.existing ? 'Diese Testdatei ist bereits vorhanden.' : 'KFO-Testdatei erstellt.');
       return () => go('ebz/' + saved.id);
-    });
+    },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.synthetic.required = form.elements.patientAgreement.required = true;
   if (originalParties) for (const name of ['payerId','replacementNumber','billingNumber','dentistNumber']) form.elements[name].readOnly = true;

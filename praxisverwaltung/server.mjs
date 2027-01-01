@@ -9207,6 +9207,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(billingCase.patient === row.patient,'Der KFO-Behandlungsplan gehört zu einer anderen Akte.',409);
     return {row,billingCase};
   }
+  function kfoTestReview(plan,billingCase,patient,practice) {
+    const {first,last,birth,street,city,insurance,payer,member} = patient.details;
+    const values = {
+      patient:{first,last,birth,street,city},
+      payer:{name:billingCase.data.payer || payer,member:billingCase.data.member || member,ik:billingCase.data.ik},
+      practice:{street:practice.street,city:practice.city,email:practice.email},
+    };
+    const key = sha(JSON.stringify([plan.id,plan.version,billingCase.id,billingCase.version,insurance,values]));
+    return {...values,key};
+  }
   function kfoRegularEligibility(patient,date,plannedStart) {
     check(patient.details.insurance === 'Gesetzlich','Für diesen KFO-Regelfall ist eine gesetzliche Versicherung erforderlich.',422);
     const birth = day(patient.details.birth,'Geburtsdatum');
@@ -9251,7 +9261,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const applications = all(ebzSummary + " WHERE e.plan=? AND e.message_type='KFO' ORDER BY e.rowid DESC",plan.id)
       .map(entry => ({...entry,response:latestTestAnswer(entry.id)}));
     audit(account.id,'kfo.plan.read',plan.id);
-    return {plan,applications,initialBlocked:kfoTestState(billingCase.id).blocked};
+    const initialBlocked = kfoTestState(billingCase.id).blocked;
+    const testReview = initialBlocked ? null : kfoTestReview(plan,billingCase,readPatient(plan.patient),profile());
+    return {plan,applications,initialBlocked,testReview};
   });
   route('PUT', /^\/api\/kfo\/plans\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -9266,14 +9278,18 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const {row:source,billingCase} = kfoPlanAccess(account,match[1]);
       check(source.version === input.version,'Der KFO-Behandlungsplan wurde zwischenzeitlich geändert.',409);
-      check(!billingCase.data.ik || billingCase.data.ik === input.payerId,'Das Haupt-IK stimmt nicht mit dem KFO-Abrechnungsfall überein.',422);
       const patient = readPatient(source.patient);
+      const practice = profile();
+      const review = kfoTestReview(source,billingCase,patient,practice);
+      check(input.reviewKey === review.key,
+        'Die Testdaten wurden noch nicht geprüft oder zwischenzeitlich geändert. Öffnen Sie die Datenübersicht erneut.',409);
+      check(!review.payer.ik || review.payer.ik === input.payerId,'Das Haupt-IK stimmt nicht mit dem KFO-Abrechnungsfall überein.',422);
       const issue = day(input.issueDate,'Ausstellungsdatum des KFO-Testantrags');
       kfoRegularEligibility(patient,source.data.date,source.data.plannedStart);
       check(issue >= source.data.date && issue <= source.data.plannedStart,
         'Stellen Sie den KFO-Testantrag zwischen Befunddatum und geplantem Behandlungsbeginn aus.',422);
-      const details = {...patient.details,payer:billingCase.data.payer || patient.details.payer,member:billingCase.data.member || patient.details.member};
-      const artifact = buildEbzTestKfo({source,patient:{...patient,details},practice:profile(),input});
+      const details = {...patient.details,payer:review.payer.name,member:review.payer.member};
+      const artifact = buildEbzTestKfo({source,patient:{...patient,details},practice,input});
       check(artifact.submissionDate <= source.data.plannedStart,'Der simulierte KFO-Erstantrag liegt nach dem geplanten Behandlungsbeginn.',422);
       const {blocked,failed,retryDate} = kfoTestState(billingCase.id);
       const content = xml => xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')

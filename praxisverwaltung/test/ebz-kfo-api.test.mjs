@@ -56,9 +56,9 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     dentistNumber:'000000191',dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',
     practicePhone:'030 000000',patientStreet:'Musterweg',patientHouse:'2',patientPostal:'10115',
     patientCity:'Berlin',country:'D',insuredType:'1',personGroup:'00'};
-  const response = (order,schema,date,quarter,code,decision) => '<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0"' +
+  const response = (order,schema,date,quarter,code,decision,time='10:00:00') => '<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0"' +
     ' xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0" ik_krankenkasse="100000001"' +
-    ' erstellungsdatum="' + date.replaceAll('-','') + '" erstellungszeit="10:00:00" verfahrenskennzeichen="TEBZ0"' +
+    ' erstellungsdatum="' + date.replaceAll('-','') + '" erstellungszeit="' + time + '" verfahrenskennzeichen="TEBZ0"' +
     ' logische_version="' + schema + '" nachrichtentyp="ANW"><Antwort><r:Verarbeitungskennzeichen>' + code +
     '</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>' + order + '</r:Antragsnummer_Mitteilungsnummer>' +
     '<r:Antwortkennzeichen>' + decision + '</r:Antwortkennzeichen><r:Datum_der_Entscheidung>' + date.replaceAll('-','') +
@@ -106,7 +106,7 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     const retainerPlan = await call(plansPath,{...form,title:'Fiktiver Retainerplan',
       clinical:{...clinical,lowerKig:'E3',devices:['17'],services:[{code:'126a',count:6},{code:'127a',count:1}]}});
     const retainer = await call('ebz/kfo/' + retainerPlan.id,{...common,version:retainerPlan.version,
-      issueDate:date,submissionDate:date});
+      issueDate:date,submissionDate:date,reviewKey:(await call('kfo/plans/' + retainerPlan.id)).testReview.key});
     const retainerXml = await call('ebz/' + retainer.id + '/download');
     assert.match(retainerXml,/<kfoa:Geraetekennzeichen>17<\/kfoa:Geraetekennzeichen>/);
     assert.match(retainerXml,/<kfoa:Gebuehrennummer_BEMA>126a<\/kfoa:Gebuehrennummer_BEMA><kfoa:Anzahl>6<\/kfoa:Anzahl>/);
@@ -123,8 +123,17 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     await call(plansPath,{...form,plannedStart:'2030-01-05'},422);
     const plan = await call(plansPath,form);
     const path = 'ebz/kfo/' + plan.id;
-    const input = {...common,version:plan.version,issueDate:date,submissionDate:date};
+    const firstReview = (await call('kfo/plans/' + plan.id)).testReview;
+    assert.equal(firstReview.payer.name,'Musterkasse');
+    await call('gkv/cases/' + kase.id,{...kase.data,version:kase.version,payer:'Berichtigte fiktive Krankenkasse'},200,team,'PUT');
+    await call(path,{...common,version:plan.version,issueDate:date,submissionDate:date,reviewKey:firstReview.key},409);
+    const {testReview:{key:reviewKey,payer:reviewedPayer}} = await call('kfo/plans/' + plan.id);
+    assert.equal(reviewedPayer.name,'Berichtigte fiktive Krankenkasse');
+    assert.notEqual(reviewKey,firstReview.key);
+    const input = {...common,version:plan.version,issueDate:date,submissionDate:date,reviewKey};
     await call(path,input,403,portal);
+    await call(path,{...input,reviewKey:undefined},409);
+    await call(path,{...input,reviewKey:'veraltet'},409);
     await call(path,{...input,version:plan.version+1},409);
     await call(path,{...input,synthetic:false},400);
     const [saved,repeat] = await Promise.all([call(path,input),call(path,input)]);
@@ -134,6 +143,7 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     assert.match(saved.orderNumber,/^030000001\d{4}KF[A-Za-z0-9]{15}$/);
     const xml = await call('ebz/' + saved.id + '/download');
     assert.match(xml,/nachrichtentyp="KFO"/);
+    assert.match(xml,/Berichtigte fiktive Krankenkasse/);
     assert.match(xml,/<kfo:Verarbeitungskennzeichen>10<\/kfo:Verarbeitungskennzeichen>/);
     assert.match(xml,/<kfo:Art_des_Behandlungsplans>03<\/kfo:Art_des_Behandlungsplans>/);
     assert.match(xml,/<kfoa:Krankenkassenwechsel_Behandlerwechsel>0<\/kfoa:Krankenkassenwechsel_Behandlerwechsel>/);
@@ -155,8 +165,12 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
       date,synthetic:true,messageId:'kfo-first-' + schema + '@praxis.invalid',reference:'Fiktive Übergabe',
     });
     const ebzQuarter = quarter.replace('-Q','-');
+    await call('ebz/replies',response(saved.orderNumber,schema,date,ebzQuarter,'25','1'),422);
     assert.equal((await call('ebz/replies',response(saved.orderNumber,schema,date,ebzQuarter,'10','1'))).entry,saved.id);
-    assert.deepEqual((await call('ebz/' + saved.id)).replies[0].message.kfoApproval,{percent:80,fromQuarter:ebzQuarter});
+    await call('ebz/replies',response(saved.orderNumber,schema,date,ebzQuarter,'25','1','09:00:00'),422);
+    const changed = response(saved.orderNumber,schema,date,ebzQuarter,'25','1','11:00:00').replace('Zuschuss_KFO>80','Zuschuss_KFO>90');
+    assert.equal((await call('ebz/replies',changed)).entry,saved.id);
+    assert.deepEqual((await call('ebz/' + saved.id)).replies[0].message.kfoApproval,{percent:90,fromQuarter:ebzQuarter});
     const updated = await call('kfo/plans/' + plan.id,{...form,version:plan.version,title:'Überarbeiteter fiktiver KFO-Plan'},200,team,'PUT');
     assert.equal(updated.version,plan.version+1);
     await call(path,{...input,version:updated.version},409);
@@ -177,7 +191,8 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
   const plan = await call('kfo/cases/' + kase.id + '/plans',{caseVersion:kase.version,title:'Fiktiver Fehlerplan',date,
     plannedStart:date,kigEvidence:'Fiktiv dokumentierter KIG-E3-Messbefund',clinical});
   const path = 'ebz/kfo/' + plan.id;
-  const input = {...common,version:plan.version,issueDate:date,submissionDate:date};
+  const input = {...common,version:plan.version,issueDate:date,submissionDate:date,
+    reviewKey:(await call('kfo/plans/' + plan.id)).testReview.key};
   const failed = await call(path,input);
   await call('ebz/' + failed.id + '/test-dispatches',{
     date,synthetic:true,messageId:'kfo-feh@praxis.invalid',reference:'Fiktive Übergabe',
@@ -192,4 +207,15 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
   const retry = await call(path,input);
   assert.notEqual(retry.id,failed.id);
   assert.notEqual(retry.orderNumber,failed.orderNumber);
+  await call('ebz/' + retry.id + '/test-dispatches',{
+    date,synthetic:true,messageId:'kfo-retry@praxis.invalid',reference:'Fiktive Übergabe',
+  });
+  const withoutGrant = response(retry.orderNumber,'3.0.0',date,'2027-1','10','2')
+    .replace(/<r:Angaben_zur_Bewilligung_von_KFO>.*?<\/r:Angaben_zur_Bewilligung_von_KFO>/,'');
+  await call('ebz/replies',withoutGrant,422);
+  await call('ebz/replies',response(retry.orderNumber,'3.0.0',date,'2027-1','25','1','11:00:00'),422);
+  const rejected = withoutGrant.replace('<r:Antwortkennzeichen>2</r:Antwortkennzeichen>',
+    '<r:Antwortkennzeichen>0</r:Antwortkennzeichen><r:Begruendungen><r:Begruendung>02</r:Begruendung></r:Begruendungen>');
+  assert.equal((await call('ebz/replies',rejected)).entry,retry.id);
+  await call('ebz/replies',response(retry.orderNumber,'3.0.0',date,'2027-1','25','1','11:00:00'),422);
 });

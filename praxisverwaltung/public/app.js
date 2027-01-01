@@ -8294,6 +8294,7 @@ async function kfoPlanView(id) {
     pageHead(d.title,'KFO-Behandlungsplan · Fassung ' + plan.version,
       clinical() && !state.recovery ? button('Plan bearbeiten','kfo-plan-edit:' + id,'edit') +
         (!initialBlocked ? button('KFO-Testantrag erstellen','ebz-kfo:' + id,'file','primary') : '') : '') +
+    '<p class="panel-copy">Aus dieser Planfassung kann ein lokaler, unsignierter EBZ-Testantrag mit ausschließlich fiktiven Daten erstellt werden. Er wird nicht übermittelt.</p>' +
     (initialBlocked ? '<p class="panel-copy">Nach Testübergabe oder Rückmeldung ist ein weiterer Erstantrag gesperrt. Eine Änderung benötigt einen eigenen Ablauf.</p>' : '') +
     panel('Behandlungsplanung',renderKfoPlan(d),button('Planfassungen ansehen','history:' + id,'clock')) +
     ebzApplications(applications,plan.version,'Planfassung','KFO-Testanträge');
@@ -8508,26 +8509,36 @@ async function kfoPlanForm(caseId,id = '') {
   for (const suffix of ['1','2','3','4','extra3']) form.elements['lower120' + suffix].addEventListener('change',sync120);
 }
 async function ebzKfoForm(id) {
-  const {plan,initialBlocked} = await api('/kfo/plans/' + id);
+  const {plan,initialBlocked,testReview} = await api('/kfo/plans/' + id);
   if (initialBlocked) throw new Error('Ein weiterer KFO-Erstantrag ist nach Testübergabe oder Rückmeldung gesperrt.');
-  const [kase,person,practice] = await Promise.all([api('/records/' + plan.data.caseId),api('/patients/' + plan.patient),api('/profile')]);
+  const {patient,payer,practice} = testReview;
   const city = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
-  const [patientPostal,patientCity] = city(person.details.city), [practicePostal,practiceCity] = city(practice.city);
-  const street = String(person.details.street || '').match(/^(.*)\s+(\d\S*)$/);
+  const [patientPostal,patientCity] = city(patient.city), [practicePostal,practiceCity] = city(practice.city);
+  const street = String(patient.street || '').match(/^(.*)\s+(\d\S*)$/);
+  const defaultSubmission = [state.today,plan.data.plannedStart].sort()[0];
   modal('EBZ-Testantrag für Kieferorthopädie','<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten. Es erfolgt keine Übermittlung.</p>' +
-    '<p>Planfassung ' + esc(plan.version) + ' · Gleiche Eingaben öffnen eine bereits erstellte Testdatei.</p>' + grid(
-      input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true) + input('issueDate','Ausstellungsdatum des Testantrags',plan.data.date,'date',true) +
-      input('payerId','Haupt-IK der fiktiven Krankenkasse',kase.data.ik || '','text',true) + input('replacementNumber','Ersatznummer, falls keine KVNR vorliegt') +
+    '<p>Planfassung ' + esc(plan.version) + ' · Gleiche Eingaben öffnen eine bereits erstellte Testdatei.</p>' +
+    '<section class="plan-part"><h3>Fest übernommene Angaben prüfen</h3><p>Diese Angaben stammen aus dem Kassenfall, der Patientenakte und dem Praxisprofil und werden in die Testdatei übernommen. Prüfen Sie, ob alle Werte fiktiv sind. Ändern Sie sie gegebenenfalls an ihrer Quelle, bevor Sie den Testantrag erstellen.</p>' +
+      detailList([['Vorname und Nachname', [patient.first,patient.last].filter(Boolean).join(' ')],['Geburtsdatum',displayDate(patient.birth)],
+        ['Krankenkasse',payer.name],['Versichertennummer',payer.member || 'Nicht hinterlegt'],
+        ['Praxisstraße und Hausnummer',practice.street],['Praxis-E-Mail',practice.email || 'Nicht hinterlegt']]) +
+      '<p>Wenn Sie unten eine Ersatznummer angeben, wird diese statt der angezeigten Versichertennummer verwendet.</p></section>' +
+    '<section class="plan-part"><h3>Datum und ergänzende Testangaben</h3><p>Das Ausstellungsdatum liegt zwischen dem Befunddatum ' + esc(displayDate(plan.data.date)) +
+      ' und dem geplanten Behandlungsbeginn ' + esc(displayDate(plan.data.plannedStart)) + '. Das simulierte Erstellungsdatum der Datei liegt frühestens am Ausstellungsdatum und am 01.04.2026, spätestens am geplanten Behandlungsbeginn.</p>' +
+    (plan.data.plannedStart < '2026-04-01' ? '<p>Für diesen geplanten Beginn steht kein unterstütztes Erstellungsdatum zur Verfügung. Prüfen Sie den Plan.</p>' : '') +
+    '<p>Die vorbelegte Patientenanschrift und der Praxisort können für den Test angepasst werden. Das Haupt-IK stammt aus dem Kassenfall und muss mit dessen Angabe übereinstimmen, sofern dort eines hinterlegt ist.</p>' + grid(
+      input('submissionDate','Simuliertes Erstellungsdatum der Datei',defaultSubmission,'date',true) + input('issueDate','Ausstellungsdatum des Testantrags',plan.data.date,'date',true) +
+      input('payerId','Haupt-IK der fiktiven Krankenkasse',payer.ik || '','text',true) + input('replacementNumber','Ersatznummer statt der angezeigten Versichertennummer (optional)') +
       select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
-      select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') + input('patientStreet','Straße',street?.[1] || person.details.street,'text',true) +
+      select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') + input('patientStreet','Straße',street?.[1] || patient.street,'text',true) +
       input('patientHouse','Hausnummer',street?.[2]) + input('patientPostal','Postleitzahl',patientPostal,'text',true) + input('patientCity','Ort',patientCity,'text',true) +
       input('country','Ländercode DEÜV','D','text',true) + input('cardDate','Karteneinlesedatum','','date') +
       input('billingNumber','Fiktive Abrechnungsnummer','','text',true) + input('dentistNumber','Fiktive Zahnarztnummer','','text',true) +
-      input('dentistName','Name der Zahnärztin oder des Zahnarztes',state.account.name,'text',true) + input('practicePhone','Telefon','','tel') +
-      input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) + input('practiceCity','Praxisort',practiceCity,'text',true)) +
+      input('dentistName','Fiktiver Name der Zahnärztin oder des Zahnarztes','','text',true) + input('practicePhone','Telefon','','tel') +
+      input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) + input('practiceCity','Praxisort',practiceCity,'text',true)) + '</section>' +
     boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
     'Testdatei erstellen',async form => {
-      const saved = await api('/ebz/kfo/' + id,'POST',{...serialize(form),version:plan.version,
+      const saved = await api('/ebz/kfo/' + id,'POST',{...serialize(form),version:plan.version,reviewKey:testReview.key,
         synthetic:form.elements.synthetic.checked,patientAgreement:form.elements.patientAgreement.checked});
       success(saved.existing ? 'Diese Testdatei ist bereits vorhanden.' : 'KFO-Testdatei erstellt.');
       return () => go('ebz/' + saved.id);
@@ -8537,6 +8548,8 @@ async function ebzKfoForm(id) {
   form.elements.issueDate.min = plan.data.date;
   form.elements.issueDate.max = plan.data.plannedStart;
   form.elements.submissionDate.max = plan.data.plannedStart;
+  const syncSubmissionMin = () => { form.elements.submissionDate.min = [form.elements.issueDate.value,'2026-04-01'].sort().at(-1); };
+  form.elements.issueDate.addEventListener('change',syncSubmissionMin); syncSubmissionMin();
 }
 async function ebzKbForm(id,kbr = false,original = '') {
   const [row,previous] = await Promise.all([api('/records/' + id),original ? api('/ebz/' + original) : null]);

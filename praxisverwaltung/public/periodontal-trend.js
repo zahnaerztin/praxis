@@ -17,6 +17,25 @@ export function periodontalBefore(older,newer) {
     Boolean(newer.examinationTime) && older.examinationTime < newer.examinationTime);
 }
 
+export function selectPeriodontalTrend(records,currentId,baselineId) {
+  const current = currentId ? records.find(row => row.id === currentId) : records[0];
+  if (currentId && !current) throw new Error('Die gewählte spätere PAR-Erhebung wurde nicht gefunden.');
+  const earlier = current ? records.filter(row => periodontalBefore(row.data,current.data)) : [];
+  const baseline = baselineId ? earlier.find(row => row.id === baselineId) : earlier[0];
+  if (baselineId && !baseline) throw new Error('Die gewählte frühere PAR-Erhebung ist nicht verfügbar oder nicht eindeutig früher.');
+  return {current,earlier,baseline};
+}
+
+export function documentedPeriodontalTrend(patient,id,version,comparison) {
+  const current = comparison?.observation;
+  if (!Number.isSafeInteger(version) || version < 1 || !current || current.id !== id || current.patient !== patient ||
+      current.version !== version || !current.data?.baselineId || current.data.baselineId !== comparison?.id ||
+      current.data.baselineVersion !== comparison.version || !comparison.data || !periodontalBefore(comparison.data,current.data)) {
+    throw new Error('Der dokumentierte PAR-Vergleich ist in dieser Fassung nicht verfügbar.');
+  }
+  return {current,baseline:comparison};
+}
+
 export function comparePeriodontalExams(older,newer,scope = 'all') {
   const before = new Map(older.teeth.map(entry => [entry.tooth,entry]));
   const after = new Map(newer.teeth.map(entry => [entry.tooth,entry]));

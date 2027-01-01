@@ -1,6 +1,6 @@
 import { permanentArches } from './odontogram.js';
 import { periodontalChartFinding,periodontalComparableStatus,periodontalSites as parSites } from './periodontal-sites.js';
-import { comparePeriodontalExams,periodontalBefore } from './periodontal-trend.js';
+import { comparePeriodontalExams,documentedPeriodontalTrend,periodontalBefore,selectPeriodontalTrend } from './periodontal-trend.js';
 import { anamnesisGroups,anamnesisOptions,anamnesisQuestions } from './anamnesis-fields.js';
 import { byExamination,chartFinding,dentalSnapshot,surfaceFindings,surfaceHasRestoration,surfaceLabel,surfaceMark,surfaceRestorations,
   toothDifferences,toothFindings,toothPositions,toothStatuses,toothSurfacePositions,toothSurfaces } from './tooth-findings.js';
@@ -5520,7 +5520,7 @@ const parDeltaLabel = delta => (delta > 0 ? '+' : '') + delta + ' mm';
 function parTrendTooth(rows,tooth,selectedSite) {
   const entries = rows.map(row => ({row,entry:row.data.teeth.find(value => value.tooth === tooth)}));
   return '<h3>Verlauf für ' + esc(tooth) + '</h3>' + table(['Untersuchung','Zahnstatus',...parSites.map(([key]) => key),'Lockerung / Furkation'],
-    entries.map(({row,entry}) => [link(parExamLabel(row),'record/' + row.id,'file','quiet'),esc(entry?.status || 'Ohne Eintrag'),
+    entries.map(({row,entry}) => [button(parExamLabel(row),'letter-source:' + row.id + ':' + row.version,'file','quiet'),esc(entry?.status || 'Ohne Eintrag'),
       ...parSites.map(([key]) => {
         const measurement = entry?.sites?.[key];
         const value = measurement ? measurement.depth + ' mm' + (measurement.bleeding ? ' *' : '') : '–';
@@ -5553,37 +5553,51 @@ function parTrendTable(result) {
   }),'Für diese Auswahl sind keine Messstellen vorhanden.');
 }
 async function parTrendView(patient,currentId,baselineId,rawScope) {
-  const [person,records] = await Promise.all([api('/patients/' + patient),list('parstatus',patient)]);
+  const boundMatch = /^bound-([1-9]\d*)$/.exec(baselineId || '');
+  if ((baselineId || '').startsWith('bound-') && !boundMatch) throw new Error('Die gewählte PAR-Fassung ist ungültig.');
+  if (rawScope && !parTrendScopes.some(([key]) => key === rawScope)) throw new Error('Die gewählte Messstellenauswahl ist ungültig.');
+  const boundVersion = boundMatch ? Number(boundMatch[1]) : null;
+  if (boundMatch && !Number.isSafeInteger(boundVersion)) throw new Error('Die gewählte PAR-Fassung ist ungültig.');
+  const [person,records,comparison] = await Promise.all([api('/patients/' + patient),
+    boundMatch ? [] : list('parstatus',patient),
+    boundMatch ? api('/periodontal/' + currentId + '/comparison?version=' + boundVersion) : null]);
   const ordered = [...records].sort((a,b) => (b.data.date + (b.data.examinationTime || '')).localeCompare(a.data.date + (a.data.examinationTime || '')));
-  const scope = parTrendScopes.some(([key]) => key === rawScope) ? rawScope : 'all';
-  const current = ordered.find(row => row.id === currentId) || ordered[0];
-  const earlier = current ? ordered.filter(row => periodontalBefore(row.data,current.data)) : [];
-  const baseline = earlier.find(row => row.id === baselineId) || earlier[0];
+  const scope = rawScope || 'all';
+  const selected = boundMatch ? documentedPeriodontalTrend(patient,currentId,boundVersion,comparison) :
+    selectPeriodontalTrend(ordered,currentId,baselineId);
+  const {current,baseline,earlier = []} = selected;
+  const trendRows = boundMatch ? [current,baseline] : ordered;
   const back = '<a class="text-link back" href="#patient/' + patient + '/par">‹ Parodontalstatus der Patientenakte</a>';
   if (!current) return back + pageHead('PAR-Verlaufsvergleich',person.name) + empty('Es liegen noch keine PAR-Erhebungen vor.');
-  const control = '<form class="panel-copy" data-par-trend-form="' + patient + '" data-exams="' +
+  const control = boundMatch ? '<div class="panel-copy">' +
+    detailList([['Frühere Erhebung',parExamLabel(baseline)],['Spätere Erhebung',parExamLabel(current)]]) +
+    '<form data-par-bound-form="' + esc(patient) + '" data-current="' + esc(currentId) + '" data-version="' + boundVersion + '">' +
+    select('scope','Messstellen anzeigen',parTrendScopes,scope) +
+    '<div class="actions"><button type="submit" class="btn primary">Vergleich anzeigen</button>' +
+    link('Aktuelle Erhebungen frei vergleichen','par-trend/' + patient + '/' + currentId,'file') + '</div></form></div>' :
+    '<form class="panel-copy" data-par-trend-form="' + patient + '" data-exams="' +
     esc(JSON.stringify(ordered.map(row => ({id:row.id,date:row.data.date,examinationTime:row.data.examinationTime,label:parExamLabel(row)})))) + '">' +
     grid(select('current','Spätere Erhebung',ordered.map(row => [row.id,parExamLabel(row)]),current.id) +
       select('baseline','Frühere Erhebung',earlier.length ? earlier.map(row => [row.id,parExamLabel(row)]) : [['','Keine zeitlich frühere Erhebung']],baseline?.id || '') +
       select('scope','Messstellen anzeigen',parTrendScopes,scope)) +
     '<div class="actions"><button type="submit" class="btn primary"' + (baseline ? '' : ' disabled') + '>Vergleich anzeigen</button></div></form>';
   const heading = back + pageHead('PAR-Verlaufsvergleich',person.name,baseline ? button('Vergleich drucken','print','file') : '') +
-    panel('Untersuchungen auswählen',control);
+    panel(boundMatch ? 'Fest dokumentierter Vergleich' : 'Aktuelle Erhebungen frei vergleichen',control);
   if (!baseline) return heading + empty('Für diese Erhebung liegt kein eindeutig früherer Befund vor.');
   const result = comparePeriodontalExams(baseline.data,current.data,scope);
   const chartRows = result.rows.filter(row => row.baselineCount || row.currentCount);
   const chartState = new Map(chartRows.map(row => [row.tooth,periodontalChartFinding(
     row.current && {...row.current,sites:row.currentCount ? row.current.sites : {}},
     row.baselineCount && !row.changedStatus ? row.baseline : undefined)]));
-  const selected = chartRows.find(row => row.sites.some(site => site.paired))?.tooth || chartRows[0]?.tooth;
-  return heading + (selected ? panel('Messstellen im Zahnschema',
-    '<dental-chart periodontal data-par-trend-chart data-chart-selected="' + esc(selected) + '" data-chart-states="' +
+  const selectedTooth = chartRows.find(row => row.sites.some(site => site.paired))?.tooth || chartRows[0]?.tooth;
+  return heading + (selectedTooth ? panel('Messstellen im Zahnschema',
+    '<dental-chart periodontal data-par-trend-chart data-chart-selected="' + esc(selectedTooth) + '" data-chart-states="' +
     esc(JSON.stringify([...chartState])) + '"></dental-chart><div class="panel-copy" data-par-trend-tooth data-exams="' +
-    esc(JSON.stringify(ordered)) + '">' + parTrendTooth(ordered,selected,'') + '</div>') : '') +
+    esc(JSON.stringify(trendRows)) + '">' + parTrendTooth(trendRows,selectedTooth,'') + '</div>') : '') +
     '<section class="invoice-print par-print"><h2>PAR-Verlaufsvergleich</h2><p>' + esc(person.name) + '</p>' +
-    detailList([['Frühere Erhebung',parExamLabel(baseline)],['Spätere Erhebung',parExamLabel(current)],
+    detailList([['Art des Vergleichs',boundMatch ? 'Fest dokumentierte Befundfassungen' : 'Frei gewählte aktuelle Befundfassungen'],['Frühere Erhebung',parExamLabel(baseline)],['Spätere Erhebung',parExamLabel(current)],
       ['Auswahl',parTrendScopes.find(([key]) => key === scope)[1]]]) +
-    '<p>Verglichen werden dieselbe FDI-Position und Messstelle bei gleichem Zahn- oder Implantatstatus. Der Vergleich verwendet die oben genannten aktuellen Befundfassungen.</p>' +
+    '<p>Verglichen werden dieselbe FDI-Position und Messstelle bei gleichem Zahn- oder Implantatstatus. Der Vergleich verwendet die oben genannten Befundfassungen.</p>' +
     parTrendTable(result) + '</section>';
 }
 function renderPar(d,comparison) {
@@ -5615,7 +5629,7 @@ function renderPar(d,comparison) {
 async function parView(row) {
   const d = row.data;
   const [comparison,applications] = await Promise.all([
-    d.baselineId ? api('/periodontal/' + row.id + '/comparison') : null,
+    d.baselineId ? api('/periodontal/' + row.id + '/comparison?version=' + row.version) : null,
     api('/periodontal/' + row.id + '/test-applications'),
   ]);
   const parInitialBlocked = d.type === 'Erstbefund' && applications.some(entry => entry.par_initial_blocked);
@@ -5625,7 +5639,7 @@ async function parView(row) {
       button('Weitere Untersuchung erfassen','par-follow:' + row.id,'plus','primary') +
       (state.recovery ? '' : button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id,'clock')) +
       (state.recovery ? '' : button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + row.id,'file') + diagnosisStart(row)) +
-      link('Im Verlauf vergleichen','par-trend/' + row.patient + '/' + row.id + (d.baselineId ? '/' + d.baselineId : ''),'file') +
+      link('Im Verlauf vergleichen','par-trend/' + row.patient + '/' + row.id + (d.baselineId ? '/bound-' + row.version : ''),'file') +
       (d.type === 'Erstbefund' && !state.recovery && !parInitialBlocked ? button('PAR-Testantrag erstellen','ebz:' + row.id,'file') : '') +
       (d.type === 'Erstbefund' && !state.recovery && !pmbInitialBlocked ? button('PMB-Testanzeige erstellen','ebz-pmb:' + row.id,'file') : '') +
       (d.type === 'Erstbefund' ? button('UPT-Genehmigung erfassen','upt-approval-new:' + row.patient + ':' + row.id,'file') +
@@ -5634,7 +5648,7 @@ async function parView(row) {
       (d.type === 'UPT' ? button('UPT-Testverlängerung erstellen','ebz:' + row.id,'file') : '') +
       button('Berichtigen','par-edit:' + row.id,'edit') + button('Drucken / PDF','print','file')) +
     parObservationChart(d,comparison) + renderPar(d,comparison) + panel('Nachweise','<div class="panel-copy actions">' +
-      (comparison ? link('Aktuellen Vergleichsbefund öffnen','record/' + comparison.id,'plan') : '') +
+      (comparison ? button('Zugeordnete Vergleichsfassung öffnen','letter-source:' + comparison.id + ':' + comparison.version,'plan') : '') +
       (d.caseId ? link('PAR-Abrechnungsfall öffnen','gkvcase/' + d.caseId,'plan') : '') + '</div>' +
       (d.correction ? detailList([['Letzte Berichtigung',d.correction]]) : ''),
     button('Versionen anzeigen','history:' + row.id,'clock')) +
@@ -11930,6 +11944,7 @@ root.addEventListener('submit',async e => {
   const value = serialize(form);
   try {
     if (form.dataset.parTrendForm && value.baseline) go('par-trend/' + form.dataset.parTrendForm + '/' + value.current + '/' + value.baseline + '/' + value.scope);
+    if (form.dataset.parBoundForm) go('par-trend/' + form.dataset.parBoundForm + '/' + form.dataset.current + '/bound-' + form.dataset.version + '/' + value.scope);
     if (form.id === 'top-search' || form.id === 'patient-search') go('patients/' + encodeURIComponent(value.q || ''));
     if (form.getAttribute('id') === 'bank-invoice-search') go('bankcredit/' + value.id + '/' + encodeURIComponent(value.invoice.trim()));
     if (form.id === 'accounting-month') go('accounting/' + value.month);

@@ -315,7 +315,7 @@ Unter **Patientenakte → Parodontalstatus → PAR-Verlauf vergleichen** wählen
 
 Für den Vergleich zählt die Anwendung nur Messpaare an derselben FDI-Position und Messstelle mit unverändertem Zahn- oder Implantatstatus. Sie zeigt frühere und spätere Einzelmessungen ohne Gegenwert separat. Sondierungsblutungen werden vor und nach der Untersuchung auf Basis derselben Messpaare gezählt. Die Tabelle zeigt, an welchen Stellen sich Sondierungstiefe oder Blutungsstatus geändert haben. Die fachliche Befundevaluation verbleibt beim Behandlungsteam. [G-BA zur PAR-Richtlinie](https://www.g-ba.de/richtlinien/124/)
 
-Im **2D- und 3D-Zahnschema** können Sie aktuelle Tiefe, Tiefenänderung und Blutungsverlauf umschalten. Über eine Zahnposition öffnen Sie ihre Messwerte aus allen Erhebungen der Akte. **Vergleich drucken** gibt die gewählten Fassungen, die Messpaarzahlen und die Vergleichstabelle aus.
+Im **2D- und 3D-Zahnschema** können Sie aktuelle Tiefe, Tiefenänderung und Blutungsverlauf umschalten. Bei der freien Auswahl öffnen Sie über eine Zahnposition ihre Messwerte aus allen Erhebungen der Akte. Wählen Sie an einem Befund **Im Verlauf vergleichen**, um den darin dokumentierten Vergleich zu öffnen. Ansicht und Druck verwenden die zugeordneten Fassungen auch nach späteren Berichtigungen. **Aktuelle Erhebungen frei vergleichen** öffnet die Auswahl für einen neuen Vergleich. **Vergleich drucken** gibt die gewählten Fassungen, die Messpaarzahlen und die Vergleichstabelle aus.
 
 ### PAR-Erstantrag und Änderungsantrag als EBZ-Testdatei
 

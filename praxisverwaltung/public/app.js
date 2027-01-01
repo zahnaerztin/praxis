@@ -7214,20 +7214,27 @@ function hkpSignedFormPanel(plan,evidence) {
   }),'Für diese Planung ist noch kein unterschriebenes Formular in der Akte zugeordnet.','Unterschriebene HKP-Formulare');
   return panel('Unterschriebene Patienteninformation',rows,create);
 }
-function hkpAttachmentSelect(name,label,files) {
+const hkpAttachmentLabel = file => [file.data.title,file.data.filename,timestamp(file.created)].filter(Boolean).join(' · ');
+function hkpAttachmentSelect(name,label,files,upload = false) {
   return select(name,label,[['','Bitte auswählen'],...files.map(file => [file.id,
-    [file.data.title,file.data.filename,timestamp(file.created)].filter(Boolean).join(' · ')])],'') +
+    hkpAttachmentLabel(file)])],'') +
     '<div class="wide" data-hkp-file-preview hidden><p class="long-text" data-hkp-file-description aria-live="polite"></p>' +
-    '<a class="text-link" data-hkp-file-link target="_blank" rel="noopener noreferrer">Ausgewähltes PDF prüfen (neues Tab)</a></div>';
+    '<a class="text-link" data-hkp-file-link target="_blank" rel="noopener noreferrer">Ausgewähltes PDF prüfen (neues Tab)</a></div>' +
+    (upload ? '<details class="wide" data-hkp-file-upload' + (files.length ? '' : ' open') + '>' +
+      '<summary>Neues PDF in der Patientenakte ablegen</summary>' +
+      grid('<label>Titel in der Patientenakte<input type="text" data-hkp-upload-title maxlength="200" value="' + esc(label) + '"></label>' +
+        '<label>PDF-Datei bis 5 MiB<input type="file" data-hkp-upload-file accept="application/pdf,.pdf"></label>') +
+      '<button class="btn" type="button" data-hkp-upload-save>PDF ablegen und auswählen</button>' +
+      '<p class="form-error" role="alert" tabindex="-1" data-hkp-upload-error hidden></p></details>' : '');
 }
-function setupHkpAttachmentSelect(form,name,files,confirmation) {
+function setupHkpAttachmentSelect(form,name,files,{confirmation,patient,view} = {}) {
   const control = form.elements[name];
   const preview = form.querySelector('[data-hkp-file-preview]');
   const sync = () => {
     const file = files.find(item => item.id === control.value);
     preview.hidden = !file;
     if (!file) return;
-    preview.querySelector('[data-hkp-file-description]').textContent = [file.data.title,file.data.filename,timestamp(file.created)].filter(Boolean).join(' · ');
+    preview.querySelector('[data-hkp-file-description]').textContent = hkpAttachmentLabel(file);
     preview.querySelector('[data-hkp-file-link]').href = '/api/attachments/' + encodeURIComponent(file.id);
   };
   control.addEventListener('change',() => {
@@ -7235,19 +7242,51 @@ function setupHkpAttachmentSelect(form,name,files,confirmation) {
     sync();
   });
   sync();
-}
-function hkpMissingBillingPdf(title,label,patient,resume) {
-  modal(title,'<p>In dieser Patientenakte liegt noch kein PDF vor. Legen Sie den benötigten Nachweis ab. ' +
-    'Anschließend können Sie das Dokument auswählen und prüfen.</p>' +
-    grid(input('title','Titel in der Patientenakte',label,'text',true) + input('file','PDF-Datei bis 5 MiB','','file',true)),
-  'PDF in Patientenakte ablegen',async form => {
-    const {title,file} = serialize(form);
-    const pdf = await encodePdfFile(file);
-    if (!form.isConnected || !dialog.open) return keepDialogOpen;
-    await api('/records/attachment','POST',{patient,title,...pdf});
-    success('PDF in der Patientenakte abgelegt.');
-    return resume;
-  },{focusErrors:true});
+  if (!patient) return;
+  const upload = form.querySelector('[data-hkp-file-upload]');
+  const title = upload.querySelector('[data-hkp-upload-title]');
+  const file = upload.querySelector('[data-hkp-upload-file]');
+  const save = upload.querySelector('[data-hkp-upload-save]');
+  const error = upload.querySelector('[data-hkp-upload-error]');
+  const submit = form.querySelector('button[type="submit"]');
+  const pendingControls = [control,confirmation,title,file,save,submit];
+  title.addEventListener('keydown',event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    save.click();
+  });
+  save.addEventListener('click',async () => {
+    if (submit.disabled || !view.onOriginalView(form)) return;
+    const label = title.value.trim();
+    const selected = file.files[0];
+    error.hidden = true;
+    for (const field of pendingControls) field.disabled = true;
+    let focus;
+    try {
+      if (!label) throw new Error('Geben Sie einen Titel für das PDF ein.');
+      const pdf = await encodePdfFile(selected);
+      if (!view.onOriginalView(form)) return;
+      const saved = await api('/records/attachment','POST',{patient,title:label,...pdf});
+      if (!view.onOriginalView(form)) return;
+      files.push(saved);
+      control.add(new Option(hkpAttachmentLabel(saved),saved.id));
+      control.value = saved.id;
+      control.dispatchEvent(new Event('change',{bubbles:true}));
+      file.value = '';
+      upload.open = false;
+      focus = control;
+      success('PDF in der Patientenakte abgelegt. Prüfen Sie das ausgewählte Dokument.');
+    } catch (problem) {
+      if (!view.onOriginalView(form)) return;
+      upload.open = true;
+      error.textContent = problem.message;
+      error.hidden = false;
+      focus = error;
+    } finally {
+      for (const field of pendingControls) field.disabled = false;
+      focus?.focus();
+    }
+  });
 }
 async function hkpSignedForm(id) {
   const plan = await api('/records/' + id);
@@ -7546,6 +7585,7 @@ function renderHkpPartialReview(review) {
     '.</p>';
 }
 async function hkpPartialInvoiceForm(id,reviewId) {
+  const view = clinicalRecordFormContext();
   const [plan,reviews,starts] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/partial-review'),api('/hkp/' + id + '/treatment-start')]);
   const review = reviews.active;
   if (!review || review.id !== reviewId || review.data.plan.version !== plan.version) throw new Error('Der Abbruch-Prüfstand ist nicht mehr aktuell.');
@@ -7556,8 +7596,7 @@ async function hkpPartialInvoiceForm(id,reviewId) {
   const changedPayer = start.payer.id !== review.data.payer.id;
   const direct = plan.data.hkp.directBilling || plan.data.hkp.care === 'Andersartige Versorgung';
   const files = direct ? await list('attachment',plan.patient) : [];
-  if (direct && !files.length) return hkpMissingBillingPdf('Teilrechnung vorbereiten','Ausgefüllter Vordruck 3e',
-    plan.patient,() => hkpPartialInvoiceForm(id,reviewId));
+  if (!view.canOpen()) return;
   modal('Teilrechnung vorbereiten',
     '<p>Der Entwurf verwendet die geprüften Teilzuschüsse aus Prüfstand Fassung ' + esc(review.version) +
     '. Erfassen Sie anschließend die tatsächlich erbrachten Leistungen. ' + (direct ?
@@ -7566,21 +7605,23 @@ async function hkpPartialInvoiceForm(id,reviewId) {
     (changedPayer ? '<p>Die Kasse des Abbruchbescheids weicht von der Kasse beim Behandlungsbeginn ab. Prüfen Sie deren eigenständige Kostenübernahme und den Anspruchsnachweis.</p>' +
       area('coverageTransitionReference','Nachweis der Kostenübernahme und des Anspruchs bei der neuen Kasse','') +
       boolField('coverageTransitionConfirmed','Kassenwechsel, Anspruch und neue Kostenübernahme sind geprüft.') : '') +
-    (direct ? hkpAttachmentSelect('copy','Ausgefüllter Vordruck 3e',files) +
+    (direct ? hkpAttachmentSelect('copy','Ausgefüllter Vordruck 3e',files,true) +
       boolField('copyReviewed','Der Vordruck 3e ist zu dieser Teilabrechnung und Patientenakte geprüft.') : '') +
     boolField('confirmed','Abbruch, Bescheid und Abrechnungsweg sind fachlich geprüft.'),
     'Teilrechnungsentwurf anlegen',async form => {
+      view.checkView();
       const saved = await api('/hkp/' + id + '/partial-invoice','POST',{...serialize(form),version:plan.version,reviewVersion:review.version,
         confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed?.checked === true,
         coverageTransitionConfirmed:form.elements.coverageTransitionConfirmed?.checked === true});
+      if (!view.onOriginalView(form)) return;
       success('Teilrechnungsentwurf angelegt.');
-      go('record/' + saved.id);
-    });
+      return () => go('record/' + saved.id);
+    },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
   if (direct) {
     form.elements.copyReviewed.required = true;
-    setupHkpAttachmentSelect(form,'copy',files,form.elements.copyReviewed);
+    setupHkpAttachmentSelect(form,'copy',files,{confirmation:form.elements.copyReviewed,patient:plan.patient,view});
   }
   if (changedPayer) form.elements.coverageTransitionConfirmed.required = true;
 }
@@ -7604,6 +7645,7 @@ async function hkpPartialReviewRevoke(id,reviewId) {
 }
 
 async function hkpInvoiceForm(id) {
+  const view = clinicalRecordFormContext();
   const [plan,overview,starts] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions'),api('/hkp/' + id + '/treatment-start')]);
   const start = starts.active?.data;
   if (starts.problem) throw new Error(starts.problem);
@@ -7612,8 +7654,7 @@ async function hkpInvoiceForm(id) {
   if (!eligible.length) throw new Error('Für diese Planfassung fehlt ein zugeordneter vollständiger Bewilligungsbescheid.');
   const direct = plan.data.hkp.directBilling ?? (plan.data.hkp.care === 'Andersartige Versorgung');
   const files = direct ? await list('attachment',plan.patient) : [];
-  if (direct && !files.length) return hkpMissingBillingPdf('Direktabrechnung Zahnersatz vorbereiten','Ausgefüllter Vordruck 3e',
-    plan.patient,() => hkpInvoiceForm(id));
+  if (!view.canOpen()) return;
   modal(direct ? 'Direktabrechnung Zahnersatz vorbereiten' : 'Eigenanteilsrechnung Zahnersatz vorbereiten',
     '<p>' + esc(plan.data.title) + ' · Planfassung ' + esc(plan.version) + '</p>' +
     '<p>Dokumentierter Beginn für diese Planfassung: ' + esc(displayDate(start.date)) + ' · ' + esc(start.measure) + '.</p>' + grid(
@@ -7622,7 +7663,7 @@ async function hkpInvoiceForm(id) {
           (entry.decision.coverageEnd ? ' · Anspruch bis ' + displayDate(entry.decision.coverageEnd.validUntil) : ''),
       ])) + input('completed','Behandlungsabschluss',state.today,'date',true) +
       area('reference','Interner Nachweis des Behandlungsabschlusses','') +
-      (direct ? hkpAttachmentSelect('copy','Ausgefüllter Vordruck 3e',files) : '')) +
+      (direct ? hkpAttachmentSelect('copy','Ausgefüllter Vordruck 3e',files,true) : '')) +
     '<div data-hkp-coverage-transition><p>Die Rechnungskasse weicht von der Kasse beim Behandlungsbeginn ab. Prüfen Sie den Anspruch und deren eigenständige Kostenübernahme.</p>' +
       area('coverageTransitionReference','Nachweis der Kostenübernahme und des Anspruchs bei der neuen Kasse','') +
       boolField('coverageTransitionConfirmed','Kassenwechsel, Anspruch und neue Kostenübernahme sind geprüft.') + '</div>' +
@@ -7630,19 +7671,21 @@ async function hkpInvoiceForm(id) {
     '<p>Ergänzen Sie die tatsächlich erbrachten Leistungen im Rechnungsentwurf.</p>' +
     boolField('confirmed','Behandlungsabschluss, Bewilligungsbescheid und Abrechnungsweg sind geprüft.'),
     'Rechnungsentwurf anlegen',async form => {
+    view.checkView();
     const values = serialize(form);
     const [payer,version] = values.approval.split(':');
     const saved = await api('/hkp/' + id + '/invoice','POST',{...values,payer,payerVersion:Number(version),version:plan.version,
       confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed?.checked === true,
       coverageTransitionConfirmed:form.elements.coverageTransitionConfirmed.checked});
+    if (!view.onOriginalView(form)) return;
     success('Rechnungsentwurf zu Zahnersatz angelegt.');
-    go('record/' + saved.id);
-  });
+    return () => go('record/' + saved.id);
+  },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
   if (direct) {
     form.elements.copyReviewed.required = true;
-    setupHkpAttachmentSelect(form,'copy',files,form.elements.copyReviewed);
+    setupHkpAttachmentSelect(form,'copy',files,{confirmation:form.elements.copyReviewed,patient:plan.patient,view});
   }
   const syncTransition = () => {
     const changed = form.elements.approval.value.split(':')[0] !== start.payer.id;
@@ -9089,26 +9132,28 @@ async function hkpFeeReviewDetails(id,reviewId) {
 }
 
 async function hkpContinuationForm(id) {
+  const view = clinicalRecordFormContext();
   const [plan,context] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/continuation')]);
+  if (!view.canOpen()) return;
   if (context.existing) return go('record/' + context.existing);
   const files = await list('attachment',plan.patient);
-  if (!files.length) return hkpMissingBillingPdf('Folge-HKP nach Teilabrechnung','PDF-Nachweis der externen Teilabrechnung',
-    plan.patient,() => hkpContinuationForm(id));
+  if (!view.canOpen()) return;
   modal('Folge-HKP nach Teilabrechnung',
     '<p>Teilrechnung ' + esc(context.invoice.number) + '. Die externe Teilabrechnung muss bereits erfolgt und nachgewiesen sein. Danach erstellen Sie einen neuen HKP zur erneuten Kassenbewilligung.</p>' + grid(
-      hkpAttachmentSelect('evidence','PDF-Nachweis der externen Teilabrechnung',files) +
+      hkpAttachmentSelect('evidence','PDF-Nachweis der externen Teilabrechnung',files,true) +
       input('externalDate','Datum der externen Teilabrechnung',state.today,'date',true) +
       area('externalReference','Referenz und fachlicher Abgleich der externen Teilabrechnung','')) +
     boolField('confirmed','Die externe Teilabrechnung und der Nachweis sind für diese Teilrechnung geprüft.'),
     'Folge-HKP erfassen',async form => {
+      view.checkView();
       const values = serialize(form);
       if (!form.elements.confirmed.checked) throw new Error('Bestätigen Sie den Abgleich der externen Teilabrechnung.');
       return () => hkpForm(null,plan.patient,{...context,...values,origin:id,
         externalKind:context.invoice.mode === 'direct' ? 'Krankenkasse' : 'KZV'});
-    });
+    },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
-  setupHkpAttachmentSelect(form,'evidence',files,form.elements.confirmed);
+  setupHkpAttachmentSelect(form,'evidence',files,{confirmation:form.elements.confirmed,patient:plan.patient,view});
 }
 
 function hkpDraftFields(d,people,selectPatient,restLines) {

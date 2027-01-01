@@ -416,6 +416,10 @@ dialog::backdrop { background: #0c262386; }
 .dialog-heading { border-bottom: 1px solid var(--border); }
 .dialog-footer { justify-content: flex-end; border-top: 1px solid var(--border); }
 .dialog-content { padding: 16px 18px; }
+[data-hkp-file-upload] { margin: 8px 0 12px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; }
+[data-hkp-file-upload] summary { padding: 12px 0; cursor: pointer; font-weight: 600; }
+[data-hkp-file-upload][open] { padding-bottom: 12px; }
+[data-hkp-file-upload] .form-grid { margin-bottom: 12px; }
 .hkp-merge-section { min-width: 0; margin: 14px 0; padding: 12px; border: 1px solid var(--border); border-radius: 9px; }
 .hkp-merge-section legend { padding: 0 5px; font-weight: 650; }
 .hkp-merge-section summary { cursor: pointer; font-weight: 600; }

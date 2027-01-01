@@ -38,7 +38,7 @@ import { addCalendarMonths,berlinDocumentedBefore,berlinInstant } from './berlin
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
 import { estimateHkpSubsidy,hkpManualSubsidyRate,hkpSubsidyRateEditions } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
-import { bemaPartialPercentNote,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
+import { bemaPartialPercentNote,bemaPartialPercentOptions,isHkpProstheticTreatmentPosition,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
 import { hkpPatientFormLayoutIssues,hkpPatientFormPlanIssues,renderHkpPatientForm } from './hkp-patient-form.mjs';
 import { renderHkpPatientSupplement } from './hkp-patient-supplement.mjs';
 import { calculatePartialSubsidy } from './hkp-partial-subsidy.mjs';
@@ -6501,9 +6501,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Der dokumentierte Behandlungsbeginn liegt nach dem Abschluss oder Abbruch.',409);
     return start;
   }
-  function hkpInvoiceStart(plan,payerId,completed,input) {
+  function hkpCurrentTreatmentStart(plan,completed) {
     const start = hkpTreatmentStarts(plan).find(row => row.data.status === 'Aktiv' && row.data.plan.version === plan.version);
-    verifyHkpTreatmentStart(plan,start,completed);
+    return verifyHkpTreatmentStart(plan,start,completed);
+  }
+  function hkpInvoiceStart(plan,payerId,completed,input,start = hkpCurrentTreatmentStart(plan,completed)) {
     const different = start.data.payer.id !== payerId;
     if (different) check(input.coverageTransitionConfirmed === true,
       'Bestätigen Sie den Kassenwechsel und die gesondert nachgewiesene Kostenübernahme der neuen Krankenkasse.');
@@ -6701,8 +6703,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const plan = hkpInformationPlan(account,match[1]);
     const rows = all(`SELECT * FROM current_records WHERE kind='hkpabort' AND patient=?
       AND json_extract(data,'$.plan.id')=? ORDER BY created DESC,id DESC`,plan.patient,plan.id).map(parseRecord);
+    const active = rows.find(row => row.data.status === 'Aktiv') || null;
+    const invoice = active && hkpCurrentInvoice(plan.id);
+    let problem = null;
+    if (active && (!invoice || invoice.data.status === 'Entwurf')) {
+      try { hkpPartialInvoiceBasis(plan,active); }
+      catch (error) { if (!(error instanceof Problem)) throw error; problem = error.message; }
+    }
     audit(account.id,'hkp.partial-review.read',plan.id);
-    return {active:rows.find(row => row.data.status === 'Aktiv') || null,history:rows};
+    return {active,history:rows,problem};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-review$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -6791,13 +6800,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       validateHkpContinuation(plan.data,plan.patient);
       check(false,'Für Folge-HKP nach Teilabrechnung ist die Rechnungsfreigabe noch nicht verfügbar; das Resthonorar je bereits berechneter Leistung muss gesondert geprüft werden.',409);
     }
+    let start;
     if (source.repairWaiver) hkpRepairBillingBasis(plan,source.completed,source.repairWaiver.payer);
     else {
       const {decision} = hkpBillingApproval(plan,source.payer,source.payerVersion);
       if (!source.partialReview) hkpBillingDates(source.completed,decision);
       else check(source.completed >= decision.noticeDate && source.completed <= localDay(),
         'Das Abbruchdatum liegt außerhalb des dokumentierten Zeitraums.',409);
-      const start = source.treatmentStart && readRecord(source.treatmentStart.id);
+      start = source.treatmentStart && readRecord(source.treatmentStart.id);
       check(start && start.version === source.treatmentStart.version,
         'Für diesen Rechnungsentwurf fehlt ein aktueller Beginnnachweis. Verwerfen Sie den Entwurf und legen Sie ihn nach der Prüfung erneut an.',409);
       verifyHkpTreatmentStart(plan,start,source.completed);
@@ -6805,12 +6815,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Der Nachweis zum Kassenwechsel und zur neuen Kostenübernahme fehlt.',409);
     }
     const clinicalItems = invoice.data.items.filter(item => !['Labor','Material','Auslage'].includes(item.type));
-    if (!source.partialReview && !source.repairWaiver) {
-      const start = readRecord(source.treatmentStart.id);
-      const crowns = clinicalItems.filter(item => item.type === 'BEMA' && /^20[ABC]$/i.test(item.code) ||
-        item.type === 'GOZ' && /^(?:2200|2210|2220)$/.test(item.code));
-      check(crowns.every(item => item.date >= start.data.date),
-        'Eine Kronenleistung liegt vor dem dokumentierten Behandlungsbeginn. Prüfen Sie den Beginn und die Leistungsdaten.',409);
+    if (start) {
+      const early = clinicalItems.find(item => item.date < start.data.date && isHkpProstheticTreatmentPosition(item));
+      check(!early,early ? early.type + ' ' + early.code +
+        ' liegt vor dem dokumentierten Behandlungsbeginn. Prüfen Sie den Beginn und das Leistungsdatum.' : '',409);
     }
     check(!clinicalItems.some(item => item.type === 'GOZ' && item.code === '0030'),
       'Der gesetzlich vorgesehene Heil- und Kostenplan ist kostenfrei. Entfernen Sie GOZ 0030 aus dieser Zahnersatzrechnung.',409);
@@ -6821,12 +6829,6 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     if (source.partialReview) {
       const {decision,approvalEvent} = hkpBillingApproval(plan,source.payer,source.payerVersion);
       verifyHkpApprovalEvidence(invoice.patient,source.payer,approvalEvent);
-      const start = readRecord(source.treatmentStart.id);
-      const prostheticPartials = clinicalItems.filter(item => item.completion === 'Teilleistung' &&
-        (item.type === 'BEMA' && /^(?:22|94A|94B)$/.test(item.code.toUpperCase()) ||
-         item.type === 'GOZ' && /^(?:2230|2240)$/.test(item.code)));
-      check(prostheticPartials.every(item => item.date >= start.data.date),
-        'Eine prothetische Teilleistung liegt vor dem dokumentierten Behandlungsbeginn. Prüfen Sie den Behandlungseintrag und die Leistungsdaten.',409);
       check(clinicalItems.every(item => item.date >= decision.noticeDate && item.date <= hkpApprovalEnd(decision)),
         'Prüfen Sie die Leistungsdaten und die Gültigkeit der Bewilligung; außerhalb des Zeitraums ist eine gesonderte Klärung erforderlich.',409);
       check(!decision.coverageEnd || clinicalItems.every(item => item.date <= decision.coverageEnd.validUntil),
@@ -6899,6 +6901,23 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(source.gross > 0 && invoice.data.amount === source.gross - source.credit && source.credit <= source.gross,
       'Die tatsächlichen Gesamtkosten und der abgerechnete Eigenanteil müssen vor der Freigabe stimmen.',409);
   }
+  function hkpPartialInvoiceBasis(plan,review) {
+    if (plan.data.hkp.continuation) {
+      validateHkpContinuation(plan.data,plan.patient);
+      check(false,'Für Folge-HKP nach Teilabrechnung ist die Rechnungsfreigabe noch nicht verfügbar; das Resthonorar je bereits berechneter Leistung muss gesondert geprüft werden.',409);
+    }
+    check(review?.data.status === 'Aktiv' && review.data.plan.version === plan.version,
+      'Wählen Sie den aktuellen Abbruch-Prüfstand zur angenommenen Planfassung.',409);
+    const payer = review.data.payer;
+    const {decision,event,approvalEvent} = hkpBillingApproval(plan,payer.id,payer.version);
+    verifyHkpApprovalEvidence(plan.patient,payer.id,approvalEvent);
+    const treatment = review.data.treatment;
+    const note = readRecord(treatment.id);
+    check(note?.kind === 'note' && note.patient === plan.patient && note.version === treatment.version,
+      'Der Behandlungseintrag wurde geändert. Prüfen Sie den Abbruch erneut.',409);
+    const start = hkpCurrentTreatmentStart(plan,review.data.date);
+    return {decision,event,start};
+  }
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-invoice$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     check(input.confirmed === true,'Bestätigen Sie den fachlichen Abgleich von Abbruch, Bescheid und Abrechnungsweg.');
@@ -6906,23 +6925,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
-      if (plan.data.hkp.continuation) {
-        validateHkpContinuation(plan.data,plan.patient);
-        check(false,'Für Folge-HKP nach Teilabrechnung ist die Rechnungsfreigabe noch nicht verfügbar; das Resthonorar je bereits berechneter Leistung muss gesondert geprüft werden.',409);
-      }
       check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
       const review = hkpActiveAbort(plan.id);
-      check(review && review.version === input.reviewVersion && review.data.plan.version === plan.version,
+      check(review && review.version === input.reviewVersion,
         'Wählen Sie den aktuellen Abbruch-Prüfstand zur angenommenen Planfassung.',409);
-      const {decision,event,approvalEvent} = hkpBillingApproval(plan,review.data.payer.id,review.data.payer.version);
-      verifyHkpApprovalEvidence(plan.patient,review.data.payer.id,approvalEvent);
-      const note = readRecord(review.data.treatment.id);
-      check(note?.kind === 'note' && note.patient === plan.patient && note.version === review.data.treatment.version,
-        'Der Behandlungseintrag wurde geändert. Prüfen Sie den Abbruch erneut.',409);
-      const start = hkpInvoiceStart(plan,review.data.payer.id,review.data.date,input);
+      const {decision,event,start} = hkpPartialInvoiceBasis(plan,review);
+      const startSource = hkpInvoiceStart(plan,review.data.payer.id,review.data.date,input,start);
       verifyInvoice3e(plan.patient,billing);
       const source = {plan:plan.id,planVersion:plan.version,payer:review.data.payer.id,payerVersion:review.data.payer.version,
-        partialReview:{id:review.id,version:review.version},...billing,...start,completed:review.data.date,reference:review.data.reason,
+        partialReview:{id:review.id,version:review.version},...billing,...startSource,completed:review.data.date,reference:review.data.reason,
         noticeDate:decision.noticeDate,noticeReference:event.reference || '',
         hardshipEligible:decision.hardshipApproved === true && plan.data.hkp.care === 'Regelversorgung',
         funding:review.data.confirmedTotal,credit:0,gross:0};

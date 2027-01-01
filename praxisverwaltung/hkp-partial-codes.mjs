@@ -48,3 +48,18 @@ export const gozPartialBases = {
   '5050':{percent:50,bases:['5000','5010','5020','5030','5040']},
   '5060':{percent:75,bases:['5000','5010','5020','5030','5040']},
 };
+
+const bemaProstheticTreatment = new Set([
+  ...Object.keys(bemaPartialBases).filter(code => code !== '99A'),
+  ...Object.values(bemaPartialBases).flat(),
+]);
+const gozProstheticTreatment = new Set([
+  ...Object.keys(gozPartialBases),...Object.values(gozPartialBases).flatMap(entry => entry.bases),
+  '5070','5080','5200','5210','5220','5230',
+]);
+
+// Gebührenpositionen der Versorgung, deren Leistungsdatum zum belegten prothetischen Beginn passen muss.
+export function isHkpProstheticTreatmentPosition({type,code}) {
+  if (type === 'BEMA') return bemaProstheticTreatment.has(code.toUpperCase());
+  return type === 'GOZ' && gozProstheticTreatment.has(code);
+}

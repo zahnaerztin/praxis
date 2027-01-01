@@ -28,7 +28,7 @@ test('prothetic start pins note and original approval, and requires explicit ins
   const team=await call()('login',{login:'demo',password:'PraxisDemo-2026'});
   const portal=await call()('login',{login:'mia.demo',password:'PortalDemo-2026'});
   const patient=(await team('patients')).find(p=>p.name==='Mia Hoffmann');
-  const plan=await team('records/plan',{...input,patient:patient.id});
+  const plan=await team('records/plan',{...input,patient:patient.id,bema:[...input.bema,{number:'90',count:'1'}]});
   const path='hkp/'+plan.id;
   const discussed=await team(path+'/action',{version:plan.version,action:'discuss',date,confirmed:true});
   const accepted=await team(path+'/action',{version:discussed.version,action:'accept',date,confirmed:true,reference:'Zusage'});
@@ -72,11 +72,12 @@ test('prothetic start pins note and original approval, and requires explicit ins
   assert.equal(draft.data.hkpBilling.coverageTransition.reference,'Kassenwechsel bestätigt');
   await team(startPath+'/'+start.id+'/revoke',{version:start.version,reason:'Test'},409);
   const crown={type:'BEMA',code:'20a',date:'2026-11-30',tooth:'16',description:'Krone',quantity:'1',fee:'500',factor:'1'};
-  for (const [type,code] of [['BEMA','20a'],['BEMA','20b'],['BEMA','20c'],['GOZ','2200'],['GOZ','2210'],['GOZ','2220']]) {
+  for (const [type,code] of [['BEMA','20a'],['BEMA','20b'],['BEMA','20c'],['BEMA','90'],['BEMA','91d'],['BEMA','92'],
+    ['GOZ','2200'],['GOZ','2210'],['GOZ','2220'],['GOZ','5000'],['GOZ','5070']]) {
     const item={...crown,type,code,factor:type==='GOZ'?'2,3':'1'};
     draft=await team('records/'+draft.id,{...draft.data,version:draft.version,items:[item]},200,'PUT');
     const rejected=await team('invoices/'+draft.id+'/action',{version:draft.version,action:'Freigeben'},409);
-    assert.match(rejected.error,/Kronenleistung.*vor dem dokumentierten Behandlungsbeginn/);
+    assert.ok(rejected.error.includes(type + ' ' + draft.data.items[0].code + ' liegt vor dem dokumentierten Behandlungsbeginn'));
   }
   const diagnostic={type:'GOZ',code:'0010',date:'2026-11-30',tooth:'',description:'Untersuchung',quantity:'1',fee:'',factor:'2,3'};
   const analog={...diagnostic,type:'GOZ analog',code:'2200',description:'Selbstständige Testleistung'};

@@ -35,8 +35,8 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72,700,"Fiktiver Bescheid"); p.save()']);
   assert.equal(pdf.status,0);
   const document = {title:'Fiktiver Bescheid',filename:'bescheid.pdf',content:pdf.stdout.toString('base64')};
-  async function setup() {
-    const plan = await team('records/plan',{...planInput,patient:patient.id});
+  async function setup({startDate=approved,planDetails={}}={}) {
+    const plan = await team('records/plan',{...planInput,...planDetails,patient:patient.id});
     const path = 'hkp/' + plan.id;
     const discussed = await team(path + '/action',{version:plan.version,action:'discuss',date:approved,confirmed:true});
     const accepted = await team(path + '/action',{version:discussed.version,action:'accept',date:approved,confirmed:true,reference:'Zusage'});
@@ -45,7 +45,7 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     const event = (version,action,extra={}) => team('payers/' + payer.id + '/events',{version,action,date:today,note:'Fiktiv',
       channel:'Post',reference:'Fiktive Rückmeldung',hkpConfirmed:true,...extra});
     const approval = await event(payer.version,'approve',{noticeDate:approved,subsidy:'239,03',document});
-    await registerHkpStart(team,{plan:accepted,payer,approval,date:approved});
+    await registerHkpStart(team,{plan:accepted,payer,approval,date:startDate,approvalAvailableOn:approved});
     const stop = version => event(version,'hkpCoverageEnd',{noticeDate:today,validUntil:end});
     const invoice = (payerId,version,completed=end,status=200,transition={}) => team(path + '/invoice',{
       version:accepted.version,payer:payerId,payerVersion:version,completed,reference:'Eingliederung',confirmed:true,...transition},status);
@@ -96,7 +96,8 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     items:[{...item,date:today}]},200,'PUT');
   assert.equal((await team('invoices/' + newDraft.id + '/action',{version:newInvoice.version,action:'Freigeben'})).data.status,'Freigegeben');
 
-  const partial = await setup();
+  const partial = await setup({startDate:'2026-12-03',planDetails:{hGoz:'150',
+    goz:[{number:'5000',title:'Prothetischer Anker',regions:'16',count:'1',amount:'150'}]}});
   const note = await team('records/note',{patient:patient.id,date:today,title:'Abbruch nach Kassenende',body:'Fiktiv',
     treatmentPlan:{id:partial.plan.id,version:partial.accepted.version}});
   const reviewInput = {version:partial.accepted.version,confirmed:true,
@@ -104,17 +105,20 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     treatmentState:'Präparation',insurerInformation:'Kasse informiert und Teilzuschuss bestätigt',
     rows:[{findingIndex:0,caseNumber:'8.1',quantity:'1',baseAmount:'239,03',confirmedAmount:'119,52'}]};
   const oldReview = await team(partial.path + '/partial-review',reviewInput);
+  assert.equal((await team(partial.path + '/partial-review')).problem,null);
   const staleDraft = await team(partial.path + '/partial-invoice',{version:partial.accepted.version,reviewVersion:oldReview.version,confirmed:true});
   const partialItem = {type:'BEMA',code:'22',partialBasis:'20a',completion:'Teilleistung',date:'2026-12-16',tooth:'16',
     description:'Teilleistung',quantity:'1',fee:'200',factor:'1'};
   const staleEmpty = await team('records/' + staleDraft.id);
   const stale = await team('records/' + staleDraft.id,{...staleEmpty.data,version:staleEmpty.version,items:[partialItem]},200,'PUT');
   const partialStop = await partial.stop(partial.approval.version);
+  assert.match((await team(partial.path + '/partial-review')).problem,/Kassenbescheid wurde inzwischen geändert/);
   await team('invoices/' + stale.id + '/action',{version:stale.version,action:'Freigeben',
     partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'},409);
   await team('invoices/' + stale.id + '/action',{version:stale.version,action:'Verwerfen',reason:'Kassenmeldung prüfen'});
   await team(partial.path + '/partial-review/' + oldReview.id + '/revoke',{version:oldReview.version,reason:'Neue Kassenmeldung'});
   const review = await team(partial.path + '/partial-review',{...reviewInput,payerVersion:partialStop.version});
+  assert.equal((await team(partial.path + '/partial-review')).problem,null);
   const partialDraft = await team(partial.path + '/partial-invoice',{version:partial.accepted.version,reviewVersion:review.version,confirmed:true});
   let partialInvoice = await team('records/' + partialDraft.id);
   const updatePartial = async items => partialInvoice = await team('records/' + partialInvoice.id,
@@ -125,6 +129,12 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
   await releasePartial(409);
   await updatePartial([partialItem]);
   await releasePartial(409);
+  for (const [code,fee] of [['5050','28,57'],['5060','42,86']]) {
+    await updatePartial([{...partialItem,date:end},{type:'GOZ',code,description:'Teilleistung am Anker',partialBasis:'5000',
+      completion:'Teilleistung',date:'2026-12-02',tooth:'16',quantity:'1',fee,factor:'2,3'}]);
+    const early = await releasePartial(409);
+    assert.match(early.error,new RegExp('GOZ ' + code + ' liegt vor dem dokumentierten Behandlungsbeginn'));
+  }
   await updatePartial([{...partialItem,date:end}]);
   assert.equal((await releasePartial(200)).data.status,'Freigegeben');
 });

@@ -112,6 +112,7 @@ const sessionDuration = 8 * 60 * 60 * 1000;
 const staticFiles = new Map([
   ['/', ['index.html','text/html; charset=utf-8']],
   ['/app.js',['app.js','text/javascript; charset=utf-8']],
+  ['/hkp-draft-merge.mjs',['hkp-draft-merge.mjs','text/javascript; charset=utf-8']],
   ['/sws-preview.mjs',['sws-preview.mjs','text/javascript; charset=utf-8']],
   ['/kfo-findings.mjs',['kfo-findings.mjs','text/javascript; charset=utf-8']],
   ['/kfo-assessment.mjs',['kfo-assessment.mjs','text/javascript; charset=utf-8']],

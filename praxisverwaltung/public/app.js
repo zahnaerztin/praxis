@@ -15,6 +15,7 @@ import { kfoAnamnesis,kfoDiagnosis,kfoTherapy,kfoDevices,kfoServices,kfoFindingG
 import { conversationFields } from './conversation-fields.js';
 import { bemaCodeKey,bemaEditionForDay,bemaEntryForDay,bemaEntrySource,bemaWithdrawal,isFuGroup } from './bema-reference.js';
 import { ipContacts,ipHalfYear,ipInquiryRequired,ipInquiryStart,ipResults } from './ip-inquiry.js';
+import { hkpDraftSections,hkpDraftComparison,mergeHkpDraft } from './hkp-draft-merge.mjs';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -7622,6 +7623,7 @@ function area(name,label,value,required = true) {
 }
 const grid = inner => '<div class="form-grid">' + inner + '</div>';
 const serialize = form => Object.fromEntries(new FormData(form));
+const keepDialogOpen = Symbol('keepDialogOpen');
 function modal(title,content,submit,handler) {
   dialog.innerHTML = '<div class="dialog-heading"><h2 id="dialog-title">' + esc(title) + '</h2><button class="icon-btn" type="button" aria-label="Schließen" data-action="close">' + icon('close') +
     '</button></div><form><div class="dialog-content">' + content + '<p class="form-error" role="alert" hidden></p></div><div class="dialog-footer">' +
@@ -7637,6 +7639,7 @@ function modal(title,content,submit,handler) {
     submitButton.disabled = true;
     try {
       const next = await handler(form);
+      if (next === keepDialogOpen) return;
       if (dialog.open && dialog.querySelector('form') === form) dialog.close();
       if (typeof next === 'function') next();
     } catch (error) {
@@ -8316,21 +8319,16 @@ async function hkpContinuationForm(id) {
   setupHkpAttachmentSelect(dialog.querySelector('form'),'evidence',files);
 }
 
-async function hkpForm(id,patient,continuation = null) {
-  const [row,people] = await Promise.all([id ? api('/records/' + id) : null,id || patient ? [] : patients()]);
-  const d = row?.data || {};
+function hkpDraftFields(d,people,selectPatient,restLines) {
   const h = d.hkp || {};
-  const restLines = continuation?.review.lines;
   const isContinuation = Boolean(restLines || h.continuation);
   const findings = restLines ? restLines.map(line => ({number:line.baseFinding,regions:line.regions,count:String(line.quantity)})) : h.findings;
-  let selectedEstimate;
-  modal(continuation ? 'Folge-HKP nach Teilabrechnung' : row ? 'Heil- und Kostenplan bearbeiten' : 'Heil- und Kostenplan anlegen',
-    (restLines ? '<p>Prüfen Sie die übernommenen Teilbefunde und tragen Sie den Restzuschuss je Befund ein. Die Summe wird als geschätzter Festzuschuss übernommen. Eine neue Kassenbewilligung ist erforderlich.</p>' +
+  return (restLines ? '<p>Prüfen Sie die übernommenen Teilbefunde und tragen Sie den Restzuschuss je Befund ein. Die Summe wird als geschätzter Festzuschuss übernommen. Eine neue Kassenbewilligung ist erforderlich.</p>' +
       restLines.map((line,index) => '<fieldset class="line-item"><legend>Teilbefund ' + esc(line.baseFinding) + ' · ' +
         esc(line.regions.join(', ') || 'Gesamtbefund') + '</legend><p>Bisheriger Zuschuss ' + esc(money(line.confirmedAmount)) +
         ' · geprüfte Obergrenze des Restes ' + esc(money(line.baseAmount * line.quantity - line.confirmedAmount)) + '</p>' +
         input('continuationAmount' + index,'Geprüfter Restzuschuss (€)','','text',true) + '</fieldset>').join('') : '') +
-    '<div data-hkp-main>' + grid((row || patient ? '' : patientSelect(people.filter(p => p.details.insurance === 'Gesetzlich'))) +
+    '<div data-hkp-main>' + grid((selectPatient ? patientSelect(people.filter(p => p.details.insurance === 'Gesetzlich')) : '') +
       input('title','Bezeichnung',d.title || 'Heil- und Kostenplan für Zahnersatz','text',true) +
       input('date','Plandatum',d.date || state.today,'date',true) +
       select('care','Versorgungsart',['Regelversorgung','Gleichartige Versorgung','Andersartige Versorgung','Mischversorgung'],h.care) +
@@ -8339,7 +8337,7 @@ async function hkpForm(id,patient,continuation = null) {
       area('alternatives','Besprochene Alternativen',h.alternatives || d.alternative,false) +
       input('labLocation','Voraussichtlicher Herstellungsort',h.labLocation,'text',true) +
       select('bonus','Bonusnachweis',[['0','Ohne Nachweis oder unbekannt'],['1','Fünf Jahre'],['2','Zehn Jahre']],h.bonus) +
-      '<div class="wide">' + boolField('hardship','Härtefall im Plan dokumentiert') + '</div>' +
+      '<div class="wide">' + boolField('hardship','Härtefall im Plan dokumentiert',h.hardship === true) + '</div>' +
       '<p class="wide">Geben Sie die voraussichtlichen Kosten in Euro ein. Zu BEMA- und GOZ-Honorar gehören die jeweiligen Leistungspositionen unten.</p>' +
       input('hBema','BEMA-Honorar (€)',decimal(h.hBema)) + input('hGoz','GOZ-Honorar (€)',decimal(h.hGoz)) +
       '<div class="wide" data-hkp-mixed>' + input('mixedDifferentFee','Davon zahnärztliches Honorar für andersartige Leistungen (€)',decimal(h.mixedDifferentFee)) +
@@ -8362,7 +8360,106 @@ async function hkpForm(id,patient,continuation = null) {
         area('repairWaiverReference','Prüfvermerk zu Akutbedarf, Gewährleistung und Versichertenstatus',h.approvalWaiver?.reference) +
         boolField('repairWaiverConfirmed','Die Reparatur ist unaufschiebbar und außerhalb der Gewährleistungsfrist. Es liegt kein Härtefall und keine besondere Personengruppe vor.',Boolean(h.approvalWaiver)) +
       '</div></section>' +
-    Object.keys(ebzRows).map(kind => ebzSection(kind,kind === 'findings' ? findings : h[kind],h.subsidyBasis,isContinuation)).join(''),'Entwurf speichern',async form => {
+    Object.keys(ebzRows).map(kind => ebzSection(kind,kind === 'findings' ? findings : h[kind],h.subsidyBasis,isContinuation)).join('');
+}
+
+const hkpDraftControl = (scope,key) => scope.querySelector('[name="' + key + '"]');
+const hkpDraftRows = (scope,kind) => scope.querySelector('[data-ebz-rows="' + kind + '"]');
+function hkpReadDraft(scope,usesEstimate,estimateProvisional) {
+  const draft = {fields:{usesEstimate,estimateProvisional:usesEstimate && estimateProvisional},rows:{}};
+  for (const section of hkpDraftSections) {
+    for (const key of section.fields) {
+      if (key in draft.fields) continue;
+      const control = hkpDraftControl(scope,key);
+      draft.fields[key] = control?.type === 'checkbox' ? control.checked : control?.value ?? '';
+    }
+    for (const kind of section.rows || []) draft.rows[kind] = [...hkpDraftRows(scope,kind).querySelectorAll('fieldset')].map(positionValues);
+  }
+  draft.rows.teeth = draft.rows.teeth.filter(row => Object.values(row).some(value => value.trim()));
+  return draft;
+}
+
+function hkpWriteDraft(scope,draft,isContinuation) {
+  for (const [key,value] of Object.entries(draft.fields)) {
+    const control = hkpDraftControl(scope,key);
+    if (!control) continue;
+    if (control.type === 'checkbox') control.checked = value;
+    else control.value = value;
+  }
+  for (const [kind,rows] of Object.entries(draft.rows)) {
+    if (isContinuation && kind === 'findings') continue;
+    const list = hkpDraftRows(scope,kind);
+    list.innerHTML = rows.map(() => ebzRow(kind)).join('');
+    [...list.querySelectorAll('fieldset')].forEach((fieldset,index) => {
+      for (const [key,value] of Object.entries(rows[index])) hkpDraftControl(fieldset,key).value = value;
+    });
+  }
+  for (const key of ['care','hkpDetail08','hkpDetail09','planType','repairWaiver']) {
+    const control = hkpDraftControl(scope,key);
+    control.dispatchEvent(new Event(key === 'care' ? 'input' : 'change'));
+  }
+}
+
+function hkpDraftComparisonHtml(editor,differences,original,local,latest,latestVersion,originalVersion) {
+  const emptyValue = value => value === '' ? 'Leer' : value;
+  const pair = (label,value) => '<dt>' + esc(label) + '</dt><dd class="long-text">' + esc(emptyValue(value)) + '</dd>';
+  const label = control => {
+    const copy = control?.closest('label')?.cloneNode(true);
+    copy?.querySelector('input,textarea,select')?.remove();
+    return copy?.textContent.trim();
+  };
+  const fieldValue = (key,value) => {
+    if (typeof value === 'boolean') return value ? 'Ja' : 'Nein';
+    const control = hkpDraftControl(editor,key);
+    if (control?.type === 'date' && value) return displayDate(value);
+    return control?.tagName === 'SELECT' ? [...control.options].find(option => option.value === value)?.text ?? value : value;
+  };
+  const sectionValues = (section,source) => {
+    const estimateLabels = {usesEstimate:'Tabellenschätzung verwendet',estimateProvisional:'Vorläufiger Tabellenstand'};
+    const fields = section.fields.filter(key => key === 'usesEstimate' || key === 'estimateProvisional' && source.fields.usesEstimate || hkpDraftControl(editor,key));
+    const values = fields.map(key => pair(estimateLabels[key] || label(hkpDraftControl(editor,key)),
+      fieldValue(key,source.fields[key]))).join('');
+    const rowTitles = {teeth:'Zahnschema',findings:'Festzuschussbefunde',bema:'BEMA-Leistungen',goz:'GOZ-Leistungen'};
+    const rowLabels = {tooth:'Zahn',finding:'Befund',standard:'Regelversorgung',therapy:'Therapieplanung',
+      number:'Nummer',regions:'Regionen',count:'Anzahl',title:'Leistung',amount:'Zeilenbetrag (€)'};
+    const rowValues = (section.rows || []).map(kind => {
+      const rows = source.rows[kind];
+      return '<h5>' + rowTitles[kind] + '</h5>' + (rows.length ? '<ol>' + rows.map(row => '<li><dl class="hkp-merge-row">' +
+        Object.entries(row).map(([field,value]) => pair(rowLabels[field],value)).join('') + '</dl></li>').join('') + '</ol>' : '<p>Keine Einträge</p>');
+    }).join('');
+    return '<dl>' + values + '</dl>' + rowValues;
+  };
+  const conflicts = differences.filter(section => !section.choice).length;
+  return '<h3 tabindex="-1">Versionskonflikt im HKP-Entwurf</h3><p>Während der Bearbeitung wurde Fassung ' + esc(latestVersion) +
+    ' gespeichert. Vergleichen Sie die Änderungen und übernehmen Sie die geprüfte Fassung in das Formular. Danach können Sie den Entwurf speichern.</p>' +
+    (conflicts ? '<p>Prüfen Sie ' + esc(conflicts) + (conflicts === 1 ? ' Abschnitt mit unterschiedlichen Angaben.' : ' Abschnitte mit unterschiedlichen Angaben.') + '</p>' : '') +
+    (differences.length ? differences.map(section => '<fieldset class="hkp-merge-section"><legend>' + esc(section.label) + '</legend>' +
+      (section.choice ? '<p>' + (section.agree ? 'Übereinstimmende Änderung' : section.choice === 'local' ? 'Ihre Änderung wird übernommen.' :
+        'Die Änderung aus der gespeicherten Fassung wird übernommen.') + '</p>' : '') +
+      '<details' + (!section.choice ? ' open' : '') + '><summary>Angaben vergleichen</summary><div class="hkp-merge-versions">' +
+      '<div><h4>Ihre Eingabe</h4>' + sectionValues(section,local) + '</div><div><h4>Gespeichert · Fassung ' + esc(latestVersion) + '</h4>' +
+      sectionValues(section,latest) + '</div></div><details><summary>Ausgangsfassung ' + esc(originalVersion) + ' anzeigen</summary>' +
+      sectionValues(section,original) + '</details></details>' + (!section.choice ? '<div class="form-grid">' +
+        '<label class="check-field"><input type="radio" name="hkp-merge-' + section.id + '" value="local">Ihre Eingabe übernehmen</label>' +
+        '<label class="check-field"><input type="radio" name="hkp-merge-' + section.id + '" value="latest">Gespeicherte Angaben übernehmen</label></div>' : '') +
+      '</fieldset>').join('') : '<p>Die Eingaben stimmen mit der gespeicherten Fassung überein.</p>') +
+    '<p role="alert" data-hkp-conflict-error hidden></p><div class="actions"><button type="button" class="btn primary" data-hkp-merge-apply>' +
+    'Geprüfte Angaben übernehmen</button><button type="button" class="btn" data-hkp-merge-back>Zurück zu meinen Eingaben</button></div>';
+}
+
+async function hkpForm(id,patient,continuation = null) {
+  const [initial,people] = await Promise.all([id ? api('/records/' + id) : null,id || patient ? [] : patients()]);
+  let row = initial;
+  const d = row?.data || {};
+  const h = d.hkp || {};
+  const restLines = continuation?.review.lines;
+  const isContinuation = Boolean(restLines || h.continuation);
+  let selectedEstimate, calculated, estimateRun = 0;
+  let estimateProvisional = h.subsidyBasis?.provisional === true;
+  modal(continuation ? 'Folge-HKP nach Teilabrechnung' : row ? 'Heil- und Kostenplan bearbeiten' : 'Heil- und Kostenplan anlegen',
+    '<section data-hkp-conflict hidden></section><p data-hkp-merge-status role="status" hidden></p><div data-hkp-editor>' +
+      hkpDraftFields(d,people,!row && !patient,restLines) + '</div>','Entwurf speichern',async form => {
+    if (!conflict.hidden) return keepDialogOpen;
     const {patient:chosen,...values} = positionValues(form.querySelector('[data-hkp-main]'));
     for (const kind of Object.keys(ebzRows)) values[kind] = [...form.querySelectorAll('[data-ebz-rows="' + kind + '"] fieldset')].map(positionValues);
     values.teeth = values.teeth.filter(tooth => Object.values(tooth).some(value => value.trim()));
@@ -8382,18 +8479,95 @@ async function hkpForm(id,patient,continuation = null) {
       },
       type:'HKP',patient:row?.patient || patient || chosen,version:row?.version,hardship:form.elements.hardship.checked,
     };
-    const saved = continuation ? await api('/hkp/' + continuation.origin + '/continuation','POST',{
-      plan:planValues,invoice:continuation.invoice.id,invoiceVersion:continuation.invoice.version,
-      evidence:continuation.evidence,externalDate:continuation.externalDate,externalKind:continuation.externalKind,
-      externalReference:continuation.externalReference,confirmed:true,
-      allocations:restLines.map((_,index) => form.elements['continuationAmount' + index].value.trim()),
-    }) : await api('/records/' + (row?.id || 'plan'),row ? 'PUT' : 'POST',planValues);
+    let saved;
+    try {
+      saved = continuation ? await api('/hkp/' + continuation.origin + '/continuation','POST',{
+        plan:planValues,invoice:continuation.invoice.id,invoiceVersion:continuation.invoice.version,
+        evidence:continuation.evidence,externalDate:continuation.externalDate,externalKind:continuation.externalKind,
+        externalReference:continuation.externalReference,confirmed:true,
+        allocations:restLines.map((_,index) => form.elements['continuationAmount' + index].value.trim()),
+      }) : await api('/records/' + (row?.id || 'plan'),row ? 'PUT' : 'POST',planValues);
+    } catch (error) {
+      if (!row || error.status !== 409) throw error;
+      const latest = await api('/records/' + row.id);
+      if (dialog.querySelector('form') !== form || !dialog.open) return keepDialogOpen;
+      if (latest.version === row.version) throw error;
+      showConflict(latest);
+      return keepDialogOpen;
+    }
     success('Heil- und Kostenplan gespeichert.');
     if (row) await render();
     else go('record/' + saved.id);
   });
-  dialog.querySelector('[name="hardship"]').checked = h.hardship === true;
   const form = dialog.querySelector('form');
+  const editor = form.querySelector('[data-hkp-editor]');
+  const conflict = form.querySelector('[data-hkp-conflict]');
+  const mergeStatus = form.querySelector('[data-hkp-merge-status]');
+  const submit = form.querySelector('[type="submit"]');
+  let baseDraft = hkpReadDraft(editor,Boolean(h.subsidyBasis),estimateProvisional);
+  const showEditor = () => {
+    conflict.hidden = true;
+    editor.hidden = false;
+    submit.hidden = false;
+  };
+  const showConflict = latest => {
+    const local = hkpReadDraft(editor,Boolean(selectedEstimate),estimateProvisional);
+    mergeStatus.hidden = true;
+    const editable = latest.data.hkp && latest.data.status === 'Entwurf' &&
+      JSON.stringify(latest.data.hkp.continuation) === JSON.stringify(row.data.hkp.continuation);
+    if (editable) {
+      const fragment = document.createElement('template');
+      fragment.innerHTML = hkpDraftFields(latest.data,[],false);
+      const latestDraft = hkpReadDraft(fragment.content,Boolean(latest.data.hkp.subsidyBasis),latest.data.hkp.subsidyBasis?.provisional === true);
+      const differences = hkpDraftComparison(baseDraft,local,latestDraft);
+      conflict.innerHTML = hkpDraftComparisonHtml(editor,differences,baseDraft,local,latestDraft,latest.version,row.version);
+      conflict.querySelector('[data-hkp-merge-apply]').onclick = () => {
+        const choices = Object.fromEntries([...conflict.querySelectorAll('input:checked')].map(input => [input.name.slice('hkp-merge-'.length),input.value]));
+        const result = mergeHkpDraft(local,latestDraft,differences,choices);
+        if (!result) {
+          const error = conflict.querySelector('[data-hkp-conflict-error]');
+          error.textContent = 'Wählen Sie für jeden betroffenen Abschnitt die Angaben aus, die Sie übernehmen möchten.';
+          error.hidden = false;
+          conflict.querySelector('fieldset:has(input):not(:has(input:checked)) input')?.focus();
+          return;
+        }
+        hkpWriteDraft(editor,result.draft,isContinuation);
+        row = latest;
+        baseDraft = latestDraft;
+        if (!isContinuation) {
+          estimateRun++;
+          calculated = null;
+          estimateButton.disabled = false;
+          applyEstimate.disabled = true;
+          estimateProvisional = result.draft.fields.estimateProvisional;
+          selectedEstimate = result.reviewEstimate ? Symbol('changedEstimate') : result.draft.fields.usesEstimate ? estimateKey() : null;
+          estimateResult.textContent = result.reviewEstimate ? 'Die Grundlage der Tabellenschätzung hat sich geändert. Berechnen Sie den Zuschuss erneut oder erfassen Sie ihn manuell.' :
+            selectedEstimate ? 'Übernommene Schätzung nach Tabelle zum ' + displayDate(form.elements.subsidyApprovalDate.value) +
+              (estimateProvisional ? ' · Vorbehalt der Veröffentlichung' : '') : '';
+          if (result.reviewEstimate) estimateResult.closest('details').open = true;
+        }
+        showEditor();
+        mergeStatus.textContent = 'Angaben mit Fassung ' + latest.version + ' abgeglichen. Prüfen und speichern Sie den Entwurf.';
+        mergeStatus.hidden = false;
+        mergeStatus.tabIndex = -1;
+        mergeStatus.focus();
+      };
+    } else {
+      conflict.innerHTML = '<h3 tabindex="-1">Der HKP wurde zwischenzeitlich geändert</h3><p>Fassung ' + esc(latest.version) +
+        ' · ' + esc(latest.data.status) + '. Die Fassung kann in diesem Dialog nicht als Entwurf bearbeitet werden. Ihre Eingaben sind hier weiterhin einsehbar.</p>' +
+        '<button type="button" class="btn" data-hkp-merge-back>Zu meinen Eingaben</button>';
+    }
+    conflict.querySelector('[data-hkp-merge-back]').onclick = () => {
+      showEditor();
+      mergeStatus.textContent = 'Ihre Eingaben wurden beibehalten. Beim nächsten Speichern wird die aktuelle Fassung erneut geprüft.';
+      mergeStatus.hidden = false;
+      hkpDraftControl(editor,'title').focus();
+    };
+    editor.hidden = true;
+    submit.hidden = true;
+    conflict.hidden = false;
+    conflict.querySelector('h3').focus();
+  };
   const cents = value => {
     const text = value.trim().replace(',','.');
     if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(text)) return null;
@@ -8475,8 +8649,8 @@ async function hkpForm(id,patient,continuation = null) {
       (h.subsidyBasis.provisional ? ' · Vorbehalt der Veröffentlichung' : '');
   }
   form.elements.subsidy.addEventListener('input',() => { selectedEstimate = null; });
-  let calculated;
   estimateButton.addEventListener('click',async () => {
+    const run = ++estimateRun;
     const request = estimateInput();
     const key = JSON.stringify(request);
     estimateButton.disabled = true;
@@ -8484,11 +8658,12 @@ async function hkpForm(id,patient,continuation = null) {
     estimateResult.textContent = 'Tabellenbetrag wird berechnet …';
     try {
       const estimate = await api('/hkp/subsidy-estimate','POST',request);
+      if (run !== estimateRun) return;
       if (key !== JSON.stringify(estimateInput())) {
         estimateResult.textContent = 'Eingaben geändert. Berechnen Sie den Betrag erneut.';
         return;
       }
-      calculated = {key,amount:estimate.amount};
+      calculated = {key,amount:estimate.amount,provisional:estimate.provisional};
       estimateResult.textContent = 'Tabellensumme ' + estimate.year + ' (' + estimate.rate + ' %) beträgt ' + money(estimate.amount) +
         (estimate.provisional ? '. Vorbehaltlich der Veröffentlichung im Bundesanzeiger.' : '.') +
         (request.hardship ? ' Bei einer bewilligten Härtefall-Regelversorgung kann die tatsächliche Kostenübernahme höher ausfallen.' : '');
@@ -8501,8 +8676,8 @@ async function hkpForm(id,patient,continuation = null) {
       estimateResult.append(' ',source);
       applyEstimate.disabled = false;
     } catch (error) {
-      estimateResult.textContent = error.message;
-    } finally { estimateButton.disabled = false; }
+      if (run === estimateRun) estimateResult.textContent = error.message;
+    } finally { if (run === estimateRun) estimateButton.disabled = false; }
   });
   applyEstimate.addEventListener('click',() => {
     if (calculated?.key !== JSON.stringify(estimateInput())) {
@@ -8519,6 +8694,7 @@ async function hkpForm(id,patient,continuation = null) {
     const subsidy = Math.min(calculated.amount,total);
     form.elements.subsidy.value = decimal(subsidy);
     selectedEstimate = estimateKey();
+    estimateProvisional = calculated.provisional === true;
     estimateResult.textContent = money(subsidy) + (subsidy < calculated.amount ?
       ' übernommen. Der Betrag ist auf die voraussichtlichen Gesamtkosten begrenzt.' : ' als geschätzten Festzuschuss übernommen.');
   });

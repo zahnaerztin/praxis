@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {test} from 'node:test';
+import {unzipSync} from 'fflate';
+import {createApp} from '../server.mjs';
+import {fixtureDicom,dicomFixtureUid} from './dicom-fixture.mjs';
+
+test('case copies distinguish unresolved DICOM identity from unrelated historical PDFs',async t => {
+  const directory = await mkdtemp(join(tmpdir(),'praxis-copy-dicom-'));
+  const database = join(directory,'praxis.sqlite');
+  const probe = createServer();
+  await new Promise((resolve,reject) => probe.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const origin = 'http://127.0.0.1:' + port;
+  const app = createApp({origin,demo:true,database});
+  await new Promise((resolve,reject) => app.once('error',reject).listen(port,'127.0.0.1',resolve));
+  t.after(async () => { await new Promise(resolve => app.close(resolve)); await rm(directory,{force:true,recursive:true}); });
+  async function request(path,{cookie='',body,form,method=body || form ? 'POST' : 'GET',status=200}={}) {
+    const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,...(body ? {'content-type':'application/json'} : {})},
+      body:form || (body && JSON.stringify(body))});
+    const json = response.headers.get('content-type')?.includes('application/json');
+    const result = json ? await response.json() : Buffer.from(await response.arrayBuffer());
+    assert.equal(response.status,status,JSON.stringify({path,result:json ? result : '<binary>'}));
+    return {result,cookie:response.headers.get('set-cookie')?.split(';')[0]};
+  }
+  const login = async (name,password) => (await request('login',{body:{login:name,password}})).cookie;
+  const adminCookie = await login('demo','PraxisDemo-2026');
+  const portalCookie = await login('mia.demo','PortalDemo-2026');
+  const admin = async (path,body,status=200,method) => (await request(path,{cookie:adminCookie,body,status,method})).result;
+  const portal = async (path,body,status=200) => (await request(path,{cookie:portalCookie,body,status})).result;
+  const person = (await admin('patients')).find(entry => entry.name === 'Mia Hoffmann');
+  const today = (await admin('session')).today;
+  const image = fixtureDicom({patientName:person.details.last + '^' + person.details.first,
+    birth:person.details.birth.replaceAll('-',''),acquisition:today.replaceAll('-','')});
+  const imageForm = new FormData();
+  for (const [key,value] of Object.entries({title:'Fiktives Bild',date:today,origin:'In der Praxis aufgenommen',
+    region:'Einzelzahn oder Teilbereich',type:'Einzelzahnaufnahme',indication:'Fiktiver Anlass',confirmed:'on',
+    expectedUid:dicomFixtureUid,expectedDigest:createHash('sha256').update(image).digest('hex')})) imageForm.set(key,value);
+  imageForm.set('file',new Blob([image]),'fiktiv.dcm');
+  const imageRow = (await request('patients/' + person.id + '/radiographs',{cookie:adminCookie,form:imageForm})).result.row;
+  const baseLetter = {patient:person.id,template:'findings',title:'Fiktiver Brief',recipient:{name:'Fiktive Praxis'},
+    sections:{reason:'Fiktiver Anlass',findings:'Fiktiver Befund'},sources:[]};
+  const originalDraft = await admin('correspondence',baseLetter);
+  const oldLetter = await admin('correspondence/' + originalDraft.id + '/action',{
+    action:'release',version:originalDraft.version,confirmed:true,
+  });
+  const oldPdf = await admin('correspondence/' + oldLetter.id + '/pdf');
+  const replacement = await admin('correspondence/' + oldLetter.id + '/action',{
+    action:'correct',version:oldLetter.version,reason:'Fiktive Ergänzung',
+  });
+  const newDraft = await admin('correspondence/' + replacement.id,{
+    ...baseLetter,version:replacement.version,sources:[{id:imageRow.id,version:imageRow.version}],
+  },200,'PUT');
+  const newLetter = await admin('correspondence/' + replacement.id + '/action',{
+    action:'release',version:newDraft.version,confirmed:true,
+  });
+  assert.equal(newLetter.data.sources[0].version,imageRow.version);
+  const newPdf = await admin('correspondence/' + newLetter.id + '/pdf');
+  const unrelatedBytes = Buffer.from('%PDF-1.4\n% Fiktive unabhängige Unterlage\n%%EOF','utf8');
+  const unrelated = await admin('records/attachment',{patient:person.id,title:'Fiktives PDF',filename:'fiktiv.pdf',
+    content:unrelatedBytes.toString('base64')});
+  const birth = '1991-01-05';
+  assert.notEqual(birth,person.details.birth);
+  await admin('patients/' + person.id,{...person.details,birth,version:person.version},200,'PUT');
+  const legacyDb = new DatabaseSync(database);
+  try { legacyDb.prepare('DELETE FROM dicom_series_identity WHERE series=?').run(imageRow.data.dicom.series); }
+  finally { legacyDb.close(); }
+  assert.equal((await admin('radiographs/' + imageRow.id + '/header')).birthReviewRequired,true);
+  const {id} = await portal('portal/case-copies',{});
+  const copyPath = 'case-copies/' + id;
+  const files = await admin(copyPath + '/files');
+  const selected = row => ({id:row.id,version:row.version});
+  for (const item of [imageRow,newLetter]) {
+    const listed = files.find(file => file.id === item.id && file.version === item.version);
+    assert.ok(listed);
+    assert.equal(listed.identityReview.unavailable,false);
+    assert.deepEqual(listed.identityReview.sources,[{id:imageRow.id,title:imageRow.data.title}]);
+  }
+  const safeOld = files.find(file => file.id === oldLetter.id && file.version === oldLetter.version);
+  assert.ok(safeOld);
+  assert.ok(!safeOld.identityReview || (!safeOld.identityReview.unavailable && !safeOld.identityReview.sources.length));
+  // Simulate damaged legacy data only in the isolated fixture and restore it immediately.
+  const damagedDb = new DatabaseSync(database);
+  try {
+    damagedDb.exec('DROP TRIGGER dicom_asset_no_update');
+    const damaged = Buffer.from(image);
+    damaged[damaged.length-1] ^= 1;
+    damagedDb.prepare('UPDATE dicom_assets SET content=? WHERE record=?').run(damaged,imageRow.id);
+    const unavailable = await admin(copyPath + '/files');
+    for (const item of [imageRow,newLetter]) {
+      const listed = unavailable.find(file => file.id === item.id && file.version === item.version);
+      assert.equal(listed.identityReview.unavailable,true);
+      assert.deepEqual(listed.identityReview.sources,[{id:imageRow.id,title:imageRow.data.title}]);
+    }
+  } finally {
+    damagedDb.prepare('UPDATE dicom_assets SET content=? WHERE record=?').run(image,imageRow.id);
+    damagedDb.exec("CREATE TRIGGER dicom_asset_no_update BEFORE UPDATE ON dicom_assets BEGIN SELECT RAISE(ABORT,'DICOM asset is append-only'); END");
+    damagedDb.close();
+  }
+  const publish = {action:'publish',version:0,note:'Fiktive Prüfung',coverage:'complete',confirmed:true};
+  for (const blocked of [imageRow,newLetter]) {
+    await admin(copyPath,{...publish,files:[selected(blocked)]},409);
+    assert.equal((await admin(copyPath)).events.length,0);
+  }
+  await admin(copyPath,{...publish,files:[selected(unrelated),selected(imageRow)]},409);
+  assert.equal((await admin(copyPath)).events.length,0);
+  const otherRequest = await admin('patients/' + person.id + '/case-copies',{scope:'Fiktive frühere Unterlagen'});
+  const safe = await admin('case-copies/' + otherRequest.id,{
+    ...publish,files:[selected(unrelated),selected(oldLetter)],
+  });
+  const safeZip = unzipSync(await portal('portal/case-copies/' + otherRequest.id + '/' + safe.version + '/archive'));
+  assert.deepEqual(Buffer.from(safeZip['001.pdf']),unrelatedBytes);
+  assert.deepEqual(Buffer.from(safeZip['002.pdf']),oldPdf);
+  const reviewed = await admin('radiographs/' + imageRow.id,{action:'identity',version:imageRow.version,
+    identityConfirmedBirth:birth,identityReason:'Zuordnung anhand fiktiver Unterlagen erneut geprüft'},200,'PUT');
+  assert.equal((await admin('radiographs/' + imageRow.id + '/header')).birthReviewRequired,false);
+  const final = await admin(copyPath,{...publish,files:[selected(reviewed),selected(newLetter)]});
+  const zip = unzipSync(await portal('portal/case-copies/' + id + '/' + final.version + '/archive'));
+  assert.deepEqual(Buffer.from(zip['001.dcm']),image);
+  assert.deepEqual(Buffer.from(zip['002.pdf']),newPdf);
+  assert.equal((await admin('correspondence/' + newLetter.id)).data.sources[0].version,imageRow.version);
+});

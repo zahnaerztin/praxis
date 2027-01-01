@@ -3985,18 +3985,32 @@ function caseCopyRequestForm(patient) {
   });
 }
 async function caseCopyActionForm(id,action) {
+  const context = clinicalRecordFormContext();
   const row = await api('/case-copies/' + id);
   const version = row.events[0]?.version || 0;
   const publish = action === 'publish';
-  const files = publish ? await api('/case-copies/' + id + '/files') : [];
+  let files = publish ? await api('/case-copies/' + id + '/files') : [];
+  if (!context.canOpen()) return;
   const selectionKey = ({id,version}) => id + ':' + version;
   if (publish && !files.length) throw new Error('Legen Sie die zur Herausgabe geprüften Dateien in der Patientenakte ab.');
   const option = {publish:'Dateien im Portal bereitstellen',external:'Andere Übergabe dokumentieren',
     deny:'Ablehnung dokumentieren',reopen:'Anfrage erneut öffnen'}[action];
-  const fileControls = publish ? '<p class="panel-copy">Öffnen Sie die Dateien zur Sichtung und wählen Sie die Fassungen für die Aktenkopie aus.</p>' +
-    files.map(file => '<div class="actions"><label class="check-field"><input type="checkbox" name="file" value="' + esc(selectionKey(file)) + '">' +
+  const fileList = (items,selected = new Set()) => items.map(file => {
+    const blocked = Boolean(file.identityReview);
+    const links = (file.identityReview?.sources || []).map(source =>
+      '<a class="text-link" target="_blank" rel="noopener noreferrer" href="#record/' + esc(source.id) + '">' +
+      esc(source.title || 'Röntgenaufnahme') + ' prüfen</a>').join(' ');
+    return '<div class="panel-copy"><div class="actions"><label class="check-field"><input type="checkbox" name="file" value="' +
+      esc(selectionKey(file)) + '"' + (blocked ? ' disabled' : selected.has(selectionKey(file)) ? ' checked' : '') + '>' +
       esc(file.title + ' · ' + copyFileLabel[file.kind] + ' · Fassung ' + file.version) + '</label>' +
-      '<a class="text-link" target="_blank" rel="noopener" href="' + esc(file.url) + '">Datei ansehen</a></div>').join('') +
+      '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + esc(file.url) + '">Datei ansehen</a></div>' +
+      (blocked ? '<p class="form-error">' + (file.identityReview.unavailable ?
+        'Identitätsabgleich derzeit nicht prüfbar.' : 'Identitätsabgleich für diese Datei ist offen.') + '</p>' +
+        (links ? '<div class="actions">' + links + '</div>' : '') : '') + '</div>';
+  }).join('');
+  const fileControls = publish ? '<p class="panel-copy">Öffnen Sie die Dateien zur Sichtung und wählen Sie die Fassungen für die Aktenkopie aus.</p>' +
+    '<button type="button" class="btn quiet" data-copy-refresh>Dateiliste aktualisieren</button>' +
+    '<p data-copy-refresh-status role="status" aria-live="polite"></p><div data-copy-file-list>' + fileList(files) + '</div>' +
     select('coverage','Umfang der Übergabe',[['','Bitte auswählen'],['complete','Vollständig für diese Anfrage'],['partial','Teilweise für diese Anfrage']],'') +
     '<label class="check-field"><input type="checkbox" name="confirmed" required>Ich habe Umfang, Dateien, Angaben Dritter und das empfangende Konto geprüft.</label>' : '';
   modal(option,detailList([['Patientenakte',row.name],['Gewünschter Umfang',row.scope]]) + fileControls +
@@ -4004,11 +4018,45 @@ async function caseCopyActionForm(id,action) {
     (action === 'reopen' ? '<p class="panel-copy">Ein zuvor bereitgestelltes Paket wird beim erneuten Öffnen sofort aus dem Portal entfernt.</p>' :
       area('response','Mitteilung für die anfragende Person','',!publish)),
   option,async form => {
+    context.checkView();
     const ids = new Set(new FormData(form).getAll('file'));
     const selections = files.filter(file => ids.has(selectionKey(file))).map(({id,version}) => ({id,version}));
-    await api('/case-copies/' + id,'POST',{...serialize(form),version,action,files:selections,confirmed:form.elements.confirmed?.checked === true});
-    success('Entscheidung zur Aktenkopie gespeichert.');
-    await render();
+    const refresh = form.querySelector('[data-copy-refresh]');
+    if (refresh) refresh.disabled = true;
+    try {
+      await api('/case-copies/' + id,'POST',{...serialize(form),version,action,files:selections,confirmed:form.elements.confirmed?.checked === true});
+      success('Entscheidung zur Aktenkopie gespeichert.');
+      if (context.onOriginalView(form)) await render();
+    } finally { if (refresh) refresh.disabled = false; }
+  });
+  if (!publish) return;
+  const form = dialog.querySelector('form');
+  const refresh = form.querySelector('[data-copy-refresh]');
+  const status = form.querySelector('[data-copy-refresh-status]');
+  const listElement = form.querySelector('[data-copy-file-list]');
+  const submit = form.querySelector('button[type="submit"]');
+  refresh.addEventListener('click',async () => {
+    refresh.disabled = true;
+    submit.disabled = true;
+    status.textContent = 'Dateiliste wird aktualisiert …';
+    try {
+      context.checkView();
+      const updated = await api('/case-copies/' + id + '/files');
+      if (!form.isConnected) return;
+      context.checkView();
+      const selected = new Set([...listElement.querySelectorAll('input[name="file"]:checked')].map(control => control.value));
+      const eligible = new Set(updated.filter(file => !file.identityReview).map(selectionKey));
+      const removed = [...selected].filter(key => !eligible.has(key)).length;
+      files = updated;
+      listElement.innerHTML = fileList(files,selected);
+      form.elements.confirmed.checked = false;
+      status.textContent = (removed ? removed + ' bisher ausgewählte Dateien sind nicht mehr auswählbar. ' : '') +
+        'Dateiliste aktualisiert. Prüfen und bestätigen Sie die Auswahl erneut.';
+    } catch (error) {
+      if (form.isConnected) status.textContent = (error.message || 'Die Dateiliste konnte nicht aktualisiert werden.') + ' Bitte versuchen Sie es erneut.';
+    } finally {
+      if (form.isConnected) { refresh.disabled = false; submit.disabled = false; }
+    }
   });
 }
 function portalCaseCopyAction(id,version,action) {

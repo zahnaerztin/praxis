@@ -1985,6 +1985,57 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Die Dateien überschreiten die Paketgrenze von 3500 MiB.',413);
     return files;
   }
+  function caseCopyRadiographs(patient,item) {
+    const file = readRecord(field(item?.id,'Datei',36,true));
+    check(file?.patient === patient && Object.hasOwn(caseCopyFileTypes,file.kind),
+      'Eine Datei gehört nicht zu dieser Akte.',404);
+    if (file.kind === 'radiograph') {
+      check(file.version === item.version,'Eine Datei wurde seit der Sichtung geändert.',409);
+      return [{id:file.id,title:file.data.title,row:file}];
+    }
+    if (file.kind !== 'letter') return [];
+    check(Number.isSafeInteger(item.version) && item.version > 0 && caseCopyDocumentExists('letter',file.id,item.version),
+      'Dokumentfassung nicht gefunden.',404);
+    const revision = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',file.id,item.version));
+    check(revision && Array.isArray(revision.data.sources),'Die Aktenbezüge des Praxisbriefs sind nicht verfügbar.',409);
+    return revision.data.sources.filter(source => source.kind === 'radiograph').map(source => {
+      const row = readRecord(source.id);
+      check(row?.patient === patient && row.kind === 'radiograph',
+        'Ein Röntgenbezug des Praxisbriefs ist nicht verfügbar.',409);
+      check(Number.isSafeInteger(source.version) && source.version > 0 &&
+        get('SELECT 1 FROM revisions WHERE record=? AND version=?',row.id,source.version),
+        'Die referenzierte Röntgenfassung des Praxisbriefs ist nicht verfügbar.',409);
+      return {id:row.id,title:source.title || row.data.title,row};
+    });
+  }
+  async function prepareCaseCopySources(sources,cache) {
+    const images = [];
+    for (const source of sources) images.push({id:source.id,title:source.title,series:source.row.data.dicom.series,
+      evidence:await radiographBirthEvidence(source.row,cache)});
+    return images;
+  }
+  async function prepareCaseCopyIdentity(patient,items,cache=new Map()) {
+    const prepared = new Map();
+    for (const item of items) {
+      const sources = caseCopyRadiographs(patient,item);
+      prepared.set(item.id + ':' + item.version,await prepareCaseCopySources(sources,cache));
+    }
+    return prepared;
+  }
+  function checkCaseCopyIdentity(patient,item,prepared) {
+    const sources = caseCopyRadiographs(patient.id,item);
+    const images = prepared.get(item.id + ':' + item.version);
+    check(images && images.length === sources.length,'Die Aktenbezüge wurden während der Prüfung geändert.',409);
+    const pending = [];
+    for (let index = 0; index < sources.length; index++) {
+      const source = sources[index];
+      const evidence = images[index];
+      check(evidence.id === source.id && evidence.series === source.row.data.dicom.series,
+        'Die Röntgenaufnahme wurde während der Prüfung geändert.',409);
+      if (radiographBirthReviewRequired(source.row,patient,evidence.evidence)) pending.push({id:source.id,title:source.title});
+    }
+    return pending;
+  }
   function createCaseCopy(patient,account,input,channel) {
     const scope = field(input.scope,'Gewünschter Umfang',2000) || 'Vollständige Behandlungsakte';
     const id = randomUUID();
@@ -2015,7 +2066,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'case.copy.read',row.id);
     return {...caseCopyHistory(row),available};
   });
-  route('GET', /^\/api\/case-copies\/([0-9a-f-]+)\/files$/, clinicalRoles, ({account,match}) => {
+  route('GET', /^\/api\/case-copies\/([0-9a-f-]+)\/files$/, clinicalRoles, async ({account,match,token}) => {
     const request = get('SELECT id,patient FROM case_copy_requests WHERE id=?',match[1]);
     check(request,'Anfrage nicht gefunden.',404);
     const uploaded = all(`SELECT id,version,kind,data,timestamp FROM current_records
@@ -2032,8 +2083,33 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       )`,request.patient).map(row => ({id:row.id,version:row.version,kind:row.kind,title:JSON.parse(row.data).title,
         timestamp:row.timestamp,url:'/api/case-copies/' + request.id + '/files/' + row.id + '/' + row.version}));
     audit(account.id,'case.copy.files',request.id);
-    return [...uploaded,...documents].sort((a,b) => b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id) || b.version-a.version)
+    const items = [...uploaded,...documents].sort((a,b) => b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id) || b.version-a.version)
       .map(({timestamp,...item}) => item);
+    const cache = new Map();
+    const checks = [];
+    for (const item of items) {
+      if (!['radiograph','letter'].includes(item.kind)) continue;
+      let sources = [];
+      try {
+        sources = caseCopyRadiographs(request.patient,item);
+        const prepared = new Map([[item.id + ':' + item.version,await prepareCaseCopySources(sources,cache)]]);
+        checks.push({item,sources,prepared});
+      } catch {
+        checks.push({item,sources,error:true});
+      }
+    }
+    check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
+    const patient = readPatient(request.patient);
+    for (const {item,sources,prepared,error} of checks) {
+      if (error) item.identityReview = {unavailable:true,sources:sources.map(({id,title}) => ({id,title}))};
+      else try {
+        const pending = checkCaseCopyIdentity(patient,item,prepared);
+        if (pending.length) item.identityReview = {unavailable:false,sources:pending};
+      } catch {
+        item.identityReview = {unavailable:true,sources:sources.map(({id,title}) => ({id,title}))};
+      }
+    }
+    return items;
   });
   route('GET', /^\/api\/case-copies\/([0-9a-f-]+)\/files\/([0-9a-f-]+)\/(\d+)$/, clinicalRoles, ({res,account,match}) => {
     const request = get('SELECT id,patient FROM case_copy_requests WHERE id=?',match[1]);
@@ -2051,10 +2127,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Content-Length':contents.length});
     res.end(contents);
   });
-  route('POST', /^\/api\/case-copies\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+  route('POST', /^\/api\/case-copies\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match,token}) => {
     const input = await requestBody(req);
     const action = one(input.action,['publish','external','deny','reopen'],'Aktion zur Aktenkopie');
+    let prepared;
+    if (action === 'publish') {
+      const request = get('SELECT id,patient FROM case_copy_requests WHERE id=?',match[1]);
+      check(request,'Anfrage nicht gefunden.',404);
+      const current = currentCopyEvent(request.id);
+      check(input.version === (current?.version || 0) && openCaseCopy(current),
+        'Die Anfrage wurde inzwischen geändert.',409);
+      check(Array.isArray(input.files) && input.files.length > 0 && input.files.length <= 100,
+        'Wählen Sie mindestens eine und höchstens 100 geprüfte Dateien.');
+      prepared = await prepareCaseCopyIdentity(request.patient,input.files);
+    }
     return transaction(db,() => {
+      if (prepared) check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const row = get(caseCopyRows + ' WHERE q.id=?',match[1]);
       check(row,'Anfrage nicht gefunden.',404);
       const current = currentCopyEvent(row.id);
@@ -2073,6 +2161,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         recipient = get("SELECT id FROM accounts WHERE patient=? AND role='patient' AND active=1",row.patient)?.id;
         check(recipient,'Für diese Akte fehlt ein aktives persönliches Portalkonto.',409);
         files = caseCopySelection(row.patient,input.files);
+        const patient = readPatient(row.patient);
+        for (const item of input.files) check(checkCaseCopyIdentity(patient,item,prepared).length === 0,
+          'Dokumentieren Sie vor der Portalbereitstellung den Identitätsabgleich der zugeordneten Röntgenaufnahme.',409);
       }
       run('INSERT INTO case_copy_events VALUES (?,?,?,?,?,?,?,?,?)',row.id,version,account.id,now(),action,response,note,recipient,
         action === 'publish' ? input.coverage : null);

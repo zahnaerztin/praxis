@@ -635,6 +635,21 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.deepEqual(invoiceList.events.find(item => item.line === importedInvoices[0].line),{
     id:invoiceBatch.id,line:importedInvoices[0].line,date:'2020-01-06',invoiceNumber:'RE-101',invoice:importedInvoices[0].invoice});
   assert.equal(invoiceList.events.filter(item => item.invoiceNumber === 'RE-105').length,2);
+  const invoiceNumberPath = `patients/${patient}/sws-invoices?number=`;
+  const numberedInvoices = (await request(invoiceNumberPath + 'RE-101',{cookie:clinical})).result;
+  assert.equal(numberedInvoices.total,1);
+  assert.equal(numberedInvoices.events[0].line,importedInvoices[0].line);
+  assert.equal((await request(invoiceNumberPath + '%20RE-101%20',{cookie:clinical})).result.total,1);
+  assert.equal((await request(invoiceNumberPath + 're-101',{cookie:clinical})).result.total,0);
+  assert.equal((await request(invoiceNumberPath,{cookie:clinical})).result.total,7);
+  const openInvoices = (await request(`patients/${patient}/sws-invoices?open=1`,{cookie:clinical})).result;
+  assert.equal(openInvoices.total,5);
+  assert.deepEqual(openInvoices.events.map(item => item.invoiceNumber).sort(),['RE-101','RE-104','RE-105','RE-105','RE-106']);
+  assert.equal(openInvoices.events.find(item => item.invoiceNumber === 'RE-104').invoice.currency,'DM');
+  assert.equal((await request(invoiceNumberPath + 'RE-101&open=1',{cookie:clinical})).result.total,1);
+  assert.equal((await request(invoiceNumberPath + 'RE-102&open=1',{cookie:clinical})).result.total,0);
+  await request(`patients/${patient}/sws-invoices?open=2`,{cookie:clinical,status:400});
+  await request(invoiceNumberPath + 'x'.repeat(1025),{cookie:clinical,status:400});
   for (const cookie of [office,portal]) await request(invoicePath,{cookie,status:403});
   assert.equal((await request(`patients/${otherPatient}/sws-invoices?page=1`,{cookie:clinical})).result.total,0);
   await request(`patients/${patient}/sws-invoices?page=0`,{cookie:clinical,status:400});

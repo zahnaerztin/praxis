@@ -3019,15 +3019,24 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-invoices$/, clinicalRoles, ({account,match,url}) => {
     const patient = readPatient(match[1]);
     const page = Number(url.searchParams.get('page') ?? 1);
+    const number = (url.searchParams.get('number') ?? '').trim();
+    const open = url.searchParams.get('open') ?? '';
+    check(number.length <= 1024 && ['', '1'].includes(open),'Die Suchangaben für historische Rechnungen sind ungültig.');
     const from = ` FROM current_records c, json_each(c.data,'$.events') e
-      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType')='R001'`;
-    const {total} = get('SELECT count(*) AS total' + from,patient.id);
+      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType')='R001'
+      AND (?='' OR json_extract(e.value,'$.invoiceNumber')=?)
+      AND (?='' OR (json_extract(e.value,'$.fields[9]')='0'
+        AND json_extract(e.value,'$.fields[15]') IN ('1','2')
+        AND json_extract(e.value,'$.fields[10]') NOT GLOB '*[^0-9]*'
+        AND ltrim(json_extract(e.value,'$.fields[10]'),'0')<>''))`;
+    const filters = [patient.id,number,number,open];
+    const {total} = get('SELECT count(*) AS total' + from,...filters);
     const pageSize = 30;
     const pages = Math.max(1,Math.ceil(total/pageSize));
     check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
     const events = all(`SELECT c.id,json_extract(e.value,'$.date') AS date,json_extract(e.value,'$.line') AS line,
       json_extract(e.value,'$.invoiceNumber') AS invoiceNumber,json_extract(e.value,'$.fields') AS fields` + from +
-      ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',patient.id,pageSize,(page-1)*pageSize)
+      ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',...filters,pageSize,(page-1)*pageSize)
       .map(({fields,...event}) => ({...event,invoice:swsInvoiceView(event,JSON.parse(fields))}));
     audit(account.id,'sws.invoice.read',patient.id);
     return {events,total,page,pages};

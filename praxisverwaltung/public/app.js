@@ -532,7 +532,12 @@ async function swsHistoryPage(id,patient,selected) {
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
     (parFilter ? panel('Historische PAR-Pläne','<div class="panel-copy" data-history-par-result aria-live="polite"></div>') : '') +
-    (invoiceFilter ? panel('Historische Rechnungen','<div class="panel-copy" data-history-invoice-result aria-live="polite"></div>') : '') +
+    (invoiceFilter ? panel('Historische Rechnungen','<div class="panel-copy"><p>Filtern Sie nach der vollständigen Rechnungsnummer und dem Restbetrag im Export.</p>' +
+      '<form data-history-invoice-form>' + input('number','Rechnungsnummer im Altsystem') +
+      boolField('open','Nur Rechnungssätze mit positivem Restbetrag im Export') +
+      '<div class="actions"><button class="btn" type="submit">Rechnungen suchen</button> ' +
+      '<button class="btn" type="button" data-history-invoice-reset>Filter zurücksetzen</button></div></form>' +
+      '<div data-history-invoice-result aria-live="polite"></div></div>') : '') +
     (serviceFilter ? panel('Historische Leistungen suchen','<div class="panel-copy"><p>Filtern Sie nach vollständigem Leistungscode, Planidentifikation oder Rechnungsnummer aus dem Altsystem. Leere Felder zeigen alle Leistungen.</p>' +
       '<form data-history-service-form>' + grid(input('code','Leistungscode') + input('plan','Planidentifikation') + input('invoice','Rechnungsnummer im Altsystem')) +
       '<div class="actions"><button class="btn" type="submit">Leistungen suchen</button></div></form>' +
@@ -754,10 +759,13 @@ function setupSwsHistory(screen) {
   const fileForm = screen.querySelector('[data-history-file]');
   const serviceForm = screen.querySelector('[data-history-service-form]');
   const serviceResult = screen.querySelector('[data-history-service-result]');
+  const invoiceForm = screen.querySelector('[data-history-invoice-form]');
+  const invoiceResult = screen.querySelector('[data-history-invoice-result]');
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
   let ebzPreview = null;
   let serviceFilters = {code:'',plan:'',invoice:''};
+  let invoiceFilters = {number:'',open:false};
   const showError = message => { error.textContent = message; error.hidden = !message; };
   const setBusy = value => {
     busy = value;
@@ -840,10 +848,13 @@ function setupSwsHistory(screen) {
       '<button class="btn" type="button" data-history-par-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
   async function loadInvoices(page) {
-    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-invoices?' + new URLSearchParams({page:String(page)}));
+    const query = new URLSearchParams({page:String(page)});
+    if (invoiceFilters.number) query.set('number',invoiceFilters.number);
+    if (invoiceFilters.open) query.set('open','1');
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-invoices?' + query);
     if (!screen.isConnected) return;
-    const target = screen.querySelector('[data-history-invoice-result]');
-    target.innerHTML = '<p>' + esc(data.total) + ' historische Rechnungssätze aus der Systemwechseldatei.</p>' +
+    invoiceResult.innerHTML = '<p>' + esc(data.total) + ' historische Rechnungssätze aus der Systemwechseldatei' +
+      (invoiceFilters.open ? ' mit positivem Restbetrag im Export.' : '.') + '</p>' +
       table(['Rechnungsdatum','Rechnungsnummer','Rechnungsbetrag','Offener Betrag',''],data.events.map(item => [
         esc(displayDate(item.date)),esc(item.invoiceNumber),esc(swsInvoiceAmount(item.invoice.amount,item.invoice.currency)),
         esc(swsInvoiceAmount(item.invoice.openAmount,item.invoice.currency)),
@@ -852,6 +863,18 @@ function setupSwsHistory(screen) {
       '<nav aria-label="Seiten der historischen Rechnungen"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
       '<button class="btn" type="button" data-history-invoice-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
       '<button class="btn" type="button" data-history-invoice-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+  }
+  if (invoiceForm) {
+    invoiceForm.addEventListener('input',() => {
+      invoiceResult.textContent = 'Filter geändert. Wählen Sie „Rechnungen suchen“, um die Ergebnisse zu aktualisieren.';
+    });
+    invoiceForm.addEventListener('submit',event => {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      invoiceFilters = {number:invoiceForm.elements.number.value.trim(),open:invoiceForm.elements.open.checked};
+      invoiceResult.replaceChildren();
+      run(() => loadInvoices(1));
+    });
   }
   async function loadServices(page) {
     const query = new URLSearchParams({...serviceFilters,page:String(page)});
@@ -905,6 +928,15 @@ function setupSwsHistory(screen) {
     if (event.target.closest('[data-history-ebz-form]')) clearEbzPreview();
   });
   screen.addEventListener('click',event => {
+    const invoiceReset = event.target.closest('[data-history-invoice-reset]');
+    if (invoiceReset) {
+      if (busy) return;
+      invoiceForm.elements.number.value = '';
+      invoiceForm.elements.open.checked = false;
+      invoiceFilters = {number:'',open:false};
+      invoiceResult.replaceChildren();
+      return run(() => loadInvoices(1));
+    }
     const invoicePage = event.target.closest('[data-history-invoice-page]');
     if (invoicePage) return run(() => loadInvoices(Number(invoicePage.dataset.historyInvoicePage)));
     const ebzConfirm = event.target.closest('[data-history-ebz-confirm]');

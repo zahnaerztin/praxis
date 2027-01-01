@@ -5100,7 +5100,7 @@ async function ebzDetail(id) {
       '<section class="ebz-reply"><div class="panel-heading"><h3>Prüfung vom ' + esc(timestamp(review.createdAt)) + '</h3></div>' +
       detailList([['Erfasst durch',review.actor],['Bisherige Krankenkasse',review.oldPayerName],['Bisheriges IK',review.oldPayerId],
         ['Gemeldetes Ende des Leistungsanspruchs',displayDate(review.endedOn)],['Neue Krankenkasse',review.receivingPayerName],
-        ['Neues Haupt-IK',review.receivingPayerId],['Versicherungsbeginn laut Fall',displayDate(review.coverageFrom)],
+        ['Neues Haupt-IK',review.receivingPayerId],['Nachweiszeitraum laut Fall ab',displayDate(review.coverageFrom)],
         ['Nachweis',review.proof],['Nachweis geprüft am',displayDate(review.proofDate)],['Nachweisreferenz',review.proofReference],
         ['Abschlagsnummer für die bisherige Krankenkasse',String(review.lastOldInstalment)],['Nachweis der bisherigen Abrechnung',review.settlementEvidence]]) +
       '<div class="panel-copy actions">' + link('Neuen KFO-Abrechnungsfall öffnen','gkvcase/' + review.receivingCaseId,'file') +
@@ -10111,7 +10111,7 @@ async function kfoTransferReviewForm(id) {
     const selected = cases.find(item => item.id + ':' + item.version === form.elements.receivingCase.value);
     form.querySelector('[data-kfo-transfer-case]').innerHTML = selected ? detailList([
       ['Neue Krankenkasse',selected.payer],['Haupt-IK',selected.ik],['Abrechnungsquartal',quarterLabel(selected.quarter)],
-      ['Fallfassung',String(selected.version)],['Versicherungsbeginn laut Fall',displayDate(selected.coverageFrom)],
+      ['Fallfassung',String(selected.version)],['Nachweiszeitraum laut Fall ab',displayDate(selected.coverageFrom)],
       ['Nachweis',selected.proof],['Nachweis geprüft am',displayDate(selected.proofDate)],['Nachweisreferenz',selected.proofReference]]) : '<p>Bitte einen KFO-Abrechnungsfall auswählen.</p>';
   };
   form.elements.receivingCase.addEventListener('change',showCase); showCase();

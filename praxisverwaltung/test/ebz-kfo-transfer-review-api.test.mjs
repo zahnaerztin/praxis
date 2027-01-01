@@ -154,7 +154,7 @@ test('KFO payer transfer review binds documented insurer evidence without export
   const [overview] = archiveDocuments(archive,[]);
   const html = overview.bytes.toString();
   assert.match(html,/Lokale Prüfung mit fiktiven Daten/);
-  assert.match(html,/Versicherungsbeginn laut neuer Fallfassung/);
+  assert.match(html,/Nachweiszeitraum laut neuer Fallfassung ab/);
   assert.ok(html.includes('href="#eintrag-' + plan.id + '-fassung-' + plan.version + '"'));
   assert.ok(html.includes('href="#eintrag-' + receiving.id + '-fassung-' + receiving.version + '"'));
   const changedCase = await call('gkv/cases/' + receiving.id,{...valid,version:receiving.version,title:'Fiktiv geänderter neuer Kassenfall'},200,team,'PUT');

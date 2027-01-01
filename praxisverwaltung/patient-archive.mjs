@@ -691,7 +691,7 @@ function overview(archive,files) {
       'Abschlagsnummer für die bisherige Krankenkasse':item.lastOldInstalment,
       'Nachweis der Abschlagsprüfung':item.settlementEvidence,
       'Neue Krankenkasse':item.receivingPayerName,'Haupt-IK der neuen Krankenkasse':item.receivingPayerId,
-      'Versicherungsbeginn laut neuer Fallfassung':displayDay(item.coverageFrom),'Art des Versicherungsnachweises':item.proof,
+      'Nachweiszeitraum laut neuer Fallfassung ab':displayDay(item.coverageFrom),'Art des Versicherungsnachweises':item.proof,
       'Prüfdatum des Anspruchsnachweises':displayDay(item.proofDate),'Nachweisangaben':item.proofReference,
       'Genehmigungsantwort':item.approvalReplyId,'Endeantwort':item.coverageEndReplyId,'Erfasst am':item.createdAt,
     }) + '<dl><dt>Geprüfte KFO-Planfassung</dt><dd>' + revisionReference(item.sourcePlanId,item.sourceVersion,

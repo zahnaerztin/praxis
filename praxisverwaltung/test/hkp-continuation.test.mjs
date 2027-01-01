@@ -134,6 +134,11 @@ test('continuation binds external settlement, exact historical basis, remaining 
     assert.equal(damaged.current,false);
     assert.match(damaged.problem,/Prüfsumme/);
     updatePdf.run(pdf.stdout,approvalDocument);
+    updatePdf.run(Buffer.from('Beschädigter Nachweis der externen Teilabrechnung'),proof.id);
+    const damagedExternalEvidence = (await team(feePath)).reviews[0];
+    assert.equal(damagedExternalEvidence.current,false);
+    assert.match(damagedExternalEvidence.problem,/Nachweis der externen Teilabrechnung/);
+    updatePdf.run(pdf.stdout,proof.id);
   } finally { auditDb.close(); }
   assert.equal((await team(feePath)).reviews[0].current,true);
   await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:'Veraltet'},409);

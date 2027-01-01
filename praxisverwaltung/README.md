@@ -85,6 +85,8 @@ Die **Praxisübersicht** und **Fällige Vorgänge** zeigen Wiedervorlagen zur Be
 
 Bei einer Absage wird die Wiedervorlage erneut fällig. So bleibt der Vorgang sichtbar, bis ein neuer Termin vereinbart, ein Kontaktversuch terminiert oder der Vorgang fachlich abgeschlossen wurde. Nach dem Abschluss kann das Behandlungsteam eine weitere Wiedervorlage mit eigenem Datum anlegen. Kontaktprotokoll und Abschluss bleiben in der Akte nachvollziehbar.
 
+Aus einem Behandlungseintrag, einer offenen Diagnose oder einem PAR-Befund können Sie eine Wiedervorlage mit Aktenbezug anlegen. Hat sich der Bezugseintrag zwischenzeitlich geändert, prüfen Sie die aktuelle Fassung und übernehmen sie im Formular ausdrücklich. Bei einem Abschluss mit zugeordnetem Termin wird dessen geprüfte Fassung festgehalten. Der Verlauf und das Offline-Aktenpaket verlinken auf die dokumentierten Fassungen.
+
 ### Optionale E-Mail-Hinweise zu Terminen
 
 In einer HTTPS-Testinstanz mit SMTP kann die betroffene Person unter **Mein Konto** freiwillig E-Mail-Hinweise für Terminbuchungen, Änderungen und Absagen aktivieren. Sie bestätigt die in der Praxis hinterlegte Adresse mit einem zeitlich begrenzten E-Mail-Code. Die Hinweise enthalten einen Verweis auf die Portalanmeldung. Die genauen Terminangaben sind im Portal sichtbar. Über **E-Mail-Hinweise abbestellen** beendet die Person den Versand. Eine Änderung der hinterlegten Adresse setzt die Freigabe zurück. [Berliner Datenschutzbeauftragte zur Terminverwaltung](https://www.datenschutz-berlin.de/themen/gesundheit/terminverwaltung/)

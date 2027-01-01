@@ -5031,7 +5031,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     });
   });
   function followupAppointment(row) {
-    return row.data.appointment ? readRecord(row.data.appointment) : null;
+    const appointment = row.data.appointment ? readRecord(row.data.appointment) : null;
+    return appointment?.kind === 'appointment' && appointment.patient === row.patient ? appointment : null;
   }
   function followupView(account,row,appointment = followupAppointment(row)) {
     const data = row.data;
@@ -5055,7 +5056,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const {title,category,date,nextContact,status} = data;
     return {id:row.id,kind:row.kind,patient:row.patient,version:row.version,closed,attention,attentionDate,display,
       patientName:row.patientName || get('SELECT name FROM patients WHERE id=?',row.patient)?.name,
-      appointment:appointment && {id:appointment.id,date:appointment.data.date,start:appointment.data.start,status:appointment.data.status},
+      appointment:appointment && {id:appointment.id,version:appointment.version,title:appointment.data.title,date:appointment.data.date,start:appointment.data.start,
+        end:appointment.data.end,status:appointment.data.status},
       data:clinicalRoles.includes(account.role) ? data : {title,category,date,nextContact,status}};
   }
   function followupRecord(id) {
@@ -5063,6 +5065,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row?.kind === 'followup','Wiedervorlage nicht gefunden.',404);
     return row;
   }
+  function followupSource(patient,id) {
+    const source = readRecord(id);
+    return source?.patient === patient && ['note','parstatus','uptapproval','diagnosis'].includes(source.kind) ? source : null;
+  }
+  const usableFollowupSource = source => Boolean(source && (source.kind !== 'diagnosis' || source.data.status !== 'Fehleintrag'));
   function followupDetails(input) {
     const category = one(input.category,followupTypes,'Art der Wiedervorlage');
     return {title:category,category,date:day(input.date,'Fachliches Zieldatum'),
@@ -5079,15 +5086,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const patient = url.searchParams.get('patient') || null;
     const filter = one(url.searchParams.get('filter') || 'active',['due','active','all'],'Ansicht');
     if (patient) readPatient(patient);
-    const rows = all(`SELECT c.*,p.name AS patientName,a.data AS appointmentData FROM current_records c
+    const rows = all(`SELECT c.*,p.name AS patientName,a.version AS appointmentVersion,a.data AS appointmentData FROM current_records c
       JOIN patients p ON p.id=c.patient
-      LEFT JOIN current_records a ON a.id=json_extract(c.data,'$.appointment') AND a.kind='appointment'
+      LEFT JOIN current_records a ON a.id=json_extract(c.data,'$.appointment') AND a.kind='appointment' AND a.patient=c.patient
       WHERE c.kind='followup' AND (? IS NULL OR c.patient=?)
       ORDER BY json_extract(c.data,'$.date'),p.name,c.id`,patient,patient);
     audit(account.id,'followup.list',patient);
-    const results = rows.map(({appointmentData,...raw}) => {
+    const results = rows.map(({appointmentData,appointmentVersion,...raw}) => {
       const row = parseRecord(raw);
-      const appointment = appointmentData && {id:row.data.appointment,data:JSON.parse(appointmentData)};
+      const appointment = appointmentData && {id:row.data.appointment,version:appointmentVersion,data:JSON.parse(appointmentData)};
       return followupView(account,row,appointment);
     }).filter(row =>
       filter === 'all' || (filter === 'due' ? row.attention : !row.closed));
@@ -5111,25 +5118,39 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'followup.read',row.id);
     const events = all(`SELECT r.timestamp,r.data,a.name FROM revisions r JOIN accounts a ON a.id=r.author
       WHERE r.record=? ORDER BY r.version DESC`,row.id).map(parseRecord).map(({data,name,timestamp}) => {
-      const {type,channel,outcome,date,start,appointment,appointmentVersion,reason} = data.event;
-      return {type,channel,outcome,date,start,appointment,appointmentVersion,name,timestamp,...(clinicalRoles.includes(account.role) ? {reason} : {})};
+      const {type,channel,outcome,date,start,appointment,appointmentVersion,appointmentStatus,reason} = data.event;
+      return {type,channel,outcome,date,start,appointment,appointmentVersion,appointmentStatus,name,timestamp,...(clinicalRoles.includes(account.role) ? {reason} : {})};
     });
-    return {...followupView(account,row),events};
+    let sourceStatus = null;
+    if (clinicalRoles.includes(account.role) && row.data.source) {
+      const current = followupSource(row.patient,row.data.source);
+      const snapshot = current && Number.isSafeInteger(row.data.sourceVersion) ? parseRecord(get(
+        'SELECT data FROM revisions WHERE record=? AND version=?',current.id,row.data.sourceVersion)) : null;
+      const available = Boolean(snapshot);
+      sourceStatus = {id:row.data.source,version:row.data.sourceVersion ?? null,kind:current?.kind ?? null,
+        title:snapshot?.data.title ?? null,currentVersion:current?.version ?? null,currentTitle:current?.data.title ?? null,
+        currentStatus:current?.data.status ?? null,available,changed:available && current.version !== row.data.sourceVersion,
+        usable:usableFollowupSource(current)};
+    }
+    return {...followupView(account,row),events,...(clinicalRoles.includes(account.role) ? {sourceStatus} : {})};
   });
   route('POST', /^\/api\/followups$/, clinicalRoles, async ({req,account}) => {
     const input = await requestBody(req);
-    const patient = readPatient(field(input.patient,'Patientenakte',36,true)).id;
+    const patient = field(input.patient,'Patientenakte',36,true);
     const data = followupDetails(input);
     const sourceId = field(input.source,'Bezugseintrag',36);
-    if (sourceId) {
-      const source = readRecord(sourceId);
-      check(source?.patient === patient && ['note','parstatus','uptapproval','diagnosis'].includes(source.kind),
-        'Wählen Sie einen Behandlungseintrag, eine Diagnose oder einen PAR-Bezug derselben Patientenakte.');
-      check(source.version === input.sourceVersion,'Der Bezugseintrag wurde geändert. Öffnen Sie die Planung erneut.',409);
-      data.source = source.id;
-      data.sourceVersion = source.version;
-    }
     return transaction(db,() => {
+      readPatient(patient);
+      if (sourceId) {
+        const source = followupSource(patient,sourceId);
+        check(source,
+          'Wählen Sie einen Behandlungseintrag, eine Diagnose oder einen PAR-Bezug derselben Patientenakte.');
+        check(Number.isSafeInteger(input.sourceVersion) && source.version === input.sourceVersion &&
+          usableFollowupSource(source),'Der Bezugseintrag wurde geändert oder ist nicht mehr als Quelle zulässig.',
+          409,'followup_source_changed');
+        data.source = source.id;
+        data.sourceVersion = source.version;
+      }
       checkFollowupDuplicate(patient,data);
       return followupView(account,saveRecord('followup',patient,{...data,status:'Offen',event:{type:'Angelegt'}},account.id));
     });
@@ -5141,7 +5162,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const row = followupRecord(match[1]);
       check(row.version === input.version && !followupClosed.includes(row.data.status),
-        'Der Stand der Wiedervorlage hat sich geändert oder der Vorgang ist abgeschlossen.',409);
+        'Der Stand der Wiedervorlage hat sich geändert oder der Vorgang ist abgeschlossen.',409,'followup_state_changed');
       const appointment = followupAppointment(row);
       const waiting = !appointment || appointment.data.status === 'Abgesagt';
       const data = {...row.data};
@@ -5185,10 +5206,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           date:booked.data.date,start:booked.data.start};
       }
       if (action === 'complete' || action === 'close') {
+        check(row.data.appointment ? appointment && input.appointment === appointment.id && input.appointmentVersion === appointment.version :
+          input.appointment === null && input.appointmentVersion === null,
+        'Der zugeordnete Termin wurde geändert. Prüfen Sie den Termin erneut.',409,'followup_appointment_changed');
         check(waiting || (action === 'complete' && appointment.data.status === 'Abgeschlossen'),
           'Schließen Sie den zugeordneten Termin im Kalender ab oder erfassen Sie seine Absage.',409);
         data.status = action === 'complete' ? 'Erledigt' : 'Beendet';
-        data.event = {type:data.status,reason:field(input.reason,'Abschlussvermerk',1000,true)};
+        data.event = {type:data.status,reason:field(input.reason,'Abschlussvermerk',1000,true),
+          ...(appointment ? {appointment:appointment.id,appointmentVersion:appointment.version,date:appointment.data.date,
+            start:appointment.data.start,appointmentStatus:appointment.data.status} : {appointment:null,appointmentVersion:null})};
       }
       return followupView(account,saveRecord(row.kind,row.patient,data,account.id,row));
     });

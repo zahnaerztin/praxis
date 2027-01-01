@@ -5268,6 +5268,31 @@ async function followupsPage(filter) {
       (id === selected ? ' class="selected" aria-current="page"' : '') + '>' + esc(label) + '</a>').join('') + '</nav>' +
     panel(title,followupListing(rows,true,message));
 }
+function followupEventAppointment(event) {
+  const closing = ['Erledigt','Beendet'].includes(event.type);
+  if (!event.appointment) return closing ? '<small>' + (event.appointment === null ?
+    'Ohne zugeordneten Termin abgeschlossen' : 'Terminfassung beim Abschluss nicht dokumentiert') + '</small>' : '';
+  const stateLabel = event.appointmentStatus ? '<small>Terminstand beim Abschluss · ' + esc(event.appointmentStatus) + '</small>' : '';
+  const versionLabel = closing ? 'Terminfassung beim Abschluss' : 'Zugeordnete Terminfassung';
+  return stateLabel + (event.appointmentVersion ? button(versionLabel + ' ' + event.appointmentVersion + ' ansehen',
+    'history:' + event.appointment + ':' + event.appointmentVersion,'clock','quiet') :
+    '<small>Terminfassung nicht dokumentiert</small>') +
+    '<small><a class="text-link" href="' + href('record/' + event.appointment) + '">Aktuelle Fassung dieses Termins öffnen</a></small>';
+}
+function followupSourceDetails(source) {
+  if (!source) return '';
+  const details = detailList([
+    ['Bezugseintrag bei Anlage',source.title],
+    ['Fassung bei Anlage',source.version ?
+      'Fassung ' + source.version + (source.available ? '' : ' · Eintrag dieser Fassung nicht verfügbar') : 'Nicht dokumentiert'],
+    ['Aktueller Stand',source.currentVersion ? 'Fassung ' + source.currentVersion +
+      (source.currentStatus ? ' · ' + source.currentStatus : '') : 'Bezugseintrag nicht verfügbar'],
+  ]);
+  const context = source.version && source.available ? button('Bezugsfassung ' + source.version + ' ansehen',
+    'letter-source:' + source.id + ':' + source.version,'file') : '';
+  const current = source.currentVersion ? link('Aktuellen Bezugseintrag öffnen','record/' + source.id,'file') : '';
+  return panel('Aktenbezug',details,context + current);
+}
 async function followupDetail(id) {
   const row = await api('/followups/' + id);
   const d = row.data;
@@ -5279,30 +5304,41 @@ async function followupDetail(id) {
       button('Bestehenden Termin zuordnen','followup-action:' + id + ':link','link'));
     if (clinical()) {
       actions.push(button('Planung bearbeiten','followup-action:' + id + ':edit','edit'));
-      if (eligible || row.appointment.status === 'Abgeschlossen') actions.push(button('Erledigt dokumentieren','followup-action:' + id + ':complete','file'));
-      if (eligible) actions.push(button('Vorgang beenden','followup-action:' + id + ':close','close'));
+      if (eligible || row.appointment.status === 'Abgeschlossen') actions.push(button('Erledigt dokumentieren','followup-action:' + id + ':complete:' +
+        (row.appointment?.id || '') + ':' + (row.appointment?.version || ''),'file'));
+      if (eligible) actions.push(button('Vorgang beenden','followup-action:' + id + ':close:' +
+        (row.appointment?.id || '') + ':' + (row.appointment?.version || ''),'close'));
     }
   }
   if (!state.recovery && row.closed && clinical()) actions.push(button('Weitere Wiedervorlage anlegen','followup-new:' + row.patient + ':' +
-    (d.source || '') + ':' + d.category,'plus','primary'));
+    (d.source || '') + ':' + d.category + ':' + (d.sourceVersion || ''),'plus','primary'));
   return '<a class="text-link back" href="#followups">‹ Wiedervorlagen</a>' +
     pageHead(d.category,row.patientName,actions.join('')) +
     panel('Planung',detailList([['Stand',row.display],['Fachliches Zieldatum',displayDate(d.date)],
-      ['Nächster Kontakt',d.nextContact ? displayDate(d.nextContact) : ''],['Gebuchter Termin',row.appointment ?
-        displayDate(row.appointment.date) + ' · ' + row.appointment.start + ' · ' + row.appointment.status : ''],
-      ['Fassung des Bezugseintrags',d.sourceVersion ? String(d.sourceVersion) : '']]) +
+      ['Nächster Kontakt',d.nextContact ? displayDate(d.nextContact) : ''],['Aktueller zugeordneter Termin',row.appointment ?
+        displayDate(row.appointment.date) + ' · ' + row.appointment.start + ' · ' + row.appointment.status + ' · Fassung ' + row.appointment.version : '']]) +
       (d.note ? '<div class="panel-copy"><h3>Interne Hinweise</h3><p class="long-text">' + esc(d.note) + '</p></div>' : '') +
       '<div class="panel-copy actions">' + link('In der Patientenakte öffnen','patient/' + row.patient + '/followups','people') +
-      (row.appointment ? link('Termin öffnen','record/' + row.appointment.id,'calendar') : '') +
-      (d.source ? link('Bezugseintrag öffnen','record/' + d.source,'file') +
-        button('Bezugsfassung ansehen','letter-source:' + d.source + ':' + d.sourceVersion,'file') : '') + '</div>') +
+      (row.appointment ? link('Aktuellen Termin öffnen','record/' + row.appointment.id,'calendar') : '') + '</div>') +
+    followupSourceDetails(row.sourceStatus) +
     panel('Verlauf',table(['Erfasst am','Durch','Vorgang','Ergebnis'],row.events.map(event => [
       esc(timestamp(event.timestamp)),esc(event.name),esc(event.type),
       esc([event.date && displayDate(event.date),event.start,event.channel,event.outcome,event.reason].filter(Boolean).join(' · ') || '–') +
-        (event.appointment ? '<small><a class="text-link" href="' + href('record/' + event.appointment) + '">Aktuellen Termin öffnen</a></small>' +
-          (event.appointmentVersion ? button('Zugeordnete Terminfassung ' + event.appointmentVersion + ' ansehen',
-            'history:' + event.appointment + ':' + event.appointmentVersion,'clock','quiet') : '') : ''),
+        followupEventAppointment(event),
     ])),clinical() ? button('Versionen anzeigen','history:' + id,'clock') : '');
+}
+function followupSourcePreview(data) {
+  if (data.icd) return diagnosisContent(data,false);
+  if (data.teeth && data.clinician) return renderPar(data);
+  if (data.originalId && data.firstUpt && data.regularUntil) return renderUptApproval(data);
+  const plan = data.treatmentPlan;
+  const targets = data.treatmentTargets || [];
+  return detailList([['Titel',data.title],['Datum',data.date && displayDate(data.date)],['Stand',data.status],
+    ['Anamnese',data.anamnesis],['Befunde und Diagnosen',data.diagnosis],['Dokumentation',data.body],
+    ['Weiteres Vorgehen',data.followUp],['Berichtigungsgrund',data.correction],
+    ['Behandlungsplan',plan ? plan.title + ' · Fassung ' + plan.version : '']]) +
+    (targets.length ? table(['Zahn','Flächen','Maßnahme'],targets.map(target =>
+      [esc(target.tooth),esc(treatmentSurfaces(target)),esc(target.measure)])) : '');
 }
 function followupFields(d = {}, lockCategory = false) {
   return (lockCategory ? '<input type="hidden" name="category" value="' + esc(d.category) + '">' :
@@ -5310,27 +5346,83 @@ function followupFields(d = {}, lockCategory = false) {
     input('date','Fachliches Zieldatum',d.date || '','date',true) +
     input('nextContact','Nächster Kontakt',d.nextContact || '','date') + area('note','Interne Hinweise',d.note || '',false);
 }
-async function followupNew(patient,source,category) {
+async function followupNew(patient,source,category,visibleVersion) {
   const context = clinicalRecordFormContext();
-  const [people,relation,person] = await Promise.all([patient ? [] : patients(),source ? api('/records/' + source) : null,
-    patient ? api('/patients/' + patient) : null]);
+  let people,relation,person,history;
+  try {
+    [people,relation,person,history] = await Promise.all([patient ? [] : patients(),source ? api('/records/' + source) : null,
+      patient ? api('/patients/' + patient) : null,source && visibleVersion ? api('/records/' + source + '/history') : []]);
+  } catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
-  modal('Wiedervorlage anlegen',(person ? patientFormIdentity(person) : '') + (relation ? '<p>Bezug ' + esc(relation.data.title) + ' · Fassung ' + esc(relation.version) + '</p>' : '') +
+  if (relation && relation.patient !== patient) throw new Error('Der Bezugseintrag gehört nicht zu dieser Patientenakte.');
+  const original = history.find(entry => entry.version === Number(visibleVersion));
+  let needsRefresh = false, mustConfirm = Boolean(source && (!visibleVersion || relation.version !== Number(visibleVersion)));
+  const usable = () => !relation || relation.kind !== 'diagnosis' || relation.data.status !== 'Fehleintrag';
+  const sourceDetails = () => !relation ? '' : '<h3>Bezugseintrag</h3>' +
+    (visibleVersion ? '<p>Zuvor sichtbare Bezugsfassung ' + esc(visibleVersion) +
+      (original ? ' · ' + esc(original.data.title) : ' · historische Fassung nicht verfügbar') + '</p>' :
+      '<p>Für den bisherigen Bezug ist keine Fassung dokumentiert.</p>') +
+    (original ? '<details><summary>Zuvor sichtbare Fassung ansehen</summary>' + followupSourcePreview(original.data) + '</details>' : '') +
+    '<p>Aktuelle Fassung ' + esc(relation.version) + ' · ' + esc(relation.data.title) +
+      (relation.data.status ? ' · ' + esc(relation.data.status) : '') + '</p>' +
+    '<details><summary>Aktuelle Fassung ansehen</summary>' + followupSourcePreview(relation.data) + '</details>' +
+    (!usable() ? '<p class="panel-copy">Dieser Bezug ist als Fehleintrag markiert und kann nicht verwendet werden.</p>' : '') +
+    (mustConfirm && usable() ? boolField('sourceConfirmed','Ich habe die aktuelle Fassung geprüft und möchte sie als neuen Bezug verwenden.') : '');
+  modal('Wiedervorlage anlegen',(person ? patientFormIdentity(person) : '') +
+    (source ? '<div data-followup-source>' + sourceDetails() + '</div><p role="status" aria-live="polite" data-followup-source-status></p>' +
+      '<button type="button" class="btn quiet" data-followup-source-refresh>Bezug erneut prüfen</button>' : '') +
     grid((patient ? '' : patientSelect(people)) + followupFields({category})),'Wiedervorlage speichern',async form => {
     context.checkView();
     const data = serialize(form);
-    const row = await api('/followups','POST',{...data,patient:patient || data.patient,source,sourceVersion:relation?.version});
-    success('Wiedervorlage angelegt.');
-    if (context.onOriginalView(form)) return () => go('followup/' + row.id);
+    if (source && (needsRefresh || !usable())) throw new Error('Prüfen Sie zuerst einen gültigen aktuellen Bezugseintrag.');
+    if (source && mustConfirm && !form.elements.sourceConfirmed?.checked) throw new Error('Bestätigen Sie die geprüfte aktuelle Bezugsfassung.');
+    delete data.sourceConfirmed;
+    if (refresh) refresh.disabled = true;
+    try {
+      const row = await api('/followups','POST',{...data,patient:patient || data.patient,source,sourceVersion:relation?.version});
+      success('Wiedervorlage angelegt.');
+      if (context.onOriginalView(form)) return () => go('followup/' + row.id);
+    } catch (error) {
+      if (error.code === 'followup_source_changed' && context.onOriginalView(form)) {
+        needsRefresh = true;
+        notice.textContent = 'Der Bezug wurde geändert. Prüfen Sie ihn erneut. Ihre Eingaben bleiben erhalten.';
+      }
+      throw error;
+    } finally { if (refresh) refresh.disabled = false; }
+  });
+  const form = dialog.querySelector('form');
+  const refresh = form.querySelector('[data-followup-source-refresh]');
+  const notice = form.querySelector('[data-followup-source-status]');
+  refresh?.addEventListener('click',async () => {
+    needsRefresh = true;
+    refresh.disabled = true;
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      context.checkView();
+      const current = await api('/records/' + source);
+      if (!context.onOriginalView(form)) return;
+      if (current.patient !== patient) throw new Error('Der Bezugseintrag gehört nicht zu dieser Patientenakte.');
+      relation = current;
+      mustConfirm = true;
+      needsRefresh = false;
+      form.querySelector('[data-followup-source]').innerHTML = sourceDetails();
+      form.querySelector('.form-error').hidden = true;
+      notice.textContent = usable() ? 'Prüfen und bestätigen Sie die aktuelle Bezugsfassung.' : 'Wählen Sie einen anderen gültigen Bezug in der Akte.';
+    } catch (error) { if (form.isConnected) notice.textContent = error.message; }
+    finally { refresh.disabled = false; submit.disabled = false; }
   });
 }
-async function followupAction(id,action) {
+async function followupAction(id,action,visibleAppointment,visibleAppointmentVersion) {
   const context = clinicalRecordFormContext();
-  const row = await api('/followups/' + id);
-  const person = await api('/patients/' + row.patient);
+  let row,person;
+  try {
+    row = await api('/followups/' + id);
+    person = await api('/patients/' + row.patient);
+  } catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
-  const titles = {edit:'Planung bearbeiten',contact:'Kontakt dokumentieren',book:'Termin buchen',link:'Bestehenden Termin zuordnen',
-    complete:'Erledigt dokumentieren',close:'Vorgang beenden'};
+  if (action === 'complete' || action === 'close') return followupCompleteForm(row,person,visibleAppointment,visibleAppointmentVersion,context,action);
+  const titles = {edit:'Planung bearbeiten',contact:'Kontakt dokumentieren',book:'Termin buchen',link:'Bestehenden Termin zuordnen'};
   let fields;
   if (action === 'edit') fields = followupFields(row.data,row.appointment && row.appointment.status !== 'Abgesagt') + area('reason','Änderungsgrund','');
   if (action === 'contact') fields = input('date','Kontaktdatum',state.today,'date',true) +
@@ -5350,7 +5442,6 @@ async function followupAction(id,action) {
     fields = select('appointment','Geplanter Termin',[['','Bitte auswählen'],...appointments.map(({id,version,date,start,title}) =>
       [id + ':' + version,displayDate(date) + ' · ' + start + ' · ' + title + ' · Fassung ' + version])],'');
   }
-  if (action === 'complete' || action === 'close') fields = area('reason','Abschlussvermerk','');
   modal(titles[action],patientFormIdentity(person) + grid(fields),titles[action],async form => {
     context.checkView();
     const values = serialize(form);
@@ -5361,6 +5452,67 @@ async function followupAction(id,action) {
       {appointment,appointmentVersion:Number(appointmentVersion)} : values),action,version:row.version});
     success('Wiedervorlage aktualisiert.');
     if (context.onOriginalView(form)) await render();
+  });
+}
+function followupCompleteForm(initial,person,visibleAppointment,visibleVersion,context,action = 'complete') {
+  let row = initial;
+  const title = action === 'close' ? 'Vorgang beenden' : 'Erledigt dokumentieren';
+  let changed = (row.appointment?.id || '') !== (visibleAppointment || '') ||
+    (row.appointment?.version || null) !== (visibleVersion ? Number(visibleVersion) : null);
+  let needsRefresh = false;
+  const allowed = () => !row.closed && !(row.data.appointment && !row.appointment) &&
+    (!row.appointment || row.appointment.status === 'Abgesagt' ||
+      (action === 'complete' && row.appointment.status === 'Abgeschlossen'));
+  const appointmentDetails = () => '<h3>Wiedervorlage und Terminstand</h3>' + detailList([
+    ['Wiedervorlage',row.data.category],['Zieldatum',displayDate(row.data.date)],['Stand',row.display],
+    ['Aktuell zugeordneter Termin',row.appointment ? [row.appointment.title,displayDate(row.appointment.date),
+      row.appointment.start + (row.appointment.end ? '–' + row.appointment.end : ''),row.appointment.status].filter(Boolean).join(' · ') :
+      'Kein Termin zugeordnet'],
+    ['Terminfassung',row.appointment ? String(row.appointment.version) : 'Kein Termin'],
+    ...(changed ? [['Zuvor sichtbarer Termin',visibleAppointment ? 'Fassung ' + visibleVersion : 'Kein Termin zugeordnet']] : []),
+  ]) + (!allowed() ? '<p class="panel-copy">Dieser Vorgang kann mit dem aktuellen Wiedervorlage- und Terminstand nicht so abgeschlossen werden. Prüfen Sie die Wiedervorlage und den Termin.</p>' : '') +
+    (changed && allowed() ? boolField('appointmentConfirmed','Ich habe den aktuellen Terminstand geprüft und möchte damit abschließen.') : '');
+  modal(title,patientFormIdentity(person) + '<div data-followup-complete-details>' + appointmentDetails() + '</div>' +
+    '<p role="status" aria-live="polite" data-followup-complete-status></p>' +
+    '<button type="button" class="btn quiet" data-followup-complete-refresh>Terminstand erneut prüfen</button>' +
+    grid(area('reason','Abschlussvermerk','')),title,async form => {
+    context.checkView();
+    if (needsRefresh || !allowed()) throw new Error('Prüfen Sie zuerst den aktuellen Stand der Wiedervorlage und des Termins.');
+    if (changed && !form.elements.appointmentConfirmed?.checked) throw new Error('Bestätigen Sie den geprüften aktuellen Terminstand.');
+    refresh.disabled = true;
+    try {
+      await api('/followups/' + row.id + '/action','POST',{...serialize(form),action,version:row.version,
+        appointment:row.appointment?.id ?? null,appointmentVersion:row.appointment?.version ?? null});
+      success('Wiedervorlage aktualisiert.');
+      if (context.onOriginalView(form)) return () => render();
+    } catch (error) {
+      if (['followup_appointment_changed','followup_state_changed'].includes(error.code) && context.onOriginalView(form)) {
+        needsRefresh = true;
+        notice.textContent = 'Der Stand der Wiedervorlage oder des Termins wurde geändert. Prüfen Sie ihn erneut. Der Abschlussvermerk bleibt erhalten.';
+      }
+      throw error;
+    } finally { refresh.disabled = false; }
+  });
+  const form = dialog.querySelector('form');
+  const refresh = form.querySelector('[data-followup-complete-refresh]');
+  const notice = form.querySelector('[data-followup-complete-status]');
+  refresh.addEventListener('click',async () => {
+    needsRefresh = true;
+    refresh.disabled = true;
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      context.checkView();
+      const current = await api('/followups/' + row.id);
+      if (!context.onOriginalView(form)) return;
+      row = current;
+      changed = true;
+      needsRefresh = false;
+      form.querySelector('[data-followup-complete-details]').innerHTML = appointmentDetails();
+      form.querySelector('.form-error').hidden = true;
+      notice.textContent = 'Prüfen und bestätigen Sie den aktuellen Terminstand vor dem Abschluss.';
+    } catch (error) { if (form.isConnected) notice.textContent = error.message; }
+    finally { refresh.disabled = false; submit.disabled = false; }
   });
 }
 function intakeTable(rows, showPatient) {
@@ -6303,7 +6455,7 @@ async function parView(row) {
   return '<a class="text-link back" href="#patient/' + row.patient + '/par">‹ Parodontalstatus der Patientenakte</a>' +
     pageHead(d.title,d.type + ' · Fassung ' + row.version,
       button('Weitere Untersuchung erfassen','par-follow:' + row.id,'plus','primary') +
-      (state.recovery ? '' : button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id,'clock')) +
+      (state.recovery ? '' : button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id + '::' + row.version,'clock')) +
       (state.recovery ? '' : button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + row.id,'file') + diagnosisStart(row)) +
       link('Im Verlauf vergleichen','par-trend/' + row.patient + '/' + row.id + (d.baselineId ? '/bound-' + row.version : ''),'file') +
       (d.type === 'Erstbefund' && !state.recovery && !parInitialBlocked ? button('PAR-Testantrag erstellen','ebz:' + row.id,'file') : '') +
@@ -7552,7 +7704,8 @@ async function recordView(id) {
   if (!isPortal() && kind !== 'attachment' && (!d.visit || d.visit.stage === 'planned')) actions += button('Bearbeiten','edit:' + id,'edit');
   if (kind === 'appointment' && !isPortal()) actions += link('Besuchsliste öffnen','visits/' + d.date,'people');
   if (kind === 'appointment' && d.websiteRequest && !isPortal()) actions += link('Patientenakte öffnen','patient/' + row.patient,'people');
-  if (kind === 'note' && clinical() && !state.recovery) actions += button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + id,'file') + diagnosisStart(row);
+  if (kind === 'note' && clinical() && !state.recovery) actions += button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + id,'file') +
+    button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + id + '::' + row.version,'clock') + diagnosisStart(row);
   if (isPortal() && kind === 'appointment' && d.canCancel) actions += button('Termin absagen','appointment-cancel:' + id,'close');
   if (kind === 'appointment' && d.rescheduleRequest) actions += link('Anfrage zur Verschiebung öffnen','record/' + d.rescheduleRequest,'calendar');
   else if (isPortal() && kind === 'appointment' && d.canReschedule && !state.recovery) {
@@ -7627,7 +7780,7 @@ function diagnosisSourceTiming(source,date) {
   return source.date > date ? 'Der Beleg vom ' + displayDate(source.date) +
     ' liegt nach dem Befunddatum und wird als nachträglicher Beleg zugeordnet.' : '';
 }
-function diagnosisContent(d) {
+function diagnosisContent(d,showSourceLink = true) {
   const source = d.source;
   const timing = diagnosisSourceTiming(source,d.date);
   return detailList([['Befunddatum',displayDate(d.date)],['Stand',d.status],['ICD-10-GM',diagnosisCodeLabel(d.icd)],
@@ -7638,7 +7791,7 @@ function diagnosisContent(d) {
     (d.body ? '<p class="panel-copy long-text">' + esc(d.body) + '</p>' : '') +
     (source ? '<div class="panel-copy"><h3>Befundbezug</h3><p>' + esc(source.title) + '</p>' +
       (timing ? '<p>' + esc(timing) + '</p>' : source.date ? '<p>Belegdatum ' + esc(displayDate(source.date)) + '</p>' : '') +
-      button('Fassung ' + source.version + ' ansehen','letter-source:' + source.id + ':' + source.version,'file') + '</div>' : '');
+      (showSourceLink ? button('Fassung ' + source.version + ' ansehen','letter-source:' + source.id + ':' + source.version,'file') : '') + '</div>' : '');
 }
 
 function diagnosisView(row) {
@@ -7646,7 +7799,7 @@ function diagnosisView(row) {
   const action = (label,type,iconName) => button(label,'diagnosis-action:' + row.id + ':' + type,iconName);
   const actions = state.recovery ? '' : (
     (d.status === 'Offen' ? action('Abschließen','close','check') +
-      button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id + ':Befundevaluation','clock') :
+      button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id + ':Befundevaluation:' + row.version,'clock') :
       action('Erneut öffnen','reopen','clock')) +
     (d.status === 'Fehleintrag' ? '' : action('Berichtigen','correct','edit') + action('Fehleintrag markieren','void','close'))
   );
@@ -12984,8 +13137,8 @@ async function runAction(action, target) {
       }
       break;
     }
-    case 'followup-new': await followupNew(a,b,c); break;
-    case 'followup-action': await followupAction(a,b); break;
+    case 'followup-new': await followupNew(a,b,c,d); break;
+    case 'followup-action': await followupAction(a,b,c,d); break;
     case 'intake-upload': uploadIntakeDocument(); break;
     case 'intake-action': await intakeDocumentAction(a,b); break;
     case 'menu': {
@@ -13484,7 +13637,8 @@ function historyContent(d) {
   if (d.event && followupCategories.includes(d.category)) return detailList([['Stand',d.status],['Zieldatum',displayDate(d.date)],
     ['Nächster Kontakt',d.nextContact ? displayDate(d.nextContact) : ''],['Vorgang',d.event.type],
     ['Vorgangsdatum',d.event.date ? displayDate(d.event.date) : ''],['Kontaktweg',d.event.channel],['Ergebnis',d.event.outcome],
-    ['Vermerk',d.event.reason],['Interne Hinweise',d.note]]);
+    ['Terminbeginn',d.event.start],['Vermerk',d.event.reason],['Interne Hinweise',d.note]]) +
+    followupEventAppointment(d.event);
   if (d.dicom) return radiographDetails(d) + (d.finding ? '<p class="panel-copy long-text">' + esc(d.finding) + '</p>' : '');
   if (d.procedure && d.checks && d.cycle) return detailList([['Stand',d.status],['Sperrgrund',d.blockage?.reason],
     ['Freigegeben am',d.release ? timestamp(d.release.at) : '']]) + reprocessingProtocol(d);

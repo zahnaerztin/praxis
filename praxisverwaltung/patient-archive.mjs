@@ -41,7 +41,7 @@ const labels = {
   risks:'Individuelle Risiken und Grenzen',aftercare:'Hinweise zur Nachsorge',
   pages:'Seiten',feedback:'Mitteilung im Patientenportal',fileRemoved:'Datei aus Eingang entfernt am',sourceIntake:'Ursprüngliche Einreichung',
   fileScan:'Schadsoftware-Prüfung',engine:'Prüfprogramm',signatureDate:'Datum der Signaturen',signatures:'Signaturversion',checkedAt:'Prüfzeitpunkt',
-  nextContact:'Nächster Kontakt',event:'Vorgang',channel:'Kontaktweg',outcome:'Ergebnis',appointment:'Terminreferenz',
+  nextContact:'Nächster Kontakt',event:'Vorgang',channel:'Kontaktweg',outcome:'Ergebnis',appointment:'Terminreferenz',appointmentStatus:'Terminstatus',
   healthProfile:'Gesundheitsübersicht bei Anlage',strength:'Wirkstärke',substance:'Wirkstoff',dosage:'Dokumentierte Dosierung',
   sections:'Brieftext',sources:'Aktenbezüge',recipient:'Empfang',replacementNumber:'Nummer des berichtigten Briefs',
   sextants:'Sextanten',psiSource:'Zugeordnete PSI-Fassung',psiHandoff:'Persönliche Übergabe',anomaly:'Klinische Auffälligkeit',
@@ -464,11 +464,23 @@ function overview(archive,files) {
     }).join('') + '</ol>';
   }
   function followupFields(data) {
-    const {event,...fields} = data;
-    if (!event?.appointmentVersion) return valueHtml(data,'followup');
-    const {appointment,appointmentVersion,...details} = event;
-    return valueHtml({...fields,event:details},'followup') + '<dl><dt>Terminbezug</dt><dd>' +
-      revisionReference(appointment,appointmentVersion,'Zugeordnete Terminfassung ' + appointmentVersion) + '</dd></dl>';
+    const {event,source,sourceVersion,appointment:currentAppointment,...fields} = data;
+    const {appointment,appointmentVersion,...details} = event || {};
+    const ref = (id,version,label) => Number.isSafeInteger(version) && version > 0 ?
+      revisionReference(id,version,label + ' · Fassung ' + version) :
+      (entries.has(id) ? '<a href="#eintrag-' + escape(id) + '">' + escape(label) +
+        ' öffnen</a> · Fassung nicht dokumentiert' : escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
+    const sourceLink = source ? '<dt>Klinischer Bezugseintrag</dt><dd>' + ref(source,sourceVersion,'Bezugseintrag') + '</dd>' : '';
+    const isCompletion = ['Erledigt','Beendet'].includes(event?.type);
+    const explicitlyWithoutAppointment = isCompletion && Object.hasOwn(event,'appointment') && appointment === null &&
+      Object.hasOwn(event,'appointmentVersion') && appointmentVersion === null;
+    const termin = explicitlyWithoutAppointment ? null : appointment || currentAppointment;
+    const title = isCompletion ? 'Termin beim Abschluss' : appointment ? 'Termin dieses Vorgangs' : 'Zugeordneter Termin';
+    const appointmentLink = termin ? '<dt>' + title + '</dt><dd>' +
+      ref(termin,appointment ? appointmentVersion : null,'Termin') + '</dd>' : isCompletion ?
+      '<dt>Termin beim Abschluss</dt><dd>' + (explicitlyWithoutAppointment ? 'Kein Termin zugeordnet' : 'Nicht dokumentiert') + '</dd>' : '';
+    return valueHtml({...fields,...(event ? {event:details} : {})},'followup') +
+      (sourceLink || appointmentLink ? '<dl>' + sourceLink + appointmentLink + '</dl>' : '');
   }
   function visitAnamnesisFields(requests) {
     return '<ol>' + requests.map(({appointment,appointment_version,record,linked_version,linked_appointment_version,...fields}) => {

@@ -2426,6 +2426,13 @@ test('diagnoses validate official codes, retain exact evidence and keep clinical
   const discarded = await team(action,{action:'void',version:reopened.version,reason:'Falscher Akteneintrag'});
   await team(action,{...form,action:'correct',version:discarded.version,reason:'Test'},409);
   assert.equal(discarded.data.status,'Fehleintrag');
+  const invalidFollowup = await team('followups',{patient:own.id,source:row.id,sourceVersion:discarded.version,
+    category:'Befundevaluation',date:'2027-01-03'},409);
+  assert.equal(invalidFollowup.code,'followup_source_changed');
+  const savedFollowup = await team('followups/' + followup.id);
+  assert.equal(savedFollowup.sourceStatus.version,corrected.version);
+  assert.equal(savedFollowup.sourceStatus.currentStatus,'Fehleintrag');
+  assert.equal(savedFollowup.sourceStatus.usable,false);
   const archive = await team('patients/' + own.id + '/export');
   const entry = archive.entries.find(item => item.id === row.id);
   assert.deepEqual(entry.versions.map(version => version.data.event.type),['create','correct','close','reopen','void']);
@@ -3893,12 +3900,20 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   await office('followups',recallDraft,403);
   await ada('followups',undefined,403);
   await admin('followups',{...recallDraft,patient:second.id},400);
-  await admin('followups',{...recallDraft,sourceVersion:1},409);
+  assert.equal((await admin('followups',{...recallDraft,sourceVersion:1},409)).code,'followup_source_changed');
   const recall = await admin('followups',recallDraft);
   await admin('followups',recallDraft,409);
   const recallPath = 'followups/' + recall.id;
-  assert.equal((await admin(recallPath)).data.sourceVersion,2);
-  assert.equal((await office(recallPath)).data.source,undefined);
+  const newSource = await admin('records/' + v1.id,{...note,title:'Bezug berichtigt',body:'Berichtigt',version:2,correction:'Titel ergänzt'},200,'PUT');
+  const recallDetail = await admin(recallPath);
+  assert.equal(recallDetail.data.sourceVersion,2);
+  assert.equal(recallDetail.sourceStatus.title,note.title);
+  assert.equal(recallDetail.sourceStatus.currentTitle,newSource.data.title);
+  assert.equal(recallDetail.sourceStatus.currentVersion,newSource.version);
+  assert.equal(recallDetail.sourceStatus.changed,true);
+  const officeDetail = await office(recallPath);
+  assert.equal(officeDetail.data.source,undefined);
+  assert.equal(officeDetail.sourceStatus,undefined);
   assert.equal((await office(recallPath)).data.note,undefined);
   await office('records/' + recall.id + '/history',undefined,404);
   await ada('records/' + recall.id,undefined,404);
@@ -3923,7 +3938,8 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   const patientAppointment = await ada('records/' + booked.appointment.id);
   assert.equal(patientAppointment.data.body,undefined);
   assert.equal(patientAppointment.data.title,'Nachsorge');
-  await admin(recallPath + '/action',{action:'complete',version:booked.version,reason:'Termin noch geplant'},409);
+  await admin(recallPath + '/action',{action:'complete',version:booked.version,reason:'Termin noch geplant',
+    appointment:booked.appointment.id,appointmentVersion:booked.appointment.version},409);
   await ada('appointments/' + booked.appointment.id + '/cancel',{version:patientAppointment.version});
   assert.equal((await office(recallPath)).display,'Termin abgesagt');
   assert.ok((await office('followups?filter=due')).some(row => row.id === recall.id));
@@ -3941,20 +3957,58 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   const events = (await office(recallPath)).events;
   assert.deepEqual(events.slice(0,2).map(event => [event.appointment,event.appointmentVersion,event.start]),
     [[replacement.id,moved.version,'11:30'],[booked.appointment.id,1,'10:30']]);
-  await admin('records/' + replacement.id,{...moved.data,status:'Abgeschlossen',version:moved.version},200,'PUT');
+  const attended = await admin('records/' + replacement.id,{...moved.data,status:'Abgeschlossen',version:moved.version},200,'PUT');
   assert.equal((await office(recallPath)).display,'Termin prüfen');
   await office(recallPath + '/action',{action:'complete',version:linked.version,reason:'Interner Abschluss'},403);
-  const complete = await admin(recallPath + '/action',{action:'complete',version:linked.version,reason:'Interner Abschluss'});
+  const closure = {action:'complete',version:linked.version,reason:'Interner Abschluss',appointment:attended.id};
+  for (const appointmentVersion of [undefined,moved.version]) {
+    const conflict = await admin(recallPath + '/action',{...closure,appointmentVersion},409);
+    assert.equal(conflict.code,'followup_appointment_changed');
+  }
+  assert.equal((await admin(recallPath)).version,linked.version);
+  const complete = await admin(recallPath + '/action',{...closure,appointmentVersion:attended.version});
   assert.equal(complete.closed,true);
+  const correctedAppointment = await admin('records/' + attended.id,{...attended.data,title:'Berichtigter Titel',
+    version:attended.version},200,'PUT');
   assert.equal((await office(recallPath)).events[0].reason,undefined);
-  assert.equal((await admin(recallPath)).events[0].reason,'Interner Abschluss');
+  const completedDetail = await admin(recallPath);
+  assert.equal(completedDetail.appointment.version,correctedAppointment.version);
+  const completionEvent = completedDetail.events[0];
+  assert.equal(completionEvent.reason,'Interner Abschluss');
+  assert.equal(completionEvent.appointment,attended.id);
+  assert.equal(completionEvent.appointmentVersion,attended.version);
+  assert.equal(completionEvent.appointmentStatus,'Abgeschlossen');
   assert.ok(!(await office('followups?filter=active')).some(row => row.id === recall.id));
   await admin(recallPath + '/action',{action:'edit',version:complete.version,...recallDraft,reason:'Nachträglicher Versuch'},409);
+  const unbooked = await admin('followups',{...recallDraft,sourceVersion:newSource.version,date:'2027-05-01'});
+  const unbookedAction = 'followups/' + unbooked.id + '/action';
+  const ending = {action:'close',version:unbooked.version,reason:'Fiktiver Nachsorgebedarf abgeschlossen'};
+  assert.equal((await admin(unbookedAction,ending,409)).code,'followup_appointment_changed');
+  const ended = await admin(unbookedAction,{...ending,appointment:null,appointmentVersion:null});
+  assert.equal(ended.data.event.appointment,null);
+  assert.equal(ended.data.event.appointmentVersion,null);
+  const cancelledRecall = await admin('followups',{...recallDraft,sourceVersion:newSource.version,date:'2027-05-02'});
+  const cancelledAction = 'followups/' + cancelledRecall.id + '/action';
+  const cancelledBooking = await office(cancelledAction,{action:'book',version:cancelledRecall.version,
+    appointment:{...slot,date:'2027-05-02'}});
+  await ada('appointments/' + cancelledBooking.appointment.id + '/cancel',{version:cancelledBooking.appointment.version});
+  const cancelled = (await admin('followups/' + cancelledRecall.id)).appointment;
+  const cancellationClosure = {action:'close',version:cancelledBooking.version,reason:'Absage geprüft',appointment:cancelled.id};
+  assert.equal((await admin(cancelledAction,{...cancellationClosure,appointmentVersion:cancelledBooking.appointment.version},409)).code,
+    'followup_appointment_changed');
+  const cancelledClosed = await admin(cancelledAction,{...cancellationClosure,appointmentVersion:cancelled.version});
+  assert.equal(cancelledClosed.data.event.appointmentStatus,'Abgesagt');
+  assert.equal(cancelledClosed.data.event.appointmentVersion,cancelled.version);
   const archive = await admin('patients/' + first.id + '/export');
-  assert.equal(archive.entries.find(entry => entry.id === recall.id).versions.at(-1).data.event.reason,'Interner Abschluss');
+  const archivedEvent = archive.entries.find(entry => entry.id === recall.id).versions.at(-1).data.event;
+  assert.equal(archivedEvent.reason,'Interner Abschluss');
+  assert.equal(archivedEvent.appointmentVersion,attended.version);
   const zip = unzipSync(await admin('patients/' + first.id + '/archive'));
   const html = Buffer.from(zip['Akte.html']).toString();
   const article = html.split('<article id="eintrag-' + recall.id + '">')[1].split('</article>')[0];
+  assert.ok(article.includes('href="#eintrag-' + v1.id + '-fassung-2"'));
+  assert.ok(article.includes('href="#eintrag-' + attended.id + '-fassung-' + attended.version + '"'));
+  assert.ok(!article.includes('href="#eintrag-' + correctedAppointment.id + '-fassung-' + correctedAppointment.version + '"'));
   assert.ok(article.includes('href="#eintrag-' + replacement.id + '-fassung-' + moved.version + '"'));
   assert.ok(article.includes('href="#eintrag-' + booked.appointment.id + '-fassung-1"'));
 });

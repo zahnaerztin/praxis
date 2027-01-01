@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import { Zip,ZipPassThrough } from 'fflate';
 import { check } from './domain.mjs';
 import { diagnosisSourceDate } from './diagnosis.mjs';
+import { consentTimingStatus } from './consent-timing.mjs';
 import { swsServiceDetails } from './sws-patient-import.mjs';
 import { swsParMeasurement } from './sws-par.mjs';
 import { swsProstheticFields } from './public/sws-prosthetic.mjs';
@@ -465,11 +466,20 @@ function overview(archive,files) {
       person:'Entscheidende Person',representation:'Vertretungsgrundlage',channel:'Form der Entscheidung',note:'Ergänzende Dokumentation'};
     return '<ol>' + events.map(({record,version,details,timestamp,recordedBy,...event}) => {
       const {conversationVersion,...decision} = details || {};
+      const source = entries.get(record);
+      const prior = source?.kind === 'consent' && Number.isSafeInteger(conversationVersion) &&
+        conversationVersion > 0 && conversationVersion < version ?
+        source.versions.find(item => item.version === conversationVersion)?.data : null;
+      const timing = consentTimingStatus(details,prior);
+      const timingNotice = {uncertain:'Die zeitliche Reihenfolge ist nicht eindeutig dokumentiert.',
+        unavailable:'Die zeitliche Reihenfolge kann anhand der dokumentierten Fassung nicht beurteilt werden.',
+        before:'Die dokumentierte Entscheidungszeit liegt vor der maßgeblichen vorherigen Angabe.'}[timing];
       const reference = (number,label) => Number.isSafeInteger(number) && number > 0 ?
         revisionReference(record,number,label + ' · Fassung ' + number) :
         (record && entries.has(record) ? '<a href="#eintrag-' + escape(record) + '">' + escape(label) +
           ' öffnen</a> · Fassung nicht dokumentiert' : escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
-      return '<li>' + valueHtml(Object.fromEntries(Object.entries(decision).map(([key,value]) => [eventLabels[key] || key,value]))) +
+      return '<li>' + (timingNotice ? '<p>' + escape(timingNotice) + '</p>' : '') +
+        valueHtml(Object.fromEntries(Object.entries(decision).map(([key,value]) => [eventLabels[key] || key,value]))) +
         valueHtml({...event,'Erfasst am':timestamp,'Dokumentiert durch':recordedBy}) + '<dl>' +
         '<dt>Entscheidungsfassung</dt><dd>' + reference(version,'Aufklärungsentscheidung') + '</dd>' +
         '<dt>Zugrunde liegende Gesprächsfassung</dt><dd>' + reference(conversationVersion,'Aufklärungsgespräch') + '</dd></dl></li>';

@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { renderSVG } from 'uqr';
 import { openDatabase, transaction } from './db.mjs';
+import { consentTimingStatus } from './consent-timing.mjs';
 import {
   Problem,check,field,one,day,decimal,clinicalKinds,recordKinds,validateRecord,validateInvoiceItem,invoiceDurationIssue,gozCatalog,
   qmChecklist,qmDocumentCategories,qmNextReview,qmReviewOutcomes,consentDecisions,consentRecipients,time,
@@ -3726,6 +3727,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const revisions = all(`SELECT r.version,r.timestamp,a.name AS author,r.data
       FROM revisions r JOIN accounts a ON a.id=r.author WHERE r.record=? ORDER BY r.version DESC`,row.id).map(parseRecord);
     if (row.kind === 'diagnosis') return revisions.map(revision => ({...revision,data:diagnosisViewData(row.patient,revision.data)}));
+    if (row.kind === 'consent') {
+      const byVersion = new Map(revisions.map(revision => [revision.version,revision.data]));
+      return revisions.map(revision => revision.data.decisionDetails ? {...revision,
+        timingStatus:consentDecisionTiming(revision.data.decisionDetails,revision.version,byVersion)} : revision);
+    }
     if (row.kind === 'gkvservice' && !clinicalRoles.includes(account.role)) {
       return revisions.map(revision => ({...revision,data:gkvBillingData(revision.data)}));
     }
@@ -5989,12 +5995,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         return {id:row.id,version,title:data.title,language:data.language,guidance:data.guidance,checklist:data.checklist};
       }).sort((a,b) => a.title.localeCompare(b.title,'de'));
   });
+  function consentDecisionTiming(details,eventVersion,byVersion) {
+    const version = details?.conversationVersion;
+    const reference = Number.isSafeInteger(version) && version > 0 && version < eventVersion ? byVersion.get(version) : null;
+    return consentTimingStatus(details,reference || null);
+  }
   route('GET', /^\/api\/consents\/([0-9a-f-]+)$/, clinicalRoles, ({ account,match }) => {
     const row = recordAccess(account,match[1]);
     check(row.kind === 'consent','Aufklärungsvorgang nicht gefunden.',404);
+    const references = new Map(all('SELECT version,data FROM revisions WHERE record=?',row.id).map(parseRecord)
+      .map(revision => [revision.version,revision.data]));
     const timeline = all(`SELECT e.version,e.timestamp,e.details,a.name AS recordedBy FROM consent_events e
       JOIN accounts a ON a.id=e.actor WHERE e.record=? ORDER BY e.version DESC`,row.id)
-      .map(({details,...event}) => ({...event,details:JSON.parse(details)}));
+      .map(({details,...event}) => {
+        const parsed = JSON.parse(details);
+        return {...event,details:parsed,timingStatus:consentDecisionTiming(parsed,event.version,references)};
+      });
     const information = all(`SELECT c.id,c.version,c.data,p.version AS sharedVersion FROM current_records c
       LEFT JOIN publications p ON p.record=c.id WHERE c.kind='patientinfo' AND c.patient=? AND json_extract(c.data,'$.consent')=?
       ORDER BY c.timestamp DESC,c.id`,row.patient,row.id).map(parseRecord);

@@ -7049,7 +7049,7 @@ async function consentView(id) {
     panel('Entscheidungsverlauf',timeline.length ? timeline.map(event => {
       const e = event.details;
       return '<section class="qm-review"><div class="panel-heading"><h3>' + esc(e.decision) + '</h3>' + status(e.channel) + '</div>' +
-        detailList([...consentDecisionDetails(e),['Dokumentiert durch',event.recordedBy],['Erfasst am',timestamp(event.timestamp)]]) +
+        detailList([...consentDecisionDetails(e),...consentTimingDetails(event.timingStatus),['Dokumentiert durch',event.recordedBy],['Erfasst am',timestamp(event.timestamp)]]) +
         '<div class="panel-copy actions">' + revision(e.conversationVersion,'Gesprächsfassung') +
         revision(event.version,'Entscheidungsfassung') + '</div>' +
         (e.note ? '<p class="panel-copy long-text">' + esc(e.note) + '</p>' : '') + '</section>';
@@ -7074,6 +7074,14 @@ function consentConversation(d,linkTemplate = true) {
 function consentDecisionDetails(details) {
   return [['Datum der Entscheidung',displayDate(details.date) + (details.time ? ' · ' + details.time : '')],
     ['Entscheidende Person',details.person],['Rolle',details.personType],['Grundlage der Vertretung',details.representation]];
+}
+function consentTimingDetails(status) {
+  const notice = {
+    uncertain:'Die Reihenfolge innerhalb dieses Tages ist anhand der dokumentierten Uhrzeiten nicht eindeutig.',
+    unavailable:'Die zeitliche Reihenfolge lässt sich anhand der gespeicherten Gesprächsfassung nicht beurteilen.',
+    before:'Die dokumentierte Entscheidung liegt vor dem Gespräch oder der vorangegangenen Entscheidung.',
+  }[status];
+  return notice ? [['Zeitliche Reihenfolge',notice]] : [];
 }
 function printPatientInfo(d,preview=false) {
   const english = d.language === 'en';
@@ -13912,7 +13920,8 @@ async function consentVersion(id,version) {
   const details = row.data.decisionDetails;
   modal('Aufklärung · Fassung ' + row.version,detailList([['Dokumentiert durch',row.author],['Erfasst am',timestamp(row.timestamp)]]) +
     historyContent(row.data) + (details ? '<h3>Dokumentierter Entscheidungsstand</h3>' +
-      detailList([...consentDecisionDetails(details),['Form der Entscheidung',details.channel],['Ergänzende Dokumentation',details.note]]) : ''));
+      detailList([...consentDecisionDetails(details),...consentTimingDetails(row.timingStatus),
+        ['Form der Entscheidung',details.channel],['Ergänzende Dokumentation',details.note]]) : ''));
 }
 async function qmReviewForm(id,visibleVersion) {
   const context = clinicalRecordFormContext();
@@ -15886,7 +15895,8 @@ async function openRecordHistory(record,version,source = false) {
   const content = row => row.data.teeth && row.data.clinician && row.data.baselineId ?
     '<div data-par-history="' + esc(row.version) + '"><p role="status">Die zugeordnete Vergleichsfassung wird geladen.</p>' +
       '<button class="btn quiet" type="button" hidden>Erneut versuchen</button><div data-par-history-content tabindex="-1">' +
-      historyContent(row.data) + '</div></div>' : historyContent(row.data);
+      historyContent(row.data) + '</div></div>' : historyContent(row.data) +
+      (row.timingStatus && row.timingStatus !== 'ordered' ? detailList(consentTimingDetails(row.timingStatus)) : '');
   if (source) modal('Aktenbezug · Fassung ' + selected.version,content(selected));
   else modal('Versionsverlauf','<div class="versions">' + rows.map(row => '<details' + (row === selected ? ' open' : '') +
     '><summary>Version ' + row.version + ' · ' + esc(timestamp(row.timestamp)) + ' · ' +

@@ -3913,13 +3913,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const input = await requestBody(req);
     const initial = recordAccess(account,match[1]);
     check(initial.kind === 'diagnosis','Diagnose nicht gefunden.',404);
-    check(initial.version === input.version,'Die Diagnose wurde zwischenzeitlich geändert.',409);
+    check(initial.version === input.version,'Die Diagnose wurde zwischenzeitlich geändert.',409,'diagnosis_record_changed');
     const review = input.action === 'correct' ? await prepareDiagnosisSource(initial.patient,input.source,initial.data.source) : null;
     return transaction(db,() => {
       check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const row = recordAccess(account,match[1]);
       check(row.kind === 'diagnosis','Diagnose nicht gefunden.',404);
-      check(row.version === input.version,'Die Diagnose wurde zwischenzeitlich geändert.',409);
+      check(row.version === input.version,'Die Diagnose wurde zwischenzeitlich geändert.',409,'diagnosis_record_changed');
       const person = readPatient(row.patient);
       const data = applyDiagnosisAction(row.data,input,localDay(),(source,date) => diagnosisSource(person,source,row.data.source,review,date),
         person.details.birth);

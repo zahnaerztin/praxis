@@ -60,6 +60,7 @@ export function diagnosisDetails(input,today,sourceFor,previous,birth) {
   check(new Set(secondary.map(entry => entry.code)).size === secondary.length,'Ein Zusatzkode wurde mehrfach angegeben.');
   const certainty = one(input.certainty,['G','V','A','Z'],'Diagnosesicherheit');
   const laterality = one(input.laterality ?? '',['','R','L','B'],'Seitenlokalisation');
+  check(input.teeth == null || typeof input.teeth === 'string','Geben Sie die Zahnpositionen als Text an.');
   const teeth = field(input.teeth,'Zähne nach FDI',180).split(/[\s,;]+/).filter(Boolean);
   check(teeth.every(tooth => toothPositions.includes(tooth)) && new Set(teeth).size === teeth.length,
     'Geben Sie gültige FDI-Zahnpositionen jeweils einmal an.');
@@ -79,6 +80,7 @@ export function applyDiagnosisAction(previous,input,today,sourceFor,birth) {
     check(previous.status === 'Offen','Nur offene Diagnosen können abgeschlossen werden.',409);
     const closedDate = day(input.closedDate,'Abschlussdatum');
     check(closedDate >= previous.date && closedDate <= today,'Das Abschlussdatum muss zwischen Befunddatum und heute liegen.');
+    check(closedDate >= birth,'Das Abschlussdatum liegt vor dem Geburtsdatum.');
     return {...previous,status:'Abgeschlossen',closedDate,event};
   }
   if (action === 'void') {

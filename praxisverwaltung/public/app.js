@@ -8950,9 +8950,13 @@ function diagnosisContent(d,showSourceLink = true) {
       (showSourceLink ? button('Fassung ' + source.version + ' ansehen','letter-source:' + source.id + ':' + source.version,'file') : '') + '</div>' : '');
 }
 
+function diagnosisConflictMarkup(id) {
+  return '<p>Die Diagnose wurde zwischenzeitlich geändert. Ihre Eingaben bleiben hier erhalten. Prüfen Sie die aktuelle Fassung und übertragen Sie Ihre Angaben bewusst.</p>' +
+    '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + href('record/' + id) + '">Aktuelle Diagnose in neuem Tab öffnen</a>';
+}
 function diagnosisView(row) {
   const d = row.data;
-  const action = (label,type,iconName) => button(label,'diagnosis-action:' + row.id + ':' + type,iconName);
+  const action = (label,type,iconName) => button(label,'diagnosis-action:' + row.id + ':' + type + ':' + row.version,iconName);
   const actions = state.recovery ? '' : (
     (d.status === 'Offen' ? action('Abschließen','close','check') +
       button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id + ':Befundevaluation:' + row.version,'clock') :
@@ -9031,9 +9035,12 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=cl
     '', 'search',false,'off') + select(kind + 'Results',kind === 'primary' ? 'Primärkode auswählen' : 'Zusatzkode auswählen',
     [['','Bitte auswählen']],'',false)) + '<p data-diagnosis-message="' + kind + '" aria-live="polite"></p>';
   let chosen = data.icd;
+  let diagnosisChanged = false;
   const additional = new Map((data.secondary || []).map(entry => [entry.code,entry]));
   modal(row ? 'Diagnose berichtigen' : 'Diagnose erfassen',
-    patientFormIdentity(person) + '<p>Suchen Sie in der ICD-10-GM und wählen Sie den Kode für Ihren Befund aus.</p>' + submenu('primary') +
+    patientFormIdentity(person) + (row ? '<p>Zu berichtigende Diagnose · Fassung ' + esc(row.version) + '</p>' : '') +
+    (row && data.date < person.details.birth ? '<p class="panel-copy form-error">Das dokumentierte Befunddatum liegt vor dem aktuellen Geburtsdatum. Prüfen Sie beide Angaben anhand der ursprünglichen Unterlagen; die frühere Fassung bleibt erhalten.</p>' : '') +
+    '<p>Suchen Sie in der ICD-10-GM und wählen Sie den Kode für Ihren Befund aus.</p>' + submenu('primary') +
     '<p data-diagnosis-primary aria-live="polite"></p>' +
     '<details' + (additional.size ? ' open' : '') + '><summary>Zusatzkodes</summary>' +
     '<p>Wählen Sie Stern- oder Ausrufezeichenkodes zum Primärkode. Prüfen Sie die fachliche Zulässigkeit der Kombination.</p>' +
@@ -9047,17 +9054,28 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=cl
           (kindNames[item.kind] || 'Akteneintrag') + ' · ' + item.title + ' · Fassung ' + item.version]))],selection,false) +
       '<p class="wide" id="diagnosis-source-status" role="status" aria-live="polite"></p>' +
       '<p class="wide" id="diagnosis-source-timing" role="status" aria-live="polite"></p>' +
-      area('body','Klinische Einordnung und weiteres Vorgehen',data.body,false) +
+      area('body','Klinische Einordnung und weiteres Vorgehen',data.body,false) + '<div class="wide" data-diagnosis-conflict></div>' +
       (row ? area('reason','Grund der Berichtigung','') : '')),'Diagnose speichern',async form => {
       context.checkView();
+      if (diagnosisChanged) throw new Error('Prüfen Sie die aktuelle Diagnosefassung; Ihr Entwurf bleibt hier erhalten.');
       if (!chosen) throw new Error('Wählen Sie einen Primärkode aus der ICD-10-GM-Suche.');
       const {date,certainty,laterality,teeth,source,body,reason} = serialize(form);
       const origin = sourceOptions.get(source);
       const payload = {date,certainty,laterality,teeth,body,code:chosen.code,secondary:[...additional.keys()],
         source:origin ? {id:origin.id,version:origin.version} : null};
-      const saved = await api(row ? '/diagnoses/' + row.id + '/action' : '/patients/' + patient + '/diagnoses','POST',
-        row ? {...payload,action:'correct',version:row.version,reason} : payload);
-      if (context.onOriginalView(form)) return () => row ? render() : go('record/' + saved.id);
+      const controls = [...form.querySelectorAll('input,select,textarea,button')].map(control => [control,control.disabled]);
+      controls.forEach(([control]) => { control.disabled = true; });
+      try {
+        const saved = await api(row ? '/diagnoses/' + row.id + '/action' : '/patients/' + patient + '/diagnoses','POST',
+          row ? {...payload,action:'correct',version:row.version,reason} : payload);
+        if (context.onOriginalView(form)) return () => row ? render() : go('record/' + saved.id);
+      } catch (error) {
+        if (row && error.code === 'diagnosis_record_changed' && context.onOriginalView(form)) {
+          diagnosisChanged = true;
+          form.querySelector('[data-diagnosis-conflict]').innerHTML = diagnosisConflictMarkup(row.id);
+        }
+        throw error;
+      } finally { controls.forEach(([control,disabled]) => { control.disabled = disabled; }); }
     });
   const form = dialog.querySelector('form');
   form.elements.date.min = person.details.birth;
@@ -9149,20 +9167,51 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=cl
   showSecondary();
 }
 
-async function diagnosisAction(id,action) {
+async function diagnosisAction(id,action,visibleVersion) {
   const context = clinicalRecordFormContext();
-  const row = await api('/records/' + id);
+  let row,patient;
+  try {
+    row = await api('/records/' + id);
+    patient = await api('/patients/' + row.patient);
+  } catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
+  if (!Number.isSafeInteger(Number(visibleVersion)) || Number(visibleVersion) < 1 || row.version !== Number(visibleVersion)) {
+    modal('Diagnosefassung geändert',patientFormIdentity(patient) + '<p>Die zuvor angezeigte Fassung ' +
+      esc(visibleVersion || 'ist nicht dokumentiert') + ' stimmt nicht mit der aktuellen Fassung ' + esc(row.version) +
+      ' überein. Aktualisieren und prüfen Sie die Diagnose, bevor Sie fortfahren.</p>' +
+      button('Ansicht aktualisieren','diagnosis-view-refresh','clock'));
+    return;
+  }
   if (action === 'correct') return diagnosisForm(row.patient,null,null,row,null,context);
-  const patient = await api('/patients/' + row.patient);
-  if (!context.canOpen()) return;
-  modal(diagnosisActions[action],patientFormIdentity(patient) + '<p>' + esc(diagnosisCodeLabel(row.data.icd)) + '</p>' + grid(
+  let diagnosisChanged = false;
+  const birth = patient.details.birth;
+  const historicalConflict = row.data.date && birth && row.data.date < birth;
+  modal(diagnosisActions[action],patientFormIdentity(patient) + '<p>Diagnose · Fassung ' + esc(row.version) + '</p>' +
+    (historicalConflict ? '<p class="panel-copy form-error">Das dokumentierte Befunddatum liegt vor dem aktuellen Geburtsdatum. Prüfen Sie die Angaben anhand der ursprünglichen Unterlagen; der frühere Eintrag bleibt erhalten.</p>' : '') +
+    diagnosisContent(row.data,false) + '<div data-diagnosis-conflict></div>' + grid(
     (action === 'close' ? input('closedDate','Abschlussdatum',state.today,'date',true) : '') +
     area('reason','Begründung','')),'Speichern',async form => {
     context.checkView();
-    await api('/diagnoses/' + id + '/action','POST',{...serialize(form),version:row.version,action});
-    if (context.onOriginalView(form)) return () => render();
+    if (diagnosisChanged) throw new Error('Prüfen Sie die aktuelle Diagnosefassung; Ihr Entwurf bleibt hier erhalten.');
+    const values = serialize(form);
+    const controls = [...form.querySelectorAll('input,select,textarea,button')].map(control => [control,control.disabled]);
+    controls.forEach(([control]) => { control.disabled = true; });
+    try {
+      await api('/diagnoses/' + id + '/action','POST',{...values,version:row.version,action});
+      if (context.onOriginalView(form)) return () => render();
+    } catch (error) {
+      if (error.code === 'diagnosis_record_changed' && context.onOriginalView(form)) {
+        diagnosisChanged = true;
+        form.querySelector('[data-diagnosis-conflict]').innerHTML = diagnosisConflictMarkup(id);
+      }
+      throw error;
+    } finally { controls.forEach(([control,disabled]) => { control.disabled = disabled; }); }
   });
+  if (action === 'close') {
+    const field = dialog.querySelector('form').elements.closedDate;
+    field.min = [row.data.date,birth].filter(Boolean).sort().at(-1) || '';
+    field.max = state.today;
+  }
 }
 
 function input(name,label,value = '',type = 'text',required = false,autocomplete) {
@@ -14773,7 +14822,8 @@ async function runAction(action, target) {
       break;
     }
     case 'note-plan': await startNoteFromPlan(a,b,target); break;
-    case 'diagnosis-action': await diagnosisAction(a,b); break;
+    case 'diagnosis-action': await diagnosisAction(a,b,c); break;
+    case 'diagnosis-view-refresh': dialog.close(); await render(); break;
     case 'psi-new': await psiForm(null,a); break;
     case 'psi-edit': await psiForm(a); break;
     case 'psi-information': await psiInformationForm(a); break;

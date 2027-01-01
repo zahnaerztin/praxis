@@ -773,7 +773,7 @@ function overview(archive,files) {
     const identityText = identity ? ({open:'Erneuter Identitätsabgleich offen',clear:'Kein offener Identitätsabgleich festgestellt',
       unavailable:'Identitätsabgleich konnte nicht zuverlässig geprüft werden'})[identity.status] || 'Prüfstatus nicht verfügbar' : 'Prüfstatus nicht dokumentiert';
     const identityNotice = entry.kind === 'radiograph' ? '<p>Identitätsabgleich zum Exportzeitpunkt: <strong>' + escape(identityText) +
-      '</strong>' + (identity?.version ? ' · ' + revisionReference(entry.id,identity.version,'Geprüfte Bildfassung ' + identity.version) : '') + '</p>' : '';
+      '</strong>' + (identity?.version ? ' · ' + revisionReference(entry.id,identity.version,'Aufnahmefassung ' + identity.version) : '') + '</p>' : '';
     return '<article id="eintrag-' + escape(entry.id) + '"><h3>' + escape(kinds[entry.kind] || entry.kind) +
       (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + identityNotice + versions + '</article>';
   }).join('');

@@ -71,6 +71,7 @@ test('patient archive distinguishes DICOM identity status from historical image 
   db.close();
   snapshot = await archive();
   assert.match(snapshot.article,/Identitätsabgleich konnte nicht zuverlässig geprüft werden/);
+  assert.match(snapshot.article,/Aufnahmefassung 1/);
   assert.equal(snapshot.json.radiographIdentityReviews.find(row => row.record === image.id).status,'unavailable');
   const restore = new DatabaseSync(database);
   restore.prepare('INSERT INTO dicom_series_identity(series,signatures) VALUES (?,?)').run(stored.series,stored.signatures);

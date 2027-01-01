@@ -187,6 +187,8 @@ Im **Patientenportal → Meine Anamnese** erfasst die betroffene Person unter an
 
 Öffnen Sie einen gebuchten Termin und wählen Sie **Anamnese anfordern**. Ein bereits offener Bogen derselben Akte kann dabei zugeordnet werden. Andernfalls erscheint die Anfrage vor dem Termin im angemeldeten Portal. Bei der Einreichung bleibt die eingereichte Fassung mit dem Termin verknüpft. Alternativ kann das Behandlungsteam die Anamnese direkt am Termin vor Ort erfassen. Anfragen ohne zugeordneten Bogen lassen sich zurückziehen. Bei einer Terminabsage verschwindet die offene Anforderung aus dem Portal.
 
+Wird der Termin geändert, während ein dafür geöffneter Anamnesebogen ausgefüllt wird, bleiben die Eingaben erhalten. Aktualisieren Sie im Formular die Terminangaben und bestätigen Sie den angezeigten Termin. Die Aktenkopie verlinkt auf die dokumentierten Fassungen des Termins und des zugeordneten Bogens.
+
 In der **Besuchsliste** und am Termin sehen Empfang und Behandlungsteam den Bearbeitungsstand. Antworten und fachliche Prüfvermerke kann das Behandlungsteam in der Patientenakte öffnen. Die ursprüngliche Zuordnung und die aktuell geprüfte Fassung bleiben getrennt nachvollziehbar.
 
 Das Behandlungsteam findet neue Bögen in der **Praxisübersicht** und im **Anamnese-Eingang**. Über **Rückfrage stellen** kann das Team um eine Ergänzung im Portal bitten. Die erneute Einreichung erhält eine eigene Fassung. Über **Fachlich prüfen** dokumentiert das Team die geprüften Angaben und den klinischen Prüfvermerk. In der Praxis erhobene Angaben können direkt unter **Patientenakte → Anamnese** als geprüfter Bogen erfasst werden.

@@ -1545,12 +1545,19 @@ test('visit preparation ties patient and staff anamnesis to the booked visit wit
   assert.equal((await office('visits?date=' + booking.date)).appointments.find(row=>row.id===first.id).preparation.stage,'Angefordert');
   await request(second,409);
   assert.equal((await portal('anamnesis/visit-preparation'))[0].appointment,first.id);
+  assert.equal((await portal('anamnesis/visit-preparation'))[0].appointmentVersion,first.version);
+  assert.equal((await team(preparation(first))).appointmentVersion,first.version);
   assert.deepEqual(await otherPortal('anamnesis/visit-preparation'),[]);
   const form = {answers:Object.fromEntries(anamnesisQuestions.map(([key]) => [key,{state:'Nein'}])),
     remarks:'Fiktiver vertraulicher Inhalt',confirmed:true};
   await otherPortal('anamnesis',{...form,visitRequest:pending.id},409);
-  const submitted = await portal('anamnesis',{...form,visitRequest:pending.id});
-  assert.deepEqual(submitted.visit,{appointment:first.id,date:booking.date,start:booking.start});
+  await portal('anamnesis',{...form,visitRequest:pending.id},409);
+  const movedFirst = await office('records/' + first.id,{...first.data,start:'11:00',end:'11:30',version:first.version},200,'PUT');
+  await portal('anamnesis',{...form,visitRequest:pending.id,visitAppointmentVersion:first.version},409);
+  assert.deepEqual(await portal('anamnesis'),[]);
+  assert.equal((await portal('anamnesis/visit-preparation'))[0].appointmentVersion,movedFirst.version);
+  const submitted = await portal('anamnesis',{...form,visitRequest:pending.id,visitAppointmentVersion:movedFirst.version});
+  assert.deepEqual(submitted.visit,{appointment:first.id,date:booking.date,start:'11:00'});
   const reception = await office(preparation(first));
   assert.equal(reception.stage,'Eingereicht');
   assert.equal(reception.record,undefined);
@@ -1569,7 +1576,13 @@ test('visit preparation ties patient and staff anamnesis to the booked visit wit
   await office(preparation(second),{version:second.version,action:'withdraw',request:later.id});
   await portal('anamnesis',{...form,visitRequest:later.id},409);
   const inPractice = await request(second);
-  await team('anamnesis/staff',{...form,visitRequest:inPractice.id,patient:own.id,note:'Fiktive Prüfung vor Ort'});
+  const staffForm = {...form,visitRequest:inPractice.id,patient:own.id,note:'Fiktive Prüfung vor Ort'};
+  await team('anamnesis/staff',staffForm,409);
+  const movedSecond = await office('records/' + second.id,{...second.data,start:'11:00',end:'11:30',version:second.version},200,'PUT');
+  assert.equal((await team('anamnesis/staff',{...staffForm,visitAppointmentVersion:second.version},409)).code,'visit_appointment_changed');
+  assert.equal((await team(preparation(second))).stage,'Angefordert');
+  assert.equal((await team(preparation(second))).appointmentVersion,movedSecond.version);
+  await team('anamnesis/staff',{...staffForm,visitAppointmentVersion:movedSecond.version});
   assert.equal((await office(preparation(second))).stage,'Geprüft');
   const cancelled = await office('records/appointment',{...booking,date:'2027-01-04'});
   const cancelledIntake = await request(cancelled);

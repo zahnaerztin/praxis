@@ -2906,7 +2906,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {clinical:clinicalRoles.includes(account.role),today:localDay(instant),clock:berlinClock.format(instant),
       now:instant.toISOString(),documented};
   }
-  const visitAnamnesisSource = `SELECT p.*,a.patient,json_extract(a.data,'$.date') AS date,json_extract(a.data,'$.start') AS start,
+  const visitAnamnesisSource = `SELECT p.*,a.patient,a.version AS currentAppointmentVersion,json_extract(a.data,'$.date') AS date,json_extract(a.data,'$.start') AS start,
     json_extract(a.data,'$.end') AS end,json_extract(a.data,'$.title') AS title,json_extract(a.data,'$.status') AS appointmentStatus,
     json_extract(v.data,'$.date') AS linkedDate,json_extract(v.data,'$.start') AS linkedStart,json_extract(v.data,'$.end') AS linkedEnd,
     json_extract(b.data,'$.status') AS formStatus,b.version AS formVersion
@@ -2922,7 +2922,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function visitPreparation(account,appointment) {
     const request = currentVisitAnamnesis(appointment.id);
     const ongoing = ['Geplant','Erschienen'].includes(appointment.data.status) && appointment.data.date >= localDay();
-    const form = request ? {id:request.id,stage:request.formStatus || (ongoing ? 'Angefordert' : 'Termin beendet'),
+    const form = request ? {id:request.id,appointmentVersion:appointment.version,stage:request.formStatus || (ongoing ? 'Angefordert' : 'Termin beendet'),
       date:request.requested_at,canWithdraw:!request.record,
       ...(clinicalRoles.includes(account.role) && request.record ?
         {record:request.record,version:request.formVersion,linkedVersion:request.linked_version,
@@ -2937,6 +2937,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(run('UPDATE visit_anamnesis_requests SET record=?,linked_version=?,linked_appointment_version=' +
       '(SELECT version FROM current_records WHERE id=appointment) WHERE id=? AND record IS NULL AND withdrawn_at IS NULL',
       row.id,row.version,id).changes === 1,'Für diesen Termin wurde inzwischen ein Bogen zugeordnet.',409);
+  }
+  function checkVisitAnamnesisVersion(input,preparation) {
+    check(Number.isSafeInteger(input.visitAppointmentVersion) && input.visitAppointmentVersion > 0 &&
+      input.visitAppointmentVersion === preparation.currentAppointmentVersion,
+      'Der Termin wurde geändert oder seine Fassung fehlt. Prüfen Sie den Termin erneut.',409,'visit_appointment_changed');
   }
   function visitCard(account,row,instant) {
     const clinical = clinicalRoles.includes(account.role);
@@ -3138,7 +3143,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/anamnesis\/visit-preparation$/, ['patient'], ({account}) => {
     audit(account.id,'visit.anamnesis.portal.list',account.patient);
     return all(visitAnamnesisSource + ' WHERE a.patient=? AND p.record IS NULL AND p.withdrawn_at IS NULL ORDER BY date,start',account.patient)
-      .filter(visitAnamnesisAvailable).map(({id,appointment,title,date,start}) => ({id,appointment,title,date,start}));
+      .filter(visitAnamnesisAvailable).map(({id,appointment,title,date,start,end,currentAppointmentVersion}) =>
+        ({id,appointment,title,date,start,end,appointmentVersion:currentAppointmentVersion}));
   });
   route('POST', /^\/api\/anamnesis$/, ['patient'], async ({req,account}) => {
     const input = await requestBody(req);
@@ -3150,6 +3156,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         all(visitAnamnesisSource + ' WHERE a.patient=? AND p.record IS NULL AND p.withdrawn_at IS NULL ORDER BY date,start',account.patient)
           .find(visitAnamnesisAvailable);
       check(!requested || visitAnamnesisAvailable(preparation),'Die Anamneseanfrage ist nicht mehr verfügbar.',409);
+      if (requested) checkVisitAnamnesisVersion(input,preparation);
       const row = saveRecord('anamnesis',account.patient,{
         title:'Anamnesebogen',date:localDay(),formVersion:1,status:'Eingereicht',source:'Patientenportal',submission,submissionVersion:1,
       },account.id);
@@ -3188,6 +3195,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(!requested || preparation && !preparation.record && !preparation.withdrawn_at &&
         ['Geplant','Erschienen'].includes(preparation.appointmentStatus) && preparation.date >= localDay(),
       'Die Anamneseanfrage ist nicht mehr verfügbar.',409);
+      if (requested) checkVisitAnamnesisVersion(input,preparation);
       const row = saveRecord('anamnesis',patient.id,{
         title:'Anamnesebogen',date:localDay(),formVersion:1,status:'Geprüft',source:'In der Praxis erfasst',review,
       },account.id);
@@ -10803,7 +10811,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       throw new Problem(404,'Seite nicht gefunden.');
     } catch (error) {
       if (!(error instanceof Problem)) console.error(error.name, error.code);
-      if (!res.headersSent) json(res,{error:error instanceof Problem ? error.message : 'Interner Serverfehler.'},error.status || 500);
+      if (!res.headersSent) json(res,error instanceof Problem ? {error:error.message,code:error.code} :
+        {error:'Interner Serverfehler.'},error.status || 500);
       else res.end();
     }
   });

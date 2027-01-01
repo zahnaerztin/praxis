@@ -10,10 +10,10 @@ const fixedFactorCodes = new Set(['0110','0120','0500','0510','0520','0530']);
 const gozPointValue = 562421;
 
 export class Problem extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
-export function check(condition, message, status = 400) {
-  if (!condition) throw new Problem(status, message);
+export function check(condition, message, status = 400, code) {
+  if (!condition) throw new Problem(status, message, code);
 }
 export function field(value, label, max = 500, required = false) {
   const clean = typeof value === 'string' ? value.trim() : '';

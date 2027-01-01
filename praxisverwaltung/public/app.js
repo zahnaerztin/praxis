@@ -101,7 +101,12 @@ async function api(path, method = 'GET', body, headers = {}) {
     headers:{'Content-Type':file ? 'application/xml' : 'application/json',...headers},body:file ? body : JSON.stringify(body),
   } : {}) });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
+  if (!response.ok) {
+    const error = new Error(result.error);
+    error.status = response.status;
+    error.code = result.code;
+    throw error;
+  }
   return result;
 }
 const button = (label, action, symbol, kind = '') => '<button type="button" class="btn ' + kind + '" data-action="' + esc(action) + '">' + (symbol ? icon(symbol,17) : '') + esc(label) + '</button>';
@@ -1192,28 +1197,116 @@ function readAnamnesisForm(form) {
   };
 }
 
+function anamnesisVisitMarkup(visit) {
+  return '<p><strong>Zugeordneter Termin:</strong> ' + esc(visit.title) + ' · ' +
+    esc(displayDate(visit.date) + ' · ' + visit.start + (visit.end ? '–' + visit.end : '')) +
+    ' · Fassung ' + esc(visit.appointmentVersion) + '</p>';
+}
+function anamnesisVisitControls(visit) {
+  return '<div data-anamnesis-visit>' + anamnesisVisitMarkup(visit) + '</div>' +
+    '<p data-anamnesis-visit-status role="status" aria-live="polite"></p>' +
+    '<button type="button" class="btn quiet" data-anamnesis-visit-refresh>Terminangaben aktualisieren</button>' +
+    boolField('visitConfirmed','Ich habe den angezeigten Termin geprüft.');
+}
+function setupAnamnesisVisit(form,context,loadVisit,initial) {
+  let visit = initial;
+  const refresh = form.querySelector('[data-anamnesis-visit-refresh]');
+  const status = form.querySelector('[data-anamnesis-visit-status]');
+  const submit = form.querySelector('button[type="submit"]');
+  const invalidate = () => {
+    visit = null;
+    form.elements.visitConfirmed.checked = false;
+    status.textContent = 'Bitte aktualisieren Sie die Terminangaben und bestätigen Sie den angezeigten Termin erneut.';
+  };
+  refresh.addEventListener('click',async () => {
+    refresh.disabled = true;
+    submit.disabled = true;
+    invalidate();
+    status.textContent = 'Terminangaben werden geladen …';
+    try {
+      context.checkView();
+      const current = await loadVisit();
+      if (!form.isConnected) return;
+      context.checkView();
+      visit = current;
+      form.querySelector('[data-anamnesis-visit]').innerHTML = anamnesisVisitMarkup(current);
+      status.textContent = 'Terminangaben aktualisiert. Bitte prüfen und bestätigen Sie den Termin erneut.';
+      const errorField = form.querySelector('.form-error');
+      if (errorField) errorField.hidden = true;
+    } catch (error) {
+      if (form.isConnected) status.textContent = error.message || 'Die Terminangaben konnten nicht geladen werden.';
+    } finally {
+      if (form.isConnected) { refresh.disabled = false; submit.disabled = !visit; }
+    }
+  });
+  return {
+    version() {
+      if (!visit) throw new Error('Aktualisieren Sie zuerst die Terminangaben.');
+      if (!form.elements.visitConfirmed.checked) throw new Error('Bestätigen Sie den angezeigten Termin.');
+      return visit.appointmentVersion;
+    },
+    invalidate,
+    setSubmitting(value) { refresh.disabled = value; },
+  };
+}
 async function portalAnamnesisForm(id,visitRequest) {
-  const rows = await api('/anamnesis');
+  const context = clinicalRecordFormContext();
+  const loadVisit = async () => {
+    const preparation = (await api('/anamnesis/visit-preparation')).find(item => item.id === visitRequest);
+    if (!preparation || !Number.isSafeInteger(preparation.appointmentVersion) || preparation.appointmentVersion < 1)
+      throw new Error('Diese Terminanfrage ist nicht mehr verfügbar. Bitte wenden Sie sich an Ihre Praxis.');
+    return preparation;
+  };
+  let rows,visit;
+  try { [rows,visit] = await Promise.all([api('/anamnesis'),visitRequest ? loadVisit() : null]); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const row = rows.find(item => item.id === id);
   if (id && !row?.question) throw new Error('Für diesen Bogen liegt keine offene Rückfrage vor.');
   const previous = row?.submission || rows[0]?.submission;
   const intro = (row?.question ? '<p class="long-text">' + esc(row.question.text) + '</p>' : '') +
+    (row?.visit ? '<p>Zugeordneter Termin: ' + esc(displayDate(row.visit.date) + ' · ' + row.visit.start) + '</p>' : '') +
+    (visit ? anamnesisVisitControls(visit) : !id ? '<p>Wenn die Praxis bereits eine Anamnese für einen Termin angefordert hat, kann der Bogen diesem Termin zugeordnet werden.</p>' : '') +
     (previous ? '<p>Ihre bisherigen Angaben sind vorausgefüllt. Bitte prüfen Sie alle Antworten erneut.</p>' : '');
+  let visitControl;
   modal(id ? 'Anamnesebogen ergänzen' : 'Anamnesebogen ausfüllen',intro + anamnesisFields(previous) +
     boolField('confirmed','Ich habe die Angaben nach bestem Wissen geprüft.'),
   'An die Praxis senden',async form => {
+    context.checkView();
     const payload = readAnamnesisForm(form);
-    if (row) await api('/anamnesis/' + row.id + '/answer','PUT',{...payload,version:row.version});
-    else await api('/anamnesis','POST',{...payload,visitRequest});
+    const visitAppointmentVersion = visitControl?.version();
+    visitControl?.setSubmitting(true);
+    try {
+      if (row) await api('/anamnesis/' + row.id + '/answer','PUT',{...payload,version:row.version});
+      else await api('/anamnesis','POST',{...payload,visitRequest,...(visitControl ? {visitAppointmentVersion} : {})});
+    } catch (error) {
+      if (error.code === 'visit_appointment_changed') visitControl?.invalidate();
+      throw error;
+    } finally { visitControl?.setSubmitting(false); }
     success('Anamnesebogen eingereicht.');
-    await render();
+    if (context.onOriginalView(form)) await render();
   });
+  if (visit) visitControl = setupAnamnesisVisit(dialog.querySelector('form'),context,loadVisit,visit);
 }
 
-async function staffAnamnesisForm(patient,id,action,visitRequest) {
+async function staffAnamnesisForm(patient,id,action,visitRequest,visitAppointment) {
   const context = clinicalRecordFormContext();
-  const row = id ? await api('/records/' + id) : null;
-  const person = await api('/patients/' + (row?.patient || patient));
+  let row;
+  try { row = id ? await api('/records/' + id) : null; }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
+  const patientId = row?.patient || patient;
+  const loadVisit = async () => {
+    const [appointment,preparation] = await Promise.all([api('/records/' + visitAppointment),api('/visits/' + visitAppointment + '/preparation')]);
+    if (appointment.patient !== patientId || preparation.id !== visitRequest || !preparation.canRecord ||
+        !Number.isSafeInteger(preparation.appointmentVersion) || preparation.appointmentVersion < 1 || appointment.version !== preparation.appointmentVersion)
+      throw new Error('Die Terminanfrage ist nicht mehr verfügbar oder wurde geändert. Laden Sie die Terminangaben erneut.');
+    return {title:appointment.data.title,date:appointment.data.date,start:appointment.data.start,end:appointment.data.end,
+      appointmentVersion:preparation.appointmentVersion};
+  };
+  let person,visit;
+  try { [person,visit] = await Promise.all([api('/patients/' + patientId),visitRequest ? loadVisit() : null]); }
+  catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
   const path = id ? '/anamnesis/' + id + '/action' : '/anamnesis/staff';
   if (action === 'question') {
@@ -1227,16 +1320,26 @@ async function staffAnamnesisForm(patient,id,action,visitRequest) {
   const correction = action === 'correct';
   const label = correction ? 'Geprüfte Anamnese berichtigen' : row ? 'Anamnese fachlich prüfen' : 'Anamnese in der Praxis erfassen';
   const previous = row?.data.review || row?.data.submission;
-  modal(label,patientFormIdentity(person) + anamnesisFields(previous) + area('note','Klinischer Prüfvermerk',correction ? previous.note : '') +
+  let visitControl;
+  modal(label,patientFormIdentity(person) + (visit ? anamnesisVisitControls(visit) : '') + anamnesisFields(previous) + area('note','Klinischer Prüfvermerk',correction ? previous.note : '') +
     (correction ? area('correction','Grund der Berichtigung','') : '') +
     boolField('confirmed','Ich habe die Angaben fachlich geprüft.'),
   'Geprüfte Fassung speichern',async form => {
     context.checkView();
-    const result = await api(path,'POST',{...readAnamnesisForm(form),patient,action,version:row?.version,visitRequest,
-      note:form.elements.note.value,correction:form.elements.correction?.value});
+    const visitAppointmentVersion = visitControl?.version();
+    let result;
+    visitControl?.setSubmitting(true);
+    try {
+      result = await api(path,'POST',{...readAnamnesisForm(form),patient,action,version:row?.version,visitRequest,
+        ...(visitControl ? {visitAppointmentVersion} : {}),note:form.elements.note.value,correction:form.elements.correction?.value});
+    } catch (error) {
+      if (error.code === 'visit_appointment_changed') visitControl?.invalidate();
+      throw error;
+    } finally { visitControl?.setSubmitting(false); }
     success('Geprüfte Anamnese gespeichert.');
     if (context.onOriginalView(form)) return () => row ? render() : go('record/' + result.id);
   });
+  if (visit) visitControl = setupAnamnesisVisit(dialog.querySelector('form'),context,loadVisit,visit);
 }
 
 const scanSize = size => {
@@ -1722,7 +1825,7 @@ function visitEntry(row,day) {
 function visitPreparationPanel(row,preparation) {
   const actions = state.recovery ? '' : (preparation.canRequest ?
     button('Anamnese anfordern','visit-preparation:' + row.id + ':' + row.version + ':request','file','primary') : '') +
-    (preparation.canRecord ? button('Anamnese vor Ort erfassen','anamnesis-visit:' + row.patient + ':' + preparation.id,'edit') : '') +
+    (preparation.canRecord ? button('Anamnese vor Ort erfassen','anamnesis-visit:' + row.patient + ':' + preparation.id + ':' + row.id,'edit') : '') +
     (preparation.canWithdraw ? button('Anfrage zurückziehen','visit-preparation:' + row.id + ':' + row.version + ':withdraw:' + preparation.id,'close') : '');
   return panel('Anamnese zum Termin',detailList([
     ['Stand',preparation.stage],['Angefordert am',preparation.date ? timestamp(preparation.date) : ''],
@@ -11241,7 +11344,7 @@ async function runAction(action, target) {
     case 'tooth-exam': await toothExam(a,b,null,c); break;
     case 'anamnesis-send': await portalAnamnesisForm(a,b); break;
     case 'anamnesis-new': await staffAnamnesisForm(a); break;
-    case 'anamnesis-visit': await staffAnamnesisForm(a,null,null,b); break;
+    case 'anamnesis-visit': await staffAnamnesisForm(a,null,null,b,c); break;
     case 'visit-preparation': visitPreparationAction(a,b,c,d); break;
     case 'anamnesis-action': await staffAnamnesisForm(null,a,b); break;
     case 'scan-open': {

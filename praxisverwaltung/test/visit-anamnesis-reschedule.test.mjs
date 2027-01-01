@@ -33,9 +33,14 @@ test('visit anamnesis records the appointment version at linkage and signals lat
   const appointment = await team('records/appointment',booking);
   const path = 'visits/' + appointment.id + '/preparation';
   const preparation = await team(path,{action:'request',version:appointment.version});
+  assert.equal(preparation.appointmentVersion,appointment.version);
   const movedBefore = await team('records/' + appointment.id,{...booking,date:'2027-01-05',version:appointment.version},200,'PUT');
   const answers = Object.fromEntries(anamnesisQuestions.map(([key]) => [key,{state:'Nein'}]));
-  const form = await portal('anamnesis',{answers,confirmed:true,visitRequest:preparation.id});
+  const conflict = await portal('anamnesis',{answers,confirmed:true,visitRequest:preparation.id,visitAppointmentVersion:appointment.version},409);
+  assert.equal(conflict.code,'visit_appointment_changed');
+  assert.deepEqual(await portal('anamnesis'),[]);
+  assert.equal((await portal('anamnesis/visit-preparation'))[0].appointmentVersion,movedBefore.version);
+  const form = await portal('anamnesis',{answers,confirmed:true,visitRequest:preparation.id,visitAppointmentVersion:movedBefore.version});
   let state = await team(path);
   assert.equal(state.linkedVersion,form.version);
   assert.equal(state.linkedAppointment.version,movedBefore.version);

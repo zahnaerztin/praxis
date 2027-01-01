@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {createServer} from 'node:net';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {unzipSync} from 'fflate';
+import {saveBackup} from '../backup.mjs';
+import {pdfPython} from '../invoice-pdf.mjs';
+import {createApp} from '../server.mjs';
+
+test('signed HKP forms preserve the discussed and accepted versions, PDF and handoff',async t => {
+  const date = '2027-01-03';
+  t.mock.timers.enable({apis:['Date'],now:new Date(date + 'T09:00:00Z')});
+  const reservation = createServer();
+  await new Promise(resolve => reservation.listen(0,'127.0.0.1',resolve));
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  const origin = 'http://127.0.0.1:' + port;
+  const directory = await mkdtemp(join(tmpdir(),'hkp-form-evidence-'));
+  const database = join(directory,'case.sqlite');
+  const server = createApp({origin,demo:true,database});
+  await new Promise(resolve => server.listen(port,'127.0.0.1',resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory,{force:true,recursive:true});
+  });
+  const request = (path,body,cookie,method = body ? 'POST' : 'GET') => fetch(origin + '/api/' + path,{method,
+    headers:{origin,cookie,'content-type':'application/json'},body:body && JSON.stringify(body)});
+  const login = async (login,password) => {
+    const response = await request('login',{login,password},'');
+    assert.equal(response.status,200,await response.clone().text());
+    return response.headers.get('set-cookie').split(';')[0];
+  };
+  const team = await login('demo','PraxisDemo-2026');
+  const portal = await login('mia.demo','PortalDemo-2026');
+  const call = async (path,body,status=200,cookie=team,method) => {
+    const response = await request(path,body,cookie,method);
+    assert.equal(response.status,status,await response.clone().text());
+    return response.headers.get('content-type')?.includes('json') ? response.json() : Buffer.from(await response.arrayBuffer());
+  };
+  const people = await call('patients');
+  const patient = people.find(person => person.name === 'Mia Hoffmann');
+  const other = people.find(person => person.name === 'Jonas Klein');
+  const generated = spawnSync(pdfPython(),['-I','-B','-c',
+    'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72,700,"Synthetic form"); p.save()']);
+  assert.equal(generated.status,0,generated.stderr.toString());
+  const pdf = generated.stdout;
+  const upload = (person,content=pdf) => call('records/attachment',{patient:person.id,title:'Fiktives unterschriebenes Formular',
+    filename:'nachweis.pdf',content:content.toString('base64')});
+  const [file,foreign,damaged] = await Promise.all([upload(patient),upload(other),
+    upload(patient,Buffer.from('%PDF-1.7\nKeine PDF-Objekte\n%%EOF'))]);
+  const planInput = {patient:patient.id,type:'HKP',date,title:'Fiktiver Nachweis',body:'Versorgung',care:'Regelversorgung',
+    standard:'Regelversorgung',subsidy:'400',planType:'06',bonus:'0',labLocation:'Berlin',
+    teeth:[{tooth:'16',finding:'f',standard:'K'}],findings:[{number:'1.1',regions:'16',count:'1'}],
+    bema:[{number:'20a',count:'1'}],goz:[],hBema:'600',hGoz:'0',materials:'100'};
+  const plan = await call('records/plan',planInput);
+  const action = 'hkp/' + plan.id + '/action';
+  const evidencePath = 'hkp/' + plan.id + '/form-evidence';
+  const discussed = await call(action,{version:plan.version,action:'discuss',date,confirmed:true});
+  const values = {form:'3c',date,signer:'Versicherte Person',attachment:file.id,confirmed:true};
+  await call(evidencePath,{...values,version:discussed.version},409);
+  const accepted = await call(action,{version:discussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'});
+  const signedInput = {...values,version:accepted.version};
+  await call(evidencePath,undefined,403,portal);
+  await call(evidencePath,signedInput,403,portal);
+  await call('records/hkpform',{patient:patient.id,...signedInput},409);
+  await call(evidencePath,{...signedInput,version:discussed.version},409);
+  await call(evidencePath,{...signedInput,form:'3d'},409);
+  await call(evidencePath,{...signedInput,attachment:foreign.id},400);
+  await call(evidencePath,{...signedInput,attachment:damaged.id},422);
+  await call(evidencePath,{...signedInput,date:'2027-01-02'},400);
+  await call(evidencePath,{...signedInput,signer:'Vertretung'},400);
+  await call(evidencePath,{...signedInput,confirmed:false},400);
+  const first = await call(evidencePath,signedInput);
+  assert.equal(first.data.plan.version,discussed.version);
+  assert.equal(first.data.acceptedVersion,accepted.version);
+  assert.equal(first.data.signedFile.version,file.version);
+  assert.equal(first.data.signedFile.pages,1);
+  assert.equal((await call('records/' + plan.id)).version,accepted.version);
+  await call('records/' + first.id,{version:first.version},409,team,'PUT');
+  await call(evidencePath,signedInput,409);
+  const change = evidencePath + '/' + first.id;
+  assert.deepEqual(await call(change + '/pdf'),pdf);
+  await call(change + '/pdf',undefined,403,portal);
+  const handoff = {action:'handoff',date,channel:'Persönlich übergeben',reference:'Kopie im Gespräch übergeben'};
+  await call(change,{...handoff,version:first.version,date:'2027-01-02'},400);
+  const handed = await call(change,{...handoff,version:first.version});
+  assert.equal(handed.data.delivery.reference,handoff.reference);
+  await call(change,{...handoff,version:handed.version},409);
+  const revoked = await call(change,{action:'void',version:handed.version,reason:'Unterschrift stammte von der Vertretung.'});
+  assert.equal(revoked.data.status,'Aufgehoben');
+  assert.deepEqual(await call(change + '/pdf'),pdf);
+  const corrected = await call(evidencePath,{...signedInput,signer:'Vertretung',representative:'Fiktive bevollmächtigte Person'});
+  assert.equal(corrected.data.representative,'Fiktive bevollmächtigte Person');
+  assert.equal((await call(evidencePath)).evidence.length,2);
+  const revised = await call(action,{version:accepted.version,action:'revise',reason:'Fiktive Änderung'});
+  const againDiscussed = await call(action,{version:revised.version,action:'discuss',date,confirmed:true});
+  const againAccepted = await call(action,{version:againDiscussed.version,action:'accept',date,confirmed:true,reference:'Neue Zustimmung'});
+  await call(evidencePath,{...signedInput,version:againAccepted.version},409);
+  await call(evidencePath + '/' + corrected.id,{...handoff,version:corrected.version},409);
+
+  const files = unzipSync(await call('patients/' + patient.id + '/archive'));
+  const archive = JSON.parse(Buffer.from(files['Akte.json']).toString('utf8'));
+  const record = archive.entries.find(entry => entry.id === first.id);
+  assert.deepEqual(record.versions.map(revision => revision.data.status),['Dokumentiert','Dokumentiert','Aufgehoben']);
+  const manifest = JSON.parse(Buffer.from(files['Dateiverzeichnis.json']).toString('utf8'));
+  const original = manifest.files.find(item => item.record === file.id);
+  assert.deepEqual(Buffer.from(files[original.path]),pdf);
+  assert.ok(original.references.some(reference => reference.record === plan.id && reference.version === accepted.version));
+  assert.ok(original.references.some(reference => reference.record === first.id && reference.version === revoked.version));
+  await saveBackup(database,join(directory,'backup.sqlite'));
+});

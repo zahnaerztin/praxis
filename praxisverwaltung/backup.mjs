@@ -301,6 +301,29 @@ function summary(db) {
         json_extract(v.data,'$.event.hkpDecision.validUntil') IS NOT json_extract(prev.data,'$.event.hkpDecision.validUntil')))
     LIMIT 1`).get();
   assert(!invalidHkpSupplement,'Mindestens eine HKP-Fortschreibung passt nicht zu ihrer vorherigen Entscheidung und ursprünglichen Bewilligung.');
+  const invalidSignedHkpForm = db.prepare(`SELECT f.record FROM revisions f JOIN records r ON r.id=f.record
+    LEFT JOIN records p ON p.id=json_extract(f.data,'$.plan.id')
+    LEFT JOIN revisions b ON b.record=p.id AND b.version=json_extract(f.data,'$.plan.version')
+    LEFT JOIN revisions a ON a.record=p.id AND a.version=json_extract(f.data,'$.acceptedVersion')
+    LEFT JOIN records pdf ON pdf.id=json_extract(f.data,'$.signedFile.id')
+    LEFT JOIN revisions v ON v.record=pdf.id AND v.version=json_extract(f.data,'$.signedFile.version')
+    LEFT JOIN attachments bytes ON bytes.record=pdf.id
+    WHERE r.kind='hkpform' AND (p.kind IS NOT 'plan' OR p.patient IS NOT r.patient OR
+      json_extract(b.data,'$.type') IS NOT 'HKP' OR json_extract(b.data,'$.status') IS NOT 'Besprochen' OR
+      json_extract(a.data,'$.status') IS NOT 'Angenommen' OR
+      json_extract(a.data,'$.hkp.decision.discussedVersion') IS NOT b.version OR
+      json_extract(f.data,'$.form') IS NOT CASE json_extract(b.data,'$.hkp.care') WHEN 'Regelversorgung' THEN '3c' ELSE '3d' END OR
+      pdf.kind IS NOT 'attachment' OR pdf.patient IS NOT r.patient OR v.record IS NULL OR bytes.record IS NULL)
+    LIMIT 1`).get();
+  assert(!invalidSignedHkpForm,'Ein unterschriebenes HKP-Formular verweist nicht auf seine gesicherten Plan- und PDF-Fassungen.');
+  const signedForms = db.prepare(`WITH originals AS (
+    SELECT DISTINCT json_extract(v.data,'$.signedFile.id') AS file,json_extract(v.data,'$.signedFile.digest') AS digest
+    FROM revisions v JOIN records r ON r.id=v.record WHERE r.kind='hkpform'
+    ) SELECT a.content,o.digest FROM originals o JOIN attachments a ON a.record=o.file`);
+  for (const {content,digest} of signedForms.iterate()) {
+    assert(Buffer.from(content.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(content).digest('hex') === digest,
+      'Ein unterschriebenes HKP-Formular ist beschädigt.');
+  }
   const invalidHkpAbort = db.prepare(`SELECT r.id FROM records r JOIN revisions a ON a.record=r.id
     LEFT JOIN records p ON p.id=json_extract(a.data,'$.plan.id')
     LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(a.data,'$.plan.version')

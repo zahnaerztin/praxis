@@ -3275,12 +3275,14 @@ async function ebzDetail(id) {
       detailList([
         ['Erstellt',displayDate(m.date) + ' · ' + m.time],['Importiert',timestamp(imported_at) + ' · ' + imported_by],
         ['Logische Version',m.schema], ...(m.type === 'ANW' ? [[kbr ? 'Datum der Rückmeldung' : 'Entscheidungsdatum',displayDate(m.decided)],['Verarbeitungskennzeichen',m.code],
+          ...(m.code === '26' && entry.area === 'ZE' && !hkpExtension ? [['Grund der Beendigung','Ende des Leistungsanspruchs bei der bisherigen Krankenkasse']] : []),
           ...(m.ended ? [[kbr ? 'Ende des Leistungsanspruchs' : 'Ende der Genehmigung',displayDate(m.ended)]] : []), ...(m.reasons.length ? [['Begründungsschlüssel',m.reasons.join(', ')]] : [])]
           : [['KIM-Message-ID',m.messageId],['Zugeordnet über',m.dispatchId ? 'Dokumentierte Testübergabe' : 'Antragsnummer'],
             ...(m.orderNumber ? [[kbr ? 'Anzeigenummer laut Fehlernachricht' : 'Antragsnummer laut Fehlernachricht',m.orderNumber]] : []),
             ...(m.expectedPayerId ? [['IK laut Testantrag',m.expectedPayerId],['IK der technischen Rückmeldung',m.payerId]] : [])]),
         ...(m.subsidy ? [['Zuschussschlüssel',m.subsidy.key],['Gesamter Festzuschuss',money(m.subsidy.total)],['Härtefall',m.subsidy.hardship ? 'Ja' : 'Nein']] : []),
       ]) +
+      (m.code === '26' && entry.area === 'ZE' && !hkpExtension ? '<p class="panel-copy">Diese Testmeldung beendet die bisherige Genehmigung zum angegebenen Datum. Sie bestätigt keine Kostenübernahme einer neuen Krankenkasse. Der neue Anspruchsnachweis und die Kostenübernahme sind gesondert zu prüfen.</p>' : '') +
       (m.explanation ? '<p class="panel-copy long-text">' + esc(m.explanation) + '</p>' : '') +
       (m.subsidy ? table(['Befundnummer','Anzahl','Festzuschuss'],m.subsidy.items.map(i => [esc(i.number),esc(i.count),esc(money(i.amount))])) : '') +
       (m.errors ? table(['Fehlernummer','Fehlertext','Feldverweis'],m.errors.map(e => [esc(e.code),esc(e.text),esc(e.path)])) : '') +
@@ -4925,6 +4927,7 @@ function ebzApplications(applications,version,versionLabel,scrollLabel) {
         (entry.original_hkp_export ? '<small>HKP-Verlängerung</small>' : ''),
       esc(entry.plan_version) + (entry.plan_version === version ? ' · aktuell' : ' · frühere Fassung'),
       esc(displayDate(entry.simulated_date)),entry.response ? esc(entry.response.outcome) +
+        (entry.response.terminationReason && entry.response.ended ? '<small>Ende des Leistungsanspruchs bei der bisherigen Krankenkasse: ' + esc(displayDate(entry.response.ended)) + '</small>' : '') +
         (entry.response.subsidy ? '<small>Festzuschuss im Test ' + esc(money(entry.response.subsidy.total)) + '</small>' : '') : 'Ausstehend',
       esc(entry.technical_errors),
     ]),'Noch kein EBZ-Testantrag vorhanden.',scrollLabel));
@@ -4941,16 +4944,18 @@ function hkpTherapyGroups(groups) {
 }
 const hkpLabels = {discuss:'Besprechung dokumentieren',accept:'Zustimmung dokumentieren',decline:'Ablehnung dokumentieren',
   revise:'Überarbeitung beginnen',withdraw:'Plan zurückziehen'};
-function renderHkp(d) {
+function renderHkp(d,{patient='',internal=false}={}) {
   const h = d.hkp;
   return '<section class="invoice-print"><h2>' + esc(d.title) + '</h2>' +
+    (internal ? '<p><strong>Interne Planfassung · kein Patientenformular</strong></p>' : '') +
+    (patient ? detailList([['Patientin / Patient',patient]]) : '') +
     detailList([['Plandatum',displayDate(d.date)],['Versorgungsart',h.care],['Voraussichtlicher Herstellungsort',h.labLocation]]) +
     (h.care === 'Mischversorgung' ? detailList([
       ['Andersartiges zahnärztliches Honorar',money(h.mixedDifferentFee)],
       ['Abrechnungsweg',h.directBilling ? 'Direktabrechnung' : 'Abrechnung über die KZV'],
     ]) + '<p>Der Abrechnungsweg berücksichtigt ausschließlich das zahnärztliche Honorar, ohne Material- und Laborkosten.</p>' : '') +
-    '<h3>Geplante Versorgung</h3><p class="long-text">' + esc(d.body) + '</p>' +
-    '<h3>Regelversorgung</h3><p class="long-text">' + esc(h.standard) + '</p>' +
+    (d.body ? '<h3>Geplante Versorgung</h3><p class="long-text">' + esc(d.body) + '</p>' : '') +
+    (h.standard ? '<h3>Regelversorgung</h3><p class="long-text">' + esc(h.standard) + '</p>' : '') +
     (h.alternatives ? '<h3>Besprochene Alternativen</h3><p class="long-text">' + esc(h.alternatives) + '</p>' : '') +
     (h.teeth.length ? table(['Zahn','Befund','Regelversorgung','Therapieplanung'],h.teeth.map(t =>
       [t.tooth,t.finding,t.standard,t.therapy].map(esc)),undefined,'Zahnbefunde und Therapieplanung') : '') +
@@ -5006,15 +5011,18 @@ async function hkpView(row) {
   const d = row.data;
   const h = d.hkp;
   const portal = isPortal();
-  const decisions = portal ? null : await api('/hkp/' + row.id + '/payer-decisions');
+  const [decisions,person] = portal ? [null,null] : await Promise.all([
+    api('/hkp/' + row.id + '/payer-decisions'),api('/patients/' + row.patient),
+  ]);
+  const name = portal ? row.patientName || '' : person.name;
   let actions = button('Drucken / PDF','print','file');
   let details = '';
   let partialBlocked = false;
   if (clinical()) {
-    const [applications,information,amendment,therapySteps,partialReview] = await Promise.all([api('/hkp/' + row.id + '/test-applications'),
+    const [applications,information,amendment,therapySteps,partialReview,formEvidence] = await Promise.all([api('/hkp/' + row.id + '/test-applications'),
       api('/hkp/' + row.id + '/patient-information'),
       d.status === 'Angenommen' && !state.recovery ? api('/hkp/' + row.id + '/ebz-amendment') : null,
-      api('/hkp/' + row.id + '/ebz-therapy-steps'),api('/hkp/' + row.id + '/partial-review')]);
+      api('/hkp/' + row.id + '/ebz-therapy-steps'),api('/hkp/' + row.id + '/partial-review'),api('/hkp/' + row.id + '/form-evidence')]);
     partialBlocked = Boolean(partialReview.active);
     const action = (name,mode) => button(hkpLabels[name],'hkp-action:' + row.id + ':' + name,'check',mode);
     if (d.status === 'Entwurf') actions += button('Bearbeiten','hkp-edit:' + row.id,'edit') + action('discuss','primary');
@@ -5066,11 +5074,81 @@ async function hkpView(row) {
         esc(doc.copy ? 'Formular ' + doc.source.form + ' beigefügt' : '—'),
         link('Unterlage öffnen','record/' + doc.id,'file'),
       ]),'Zu diesem Heil- und Kostenplan wurde noch keine Besprechungsunterlage festgeschrieben.','Besprechungsunterlagen')) +
+      hkpSignedFormPanel(row,formEvidence.evidence) +
       ebzApplications(applications,row.version,'Planfassung','EBZ-Testanträge und Mitteilungen') + hkpTherapyGroups(therapySteps.groups);
   }
   return '<a class="text-link back" href="#' + (portal ? 'documents' : 'plans') + '">‹ ' + (portal ? 'Meine Dokumente' : 'Behandlungspläne') + '</a>' +
-    pageHead(d.title,d.status + ' · Fassung ' + row.version,actions) + renderHkp(d) +
+    pageHead(d.title,[name,d.status,'Fassung ' + row.version].filter(Boolean).join(' · '),actions) +
+    (portal ? '<p>Die persönlichen Erläuterungen zur Behandlung finden Sie in Ihrer Besprechungsunterlage, sofern Ihre Praxis diese bereitgestellt hat.</p>' :
+      '<p class="back">' + link('Patientenakte öffnen','patient/' + row.patient,'people') + '</p>') +
+    renderHkp(d,{patient:name,internal:!portal}) +
     (decisions ? hkpPayerDecisions(row,decisions,partialBlocked) : '') + details;
+}
+function hkpSignedFormPanel(plan,evidence) {
+  const accepted = plan.data.status === 'Angenommen';
+  if (!accepted && !evidence.length) return '';
+  const formType = plan.data.hkp.care === 'Regelversorgung' ? '3c' : '3d';
+  const current = entry => accepted && entry.data.acceptedVersion === plan.version && entry.data.status === 'Dokumentiert';
+  const create = accepted && !state.recovery && !evidence.some(current) ?
+    button('Unterschriebenes Formular ' + formType + ' dokumentieren','hkp-form-evidence:' + plan.id,'file') : '';
+  const rows = table(['Formular und Fassung','Unterschrift','Übergabe',''],evidence.map(entry => {
+    const data = entry.data;
+    const action = 'hkp-form-evidence-action:' + plan.id + ':' + entry.id + ':';
+    return ['<strong>Formular ' + esc(data.form) + '</strong><small>Besprochene Fassung ' + esc(data.plan.version) + '</small>' +
+        (data.revocation ? status(data.status) + '<small>' + esc(data.revocation.reason) + '</small>' :
+          status(current(entry) ? 'Aktuelle Planfassung' : 'Frühere Planfassung')),
+      esc(displayDate(data.date)) + '<small>' + esc(data.signer) + '</small>',
+      data.delivery ? esc(displayDate(data.delivery.date)) + '<small>' + esc(data.delivery.channel) + '</small>' : 'Noch nicht dokumentiert',
+      '<a class="text-link" href="/api/hkp/' + plan.id + '/form-evidence/' + entry.id + '/pdf">Unterschriebenes PDF</a>' +
+        (!state.recovery && current(entry) && !data.delivery ? button('Übergabe dokumentieren',action + 'handoff','check','quiet') : '') +
+        (!state.recovery && data.status === 'Dokumentiert' ? button('Zuordnung aufheben',action + 'void','close','quiet') : '')];
+  }),'Für diese Planung ist noch kein unterschriebenes Formular in der Akte zugeordnet.','Unterschriebene HKP-Formulare');
+  return panel('Unterschriebene Patienteninformation',rows,create);
+}
+async function hkpSignedForm(id) {
+  const plan = await api('/records/' + id);
+  const formType = plan.data.hkp.care === 'Regelversorgung' ? '3c' : '3d';
+  const files = await list('attachment',plan.patient);
+  const title = 'Unterschriebenes Formular ' + formType + ' dokumentieren';
+  if (!files.length) {
+    modal(title,'<p>Legen Sie das unterschriebene Formular zuerst als PDF in der Patientenakte ab.</p>' +
+      link('Dokumente der Patientenakte öffnen','patient/' + plan.patient + '/files','arrow'));
+    return;
+  }
+  modal(title,'<p>Wählen Sie das unterschriebene Originalformular zur besprochenen Fassung ' +
+    esc(plan.data.hkp.decision?.discussedVersion || '') + '.</p>' + grid(
+      select('attachment','Unterschriebenes PDF aus der Akte',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
+      input('date','Datum der Unterschrift',state.today,'date',true) +
+      select('signer','Unterzeichnende Person',['Versicherte Person','Vertretung']) +
+      '<div data-hkp-representative>' + input('representative','Name und Vertretungsgrund','','text',true) + '</div>') +
+    boolField('confirmed','Unterschriften, Formular, Person und besprochene Planfassung wurden abgeglichen.'),
+  'Formular zuordnen',async form => {
+    await api('/hkp/' + id + '/form-evidence','POST',{...serialize(form),version:plan.version,form:formType,
+      confirmed:form.elements.confirmed.checked});
+    success('Unterschriebenes Formular zugeordnet.');
+    await render();
+  });
+  const form = dialog.querySelector('form');
+  form.elements.attachment.required = form.elements.confirmed.required = true;
+  const representative = form.querySelector('[data-hkp-representative]');
+  const sync = () => setFormGroup(representative,form.elements.signer.value === 'Vertretung');
+  form.elements.signer.addEventListener('change',sync);
+  sync();
+}
+async function hkpSignedFormAction(id,evidenceId,action) {
+  const {evidence} = await api('/hkp/' + id + '/form-evidence');
+  const entry = evidence.find(item => item.id === evidenceId);
+  if (!entry || entry.data.status !== 'Dokumentiert') throw new Error('Der Formularnachweis wurde geändert.');
+  const handoff = action === 'handoff';
+  const title = handoff ? 'Übergabe der unterschriebenen Kopie dokumentieren' : 'Zuordnung des Formulars aufheben';
+  modal(title,handoff ? grid(input('date','Datum der Übergabe',state.today,'date',true) +
+      select('channel','Art der Übergabe',['Persönlich übergeben','Zugang per Post bestätigt','Zugang über sicheren Kanal bestätigt']) +
+      area('reference','Nachweis des Zugangs')) : '<p>Die Aufhebung bleibt mit dem ursprünglichen PDF in der Akte nachvollziehbar.</p>' +
+      area('reason','Grund der Aufhebung'),handoff ? 'Übergabe speichern' : 'Zuordnung aufheben',async form => {
+    await api('/hkp/' + id + '/form-evidence/' + evidenceId,'POST',{...serialize(form),version:entry.version,action});
+    success(handoff ? 'Übergabe dokumentiert.' : 'Zuordnung aufgehoben.');
+    await render();
+  });
 }
 async function hkpPatientFormPreview(id) {
   const plan = await api('/records/' + id);
@@ -8828,6 +8906,8 @@ async function runAction(action, target) {
     case 'hkp-edit': await hkpForm(a); break;
     case 'hkp-action': await hkpAction(a,b); break;
     case 'hkp-information': await hkpInformationForm(a); break;
+    case 'hkp-form-evidence': await hkpSignedForm(a); break;
+    case 'hkp-form-evidence-action': await hkpSignedFormAction(a,b,c); break;
     case 'hkp-form-preview': await hkpPatientFormPreview(a); break;
     case 'hkp-invoice': await hkpInvoiceForm(a); break;
     case 'hkp-repair-invoice': await hkpRepairInvoiceForm(a); break;
@@ -9143,11 +9223,37 @@ function historyContent(d) {
   if (d.items) return renderInvoice(d) + (d.privateChargeRelease ? detailList([['Rückgabegrund',d.privateChargeRelease.reason]]) : '');
   if (d.originalId && d.firstUpt && d.regularUntil) return renderUptApproval(d);
   if (d.teeth && d.clinician) return renderPar(d) + (d.correction ? detailList([['Berichtigung',d.correction]]) : '');
-  if (d.hkp) return renderHkp(d) + detailList([
-    ['Planstand',d.status],['Besprochen am',d.hkp.discussion && displayDate(d.hkp.discussion.date)],
-    ['Entscheidung am',d.hkp.decision && displayDate(d.hkp.decision.date)],['Entscheidungsnachweis',d.hkp.decision?.reference],
-    ['Grund der Überarbeitung oder Rücknahme',d.hkp.revisionReason],
-  ]);
+  if (d.hkp) {
+    const h = d.hkp;
+    const extra = h.additionalDetails || {};
+    const bonus = {'0':'Ohne Nachweis oder unbekannt','1':'Fünf Jahre','2':'Zehn Jahre'};
+    const source = {'manual':'Manuell geprüft','table':'Aus der Tabelle ermittelt'};
+    return detailList([['Planstand dieser Fassung',d.status]]) + renderHkp(d,{internal:true}) +
+      '<h3>Planpositionen dieser Fassung</h3>' + table(['Gebühr','Leistung','Zähne oder Kiefer','Anzahl','Geschätzter GOZ-Zeilenbetrag'],[
+        ...(h.bema || []).map(i => ['BEMA ' + i.number,'','',i.count,'—'].map(esc)),
+        ...(h.goz || []).map(i => ['GOZ ' + i.number,i.title,(i.regions || []).join(', '),i.count,
+          i.amount == null ? 'Nicht erfasst' : money(i.amount)].map(esc)),
+      ],'Keine Planpositionen erfasst.','Planpositionen dieser Fassung') + detailList([
+        ['Antragstyp',h.planType === '06' ? 'Erstantrag Zahnersatz' : h.planType === '08' ? 'Wiederherstellung oder Erweiterung' : h.planType],
+        ['Bonusnachweis',bonus[h.bonus] || h.bonus],['Härtefall im Plan',h.hardship ? 'Ja' : 'Nein'],
+        ['Bemerkungsschlüssel',(h.remarkCodes || []).join(', ')],['Ergänzende Erläuterung',h.remarks],
+        ['Weitere Angaben',(extra.codes || []).map(code => (hkpDetailCodes.find(item => item[0] === code)?.[1] || code)).join(', ')],
+        ['Alter Oberkiefer',extra.upperAge == null ? '' : String(extra.upperAge) + ' Jahre'],
+        ['Alter Unterkiefer',extra.lowerAge == null ? '' : String(extra.lowerAge) + ' Jahre'],
+        ['Vergleichswert der Regelversorgung',h.regularReferenceAmount == null ? '' : money(h.regularReferenceAmount)],
+        ['Grundlage des Vergleichswerts',source[h.regularReferenceSource] || h.regularReferenceSource],
+        ['Tabellenschätzung',h.subsidyBasis ? money(h.subsidyBasis.amount) + ' · ' + h.subsidyBasis.rate + ' % · ' +
+          displayDate(h.subsidyBasis.approvalDate) + (h.subsidyBasis.provisional ? ' · vorläufig' : '') : ''],
+        ['Quelle der Tabellenschätzung',h.subsidyBasis?.source],
+        ['Abrechnungsweg',h.directBilling == null ? '' : h.directBilling ? 'Direktabrechnung' : 'Abrechnung über die KZV'],
+        ['Regel zur Akutreparatur',h.approvalWaiver?.rule],
+        ['Genehmigungsfreie Akutreparatur',h.approvalWaiver?.reference],
+        ['Besprochen am',h.discussion && displayDate(h.discussion.date)],
+        ['Entscheidung am',h.decision && displayDate(h.decision.date)],['Entscheidungsnachweis',h.decision?.reference],
+        ['Besprochene Fassung der Entscheidung',h.decision?.discussedVersion == null ? '' : String(h.decision.discussedVersion)],
+        ['Grund der Überarbeitung oder Rücknahme',h.revisionReason],
+      ]) + (h.decision?.copy ? '<p>' + link('PDF-Entscheidungsnachweis öffnen','record/' + h.decision.copy,'file') + '</p>' : '');
+  }
   if (d.kva) return renderKva(d) + detailList([
     ['Stand',d.status],['Zugang',d.kva.delivery && displayDate(d.kva.delivery.date)],['Zugangsnachweis',d.kva.delivery?.reference],
     ['Aktualisierte Laborkosten',d.kva.forecast ? money(d.kva.forecast.amount) : ''],

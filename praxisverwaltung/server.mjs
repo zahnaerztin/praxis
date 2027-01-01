@@ -876,13 +876,20 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           data:{...publicEstimate(data),receivedAt:receipt?.timestamp || ''}};
       }
       if (row.kind === 'plan' && data.type === 'HKP' && data.hkp) {
-        if (data.hkp.approvalWaiver) data.hkp.approvalWaiver = true;
-        else delete data.hkp.approvalWaiver;
-        delete data.hkp.decision;
-        delete data.hkp.discussion;
-        delete data.hkp.revisionReason;
-        delete data.hkp.remarkCodes;
-        delete data.hkp.remarks;
+        const h = data.hkp;
+        // Only fields needed for the patient's overview. Clinical free text and
+        // internal billing evidence belong to the separately reviewed handout.
+        const patientHkp = {
+          care:h.care,labLocation:h.labLocation,teeth:h.teeth.map(({tooth,finding,standard,therapy}) => ({tooth,finding,standard,therapy})),
+          findings:h.findings.map(({number,regions,count}) => ({number,regions,count})),
+          hBema:h.hBema,hGoz:h.hGoz,materials:h.materials,
+          ...(h.care === 'Mischversorgung' ? {mixedDifferentFee:h.mixedDifferentFee,directBilling:h.directBilling} : {}),
+          ...(h.approvalWaiver ? {approvalWaiver:true} : {}),
+          ...(h.subsidyBasis ? {subsidyBasis:{approvalDate:h.subsidyBasis.approvalDate,provisional:h.subsidyBasis.provisional}} : {}),
+        };
+        return {id:row.id,kind:row.kind,patient:row.patient,patientName:readPatient(row.patient).name,
+          version:revision.version,timestamp:revision.timestamp,data:{title:'Heil- und Kostenplan für Zahnersatz',
+            type:'HKP',date:data.date,status:data.status,amount:data.amount,subsidy:data.subsidy,hkp:patientHkp}};
       }
       delete data.document;
       return {id:row.id,kind:row.kind,patient:row.patient,version:revision.version,timestamp:revision.timestamp,data};
@@ -1708,10 +1715,24 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const file = archiveFile;
     const versioned = (version,...args) => ({...file(...args),version});
     const files = [];
+    const signedForms = new Map();
+    for (const entry of data.entries.filter(entry => entry.kind === 'hkpform')) {
+      const {signedFile,plan,acceptedVersion} = entry.versions[0].data;
+      const signed = signedForms.get(signedFile.id) || {digest:signedFile.digest,references:[]};
+      signed.references.push({record:entry.id,version:entry.versions.at(-1).version},
+        {record:plan.id,version:plan.version},{record:plan.id,version:acceptedVersion});
+      signedForms.set(signedFile.id,signed);
+    }
     for (const entry of data.entries) {
       const details = entry.versions[0]?.data;
-      if (entry.kind === 'attachment') files.push(file('PDF/' + entry.id + '.pdf',details?.filename || 'PDF-Unterlage',entry.id,
-        'attachments','content','record=?',[entry.id],false,details?.size));
+      if (entry.kind === 'attachment') {
+        const signed = signedForms.get(entry.id);
+        const original = file('PDF/' + entry.id + '.pdf',details?.filename || 'PDF-Unterlage',entry.id,
+          'attachments','content','record=?',[entry.id],false,details?.size);
+        files.push(signed ? {...original,digest:signed.digest,references:[{record:entry.id,version:entry.versions[0].version},
+          ...signed.references.filter((reference,index,items) => items.findIndex(item =>
+            item.record === reference.record && item.version === reference.version) === index)]} : original);
+      }
       const current = entry.versions.at(-1)?.data;
       if (entry.kind === 'incomingdocument' && pendingDocumentStates.includes(current?.status)) {
         const {read,...pending} = file('PDF/Eingang-' + entry.id + '.pdf',details?.filename || 'Eingereichte PDF-Unterlage',entry.id,
@@ -3045,6 +3066,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(kind !== 'privatecharge','Erfassen Sie Privatleistungen im zugehörigen Behandlungseintrag.',409);
     check(kind !== 'payerdocument','Legen Sie Kostenträgernachweise im zugehörigen Vorgang ab.',409);
     check(kind !== 'hkpabort','Verwenden Sie den Abbruch-Prüfstand am Heil- und Kostenplan.',409);
+    check(kind !== 'hkpform','Erfassen Sie das unterschriebene Formular am Heil- und Kostenplan.',409);
     check(kind !== 'letter','Verwenden Sie die Praxisbriefe in der Patientenakte.',409);
     check(kind !== 'paymentnotice','Verwenden Sie den Forderungsverlauf an der Rechnung.',409);
     check(kind !== 'calendarblock','Verwenden Sie die Erfassung im Terminkalender.',409);
@@ -3134,6 +3156,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(previous.kind !== 'privatecharge','Verwenden Sie den Berichtigungsablauf der Privatleistung.',409);
       check(previous.kind !== 'payerdocument','Der Kostenträgernachweis ist an seine Dokumentfassung gebunden.',409);
       check(previous.kind !== 'hkpabort','Verwenden Sie den Aufhebungsablauf am Heil- und Kostenplan.',409);
+      check(previous.kind !== 'hkpform','Verwenden Sie die Aktionen zum Formularnachweis am Heil- und Kostenplan.',409);
       check(previous.kind !== 'letter','Bearbeiten Sie das Dokument in den Praxisbriefen.',409);
       check(previous.kind !== 'calendarblock','Öffnen Sie die Sperrzeit im Terminkalender.',409);
       if (previous.kind === 'plan') {
@@ -4745,6 +4768,103 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row.kind === 'plan' && row.data.hkp,'Strukturierter Heil- und Kostenplan nicht gefunden.',404);
     return row;
   }
+  function hkpFormEvidenceRows(plan) {
+    return all(`SELECT * FROM current_records WHERE kind='hkpform' AND patient=?
+      AND json_extract(data,'$.plan.id')=? ORDER BY created DESC,id`,plan.patient,plan.id).map(parseRecord);
+  }
+  function hkpFormEvidence(plan,id) {
+    const evidence = readRecord(id);
+    check(evidence?.kind === 'hkpform' && evidence.patient === plan.patient && evidence.data.plan.id === plan.id,
+      'Formularnachweis nicht gefunden.',404);
+    return evidence;
+  }
+  function hkpFormSigningBasis(account,id,version) {
+    const plan = hkpInformationPlan(account,id);
+    check(plan.version === version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+    const basis = hkpDiscussionBasis(plan);
+    check(plan.data.status === 'Angenommen' && basis && basis.version === plan.data.hkp.decision?.discussedVersion,
+      'Halten Sie zuerst die Zustimmung zu dieser Planfassung fest.',409);
+    return {plan,basis,form:basis.data.hkp.care === 'Regelversorgung' ? '3c' : '3d'};
+  }
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/form-evidence$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpInformationPlan(account,match[1]);
+    audit(account.id,'hkp.form-evidence.read',plan.id);
+    return {evidence:hkpFormEvidenceRows(plan)};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/form-evidence$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const date = day(input.date,'Datum der Unterschrift');
+    validateRecordedTime(date,'');
+    const signer = one(input.signer,['Versicherte Person','Vertretung'],'Unterzeichnende Person');
+    const representative = signer === 'Vertretung' ? field(input.representative,'Name und Vertretungsgrund',250,true) : '';
+    const attachment = field(input.attachment,'Unterschriebenes Formular als PDF',36,true);
+    check(input.confirmed === true,'Bestätigen Sie den Abgleich von Unterschriften, Formular, Person und besprochener Fassung.');
+    const {plan:original,basis,form} = hkpFormSigningBasis(account,match[1],input.version);
+    check(input.form === form,'Diese Planfassung benötigt Formular ' + form + '.',409);
+    check(date >= (basis.data.hkp.discussion?.date || basis.data.date),'Die Unterschrift liegt vor der Besprechung.');
+    const file = patientAttachment(original.patient,attachment);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
+    check(bytes,'Die PDF-Datei ist nicht mehr verfügbar.',409);
+    check(activeDocumentChecks < 2,'Es laufen bereits zwei PDF-Prüfungen. Versuchen Sie es erneut.',429);
+    let pages;
+    activeDocumentChecks++;
+    try { pages = await inspectPortalPdf(bytes); }
+    finally { activeDocumentChecks--; }
+    const digest = sha(bytes);
+    return transaction(db,() => {
+      const {plan} = hkpFormSigningBasis(account,match[1],original.version);
+      const history = hkpFormEvidenceRows(plan);
+      check(!history.some(row => row.data.acceptedVersion === plan.version && row.data.status === 'Dokumentiert'),
+        'Für diese Fassung ist bereits ein unterschriebenes Formular dokumentiert.',409);
+      check(!get(`SELECT 1 FROM current_records WHERE kind='hkpform' AND patient=?
+        AND json_extract(data,'$.signedFile.id')=? AND (json_extract(data,'$.plan.id')<>? OR json_extract(data,'$.plan.version')<>?) LIMIT 1`,
+      plan.patient,attachment,plan.id,basis.version),'Diese Datei ist bereits mit einer anderen HKP-Fassung verbunden.',409);
+      const currentFile = patientAttachment(plan.patient,file.id);
+      const currentBytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
+      check(currentFile.version === file.version && currentBytes && sha(currentBytes) === digest,
+        'Die PDF-Datei wurde zwischenzeitlich geändert.',409);
+      const evidence = saveRecord('hkpform',plan.patient,{title:'Unterschriebene Patienteninformation · Formular ' + form,
+        status:'Dokumentiert',date,signer,representative,form,plan:{id:plan.id,version:basis.version},acceptedVersion:plan.version,
+        signedFile:{id:file.id,version:file.version,digest,pages}},account.id);
+      audit(account.id,'hkp.form-evidence.record',plan.id + ':' + evidence.id);
+      return evidence;
+    });
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/form-evidence\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const action = one(input.action,['handoff','void'],'Aktion zum Formularnachweis');
+    return transaction(db,() => {
+      const plan = hkpInformationPlan(account,match[1]);
+      const evidence = hkpFormEvidence(plan,match[2]);
+      check(evidence.version === input.version && evidence.data.status === 'Dokumentiert',
+        'Dieser Formularnachweis wurde zwischenzeitlich geändert oder aufgehoben.',409);
+      const data = {...evidence.data};
+      if (action === 'void') {
+        data.status = 'Aufgehoben';
+        data.revocation = {date:localDay(),reason:field(input.reason,'Grund der Aufhebung',2000,true)};
+      } else {
+        check(plan.data.status === 'Angenommen' && data.acceptedVersion === plan.version && !data.delivery,
+          'Die Übergabe ist bereits dokumentiert oder bezieht sich auf eine frühere Planfassung.',409);
+        const date = day(input.date,'Datum der Übergabe');
+        validateRecordedTime(date,'');
+        check(date >= data.date,'Die Übergabe liegt vor der Unterschrift.');
+        data.delivery = {date,channel:one(input.channel,['Persönlich übergeben','Zugang per Post bestätigt','Zugang über sicheren Kanal bestätigt'],
+          'Art der Übergabe'),reference:field(input.reference,'Nachweis des Zugangs',1500,true)};
+      }
+      const saved = saveRecord('hkpform',plan.patient,data,account.id,evidence);
+      audit(account.id,'hkp.form-evidence.' + action,evidence.id + ':' + saved.version);
+      return saved;
+    });
+  });
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/form-evidence\/([0-9a-f-]+)\/pdf$/, clinicalRoles, ({res,account,match}) => {
+    const evidence = hkpFormEvidence(hkpInformationPlan(account,match[1]),match[2]);
+    const file = patientAttachment(evidence.patient,evidence.data.signedFile.id);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
+    check(file.version === evidence.data.signedFile.version && bytes && sha(bytes) === evidence.data.signedFile.digest,
+      'Die gespeicherte Fassung des Formulars stimmt nicht mit dem Nachweis überein.',503);
+    audit(account.id,'hkp.form-evidence.download',evidence.id);
+    sendPdfDownload(res,file.data.filename,bytes);
+  });
   function hkpPartialCalculation(plan,input) {
     check(Array.isArray(input.rows) && input.rows.length >= 1 && input.rows.length <= 99,'Erfassen Sie ein bis 99 Teilleistungszeilen.');
     const used = new Map();
@@ -7809,6 +7929,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const approval = previous ? JSON.parse(previous.message) : null;
         check(approvedHkpTest(approval) && approval.decided <= message.decided,
           'Für die Änderung der Zahnersatzgenehmigung fehlt eine zuvor gültig genehmigte Testantwort.',422);
+      }
+      if (message.type === 'ANW' && message.code === '26' && message.orderNumber.slice(13,15) === 'ZE') {
+        check(originalHeader.type === 'ZER','Die Beendigung einer Zahnersatzgenehmigung muss zu einem Zahnersatzantrag gehören.',422);
+        const previous = get(`SELECT message FROM ebz_test_replies WHERE export=? AND kind='ANW'
+          AND (json_extract(message,'$.date') < ? OR (json_extract(message,'$.date') = ? AND json_extract(message,'$.time') <= ?))
+          ORDER BY json_extract(message,'$.date') DESC,json_extract(message,'$.time') DESC,imported_at DESC,rowid DESC LIMIT 1`,
+        request.id,message.date,message.date,message.time);
+        const approval = previous ? JSON.parse(previous.message) : null;
+        check(approvedHkpTest(approval) && approval.decided <= message.decided && approval.decided <= message.ended,
+          'Für die Beendigung fehlt eine zeitlich passende Testgenehmigung derselben Krankenkasse.',422);
       }
       check(message.decision !== '2' || ['MIT','KBR'].includes(originalHeader.type),
         'Eine Testantwort wegen fehlender Versicherung muss zu einer EBZ-Mitteilung oder KBR-Anzeige gehören.',422);

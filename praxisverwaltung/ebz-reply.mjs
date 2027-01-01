@@ -161,6 +161,7 @@ function answer(node,metadata) {
   const limited = ['22','23','26'].includes(code);
   const ended = data.Endedatum || '';
   const decided = data.Datum_der_Entscheidung;
+  if (isZer && code === '26') check(ended,'Bei der Beendigung der Zahnersatzgenehmigung wegen Ende des Leistungsanspruchs fehlt das Endedatum.');
   check(decided <= metadata.date,'Das Datum der Entscheidung liegt nach dem Erstellungsdatum der Testdatei.');
   check(decision !== '2' || code === '10','Die Meldung fehlender Versicherung passt nicht zum Verarbeitungskennzeichen.');
   check(code !== '24' || decision === '1','Eine Änderung der Genehmigung benötigt das Antwortkennzeichen „genehmigt“.');
@@ -183,6 +184,7 @@ function answer(node,metadata) {
     orderNumber:data.Antragsnummer_Mitteilungsnummer,code,decision,decided,ended,subsidy,
     reasons:details?.Begruendung || [], explanation:details?.Erlaeuterung || '',
     outcome:limited ? 'Genehmigung beendet' : code === '11' ? 'Ende des Leistungsanspruchs' : code === '24' ? 'Genehmigung geändert' : decision === '2' ? 'Fehlende Versicherung' : decision === '1' ? 'Genehmigt' : 'Abgelehnt',
+    ...(isZer && code === '26' ? {terminationReason:'Ende des Leistungsanspruchs'} : {}),
   };
 }
 

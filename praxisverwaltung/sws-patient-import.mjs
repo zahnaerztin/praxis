@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { check } from './domain.mjs';
 
 export const swsSourceLimit = 128 * 1024 * 1024;
+export const swsJawPlanLimit = 250;
+export const swsJawRecordLimit = 2500;
 export const swsKfoPlanLimit = 250;
 export const swsKfoRecordLimit = 2500;
 export const swsProstheticPlanLimit = 250;
@@ -60,10 +62,15 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002','W001','U001'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'W001' || recordType === 'U001') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    check(fields[0]?.trim(),'Ein Kieferplan enthält keine Planidentifikation.');
+    return {recordType,date:'',planReference:fields[0],fields};
+  }
   if (recordType === 'F001' || recordType === 'F002') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     if (recordType === 'F002') {
@@ -117,6 +124,28 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   check(serviceDate && fields[5],'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
+}
+export function readSwsJawRecord(raw,{encoding,separator,escape}) {
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['W100','W004','U100','U004'].includes(recordType) &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische Kieferplansatz ist ungültig.');
+  return {recordType,fields:swsFields(swsPayload(raw,separator),separator,escape,encoding,false)};
+}
+export function validateSwsJawRecords(planType,records) {
+  check(['W001','U001'].includes(planType) && Array.isArray(records) && records.length > 0 && records.length <= swsJawPlanLimit,
+    'Ein Kieferplan benötigt zwischen 1 und 250 Zusatzsätze.');
+  const prefix=planType[0];
+  let hasApplication=false, hasFinal=false;
+  for (const record of records) {
+    check(record && [prefix+'100',prefix+'004'].includes(record.recordType) && !hasFinal,
+      'Ein Kieferplansatz steht an einer unzulässigen Position oder gehört zu einer anderen Planart.');
+    check(record.recordType !== prefix+'004' || hasApplication,'Die Abrechnungsdaten stehen vor den EBZ-Antragssätzen.');
+    if (record.recordType === prefix+'100') hasApplication=true;
+    if (record.recordType === prefix+'004') hasFinal=true;
+  }
+  check(hasApplication,'Ein Kieferplan benötigt mindestens einen EBZ-Antragssatz.');
 }
 export function readSwsKfoRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
@@ -200,6 +229,14 @@ export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   return {recordType,fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.recordType === 'W001' || event.recordType === 'U001') {
+    const canonicalFields = fields => {
+      const result = fields.slice();
+      while (result.at(-1) === '') result.pop();
+      return result;
+    };
+    return [event.recordType,canonicalFields(event.fields),event.jawRecords.map(({recordType,fields}) => [recordType,canonicalFields(fields)]),occurrence];
+  }
   if (event.recordType === 'F001' || event.recordType === 'F002') {
     const canonicalFields = fields => {
       const result = fields.slice();
@@ -293,6 +330,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let prostheticCount=0, declaredProstheticCount=null;
   let kfoScope=false, kfoSelected=false, kfoContext=null, kfoHasContext=false, kfoHasPlan=false, kfoGroup=null, kfoRecordCount=0;
   let kfoContextCount=0, declaredKfoContextCount=null;
+  let jawScope='', jawSelected=false, jawGroup=null, jawRecordCount=0;
+  let jawBreakCount=0, declaredJawBreakCount=null, jawJointCount=0, declaredJawJointCount=null;
   let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
@@ -313,6 +352,13 @@ function createSwsParser(name, billingNumber, historyMatch) {
     }
     kfoScope=false; kfoSelected=false; kfoContext=null; kfoHasContext=false; kfoHasPlan=false; kfoGroup=null;
   }
+  function finishJaw() {
+    if (jawScope) {
+      check(jawGroup,'Ein Kieferplanblock enthält keinen Plansatz.');
+      validateSwsJawRecords(jawScope+'001',jawGroup.records);
+    }
+    jawScope=''; jawSelected=false; jawGroup=null;
+  }
 
   function record(raw) {
     line++;
@@ -331,6 +377,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (encoding) decode(raw.subarray(4),encoding);
     if (historyMatch && (code[0]!=='Z' || code==='Z000')) finishProsthetic();
     if (historyMatch && (code[0]!=='F' || code==='F000')) finishKfo();
+    if (historyMatch && (code[0]!==jawScope || code==='W000' || code==='U000')) finishJaw();
     if (code[0]!=='L') {
       historySelected=false;
       historyScope=false;
@@ -348,7 +395,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (!['R001','R002'].includes(code)) invoiceGroup=null;
     if (code[0]!=='S' && code[0]!=='X') current=null;
     if (!['L001','L003','L004','L005','L007'].includes(code)) serviceGroup=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (['P','Z','F'].includes(code[0]) || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (['P','Z','F','W','U'].includes(code[0]) || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -390,8 +437,44 @@ function createSwsParser(name, billingNumber, historyMatch) {
         declaredProstheticCount=Number(f[10]);
         check(/^\d{1,15}$/.test(f[8] || '') && Number.isSafeInteger(Number(f[8])), 'Der KFO-Zähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
         declaredKfoContextCount=Number(f[8]);
+        check(/^\d{1,15}$/.test(f[11] || '') && Number.isSafeInteger(Number(f[11])), 'Der Kieferbruchplanzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+        declaredJawBreakCount=Number(f[11]);
+        check(/^\d{1,15}$/.test(f[13] || '') && Number.isSafeInteger(Number(f[13])), 'Der Kiefergelenkplanzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+        declaredJawJointCount=Number(f[13]);
       }
       ended=true; current=null;
+    } else if (code==='W000' || code==='U000') {
+      check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Kieferplandaten.');
+      const f=fields();
+      check(f.length===1 && f[0], 'Eine Patientenidentifikation für Kieferplandaten fehlt oder ist mehrdeutig.');
+      const sourceId=sourcePatientKey(f[0],keyFormat);
+      jawScope=code[0];
+      const matches=historyMatch(stamp,sourceId);
+      check(typeof matches === 'boolean', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
+      if (matches) {
+        check(matchedSourceId === null || matchedSourceId === sourceId, 'Der Behandlungsverlauf darf nur für eine Patientenidentifikation ausgewählt werden.');
+        matchedSourceId=sourceId;
+        jawSelected=true;
+      }
+    } else if (code==='W001' || code==='U001') {
+      check(jawScope === code[0] && !jawGroup,'Ein Kieferplansatz steht außerhalb seines Patientenblocks oder ist mehrfach vorhanden.');
+      if (code==='W001') jawBreakCount++; else jawJointCount++;
+      jawGroup={event:null,records:[]};
+      if (jawSelected) {
+        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.',413);
+        jawGroup.event={line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64'),jawRecords:[]};
+        history.push(jawGroup.event);
+      }
+    } else if (code[0]==='W' || code[0]==='U') {
+      check(jawScope === code[0] && jawGroup && [jawScope+'100',jawScope+'004'].includes(code),
+        'Ein Kieferplansatz steht außerhalb seines Plans oder ist unbekannt.');
+      check(jawGroup.records.length < swsJawPlanLimit,'Ein Kieferplan enthält mehr als 250 Zusatzsätze.',413);
+      jawGroup.records.push({recordType:code});
+      if (jawSelected) {
+        check(jawRecordCount < swsJawRecordLimit,'Der Behandlungsverlauf enthält mehr als 2.500 Kieferplan-Zusatzsätze.',413);
+        jawGroup.event.jawRecords.push({...readSwsJawRecord(raw,{encoding,separator,escape}),line,raw:Buffer.from(raw).toString('base64')});
+        jawRecordCount++;
+      }
     } else if (code==='F000') {
       check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den KFO-Plandaten.');
       const f=fields();
@@ -602,6 +685,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
   function finish() {
     if (historyMatch) finishProsthetic();
     if (historyMatch) finishKfo();
+    if (historyMatch) finishJaw();
     check(['X000','X003','X004','X005'].every(code => seen.has(code)), 'Erforderliche SWS-Parameter fehlen.');
     check(declaredPatientCount === null || declaredPatientCount === patientCount,
       'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');
@@ -617,6 +701,10 @@ function createSwsParser(name, billingNumber, historyMatch) {
       'Der Zahnersatzplanzähler im SWS-Abschlusssatz stimmt nicht mit den Zahnersatzplänen überein.');
     check(declaredKfoContextCount === null || declaredKfoContextCount === kfoContextCount,
       'Der KFO-Zähler im SWS-Abschlusssatz stimmt nicht mit den F001-Zusatzinformationen überein.');
+    check(declaredJawBreakCount === null || declaredJawBreakCount === jawBreakCount,
+      'Der Kieferbruchplanzähler im SWS-Abschlusssatz stimmt nicht mit den Kieferbruchplänen überein.');
+    check(declaredJawJointCount === null || declaredJawJointCount === jawJointCount,
+      'Der Kiefergelenkplanzähler im SWS-Abschlusssatz stimmt nicht mit den Kiefergelenkplänen überein.');
     const filename = typeof name === 'string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
     check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
     check(Number(filename[1]) === stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');

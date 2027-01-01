@@ -18,6 +18,7 @@ import { ipContacts,ipHalfYear,ipInquiryRequired,ipInquiryStart,ipResults } from
 import { hkpDraftSections,hkpDraftComparison,mergeHkpDraft } from './hkp-draft-merge.mjs';
 import { swsProstheticFields,swsProstheticStatus } from './sws-prosthetic.mjs';
 import { swsKfoFields } from './sws-kfo.mjs';
+import { swsJawFields } from './sws-jaw.mjs';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -521,16 +522,17 @@ async function swsHistoryPage(id,patient,selected) {
   const serviceFilter = selected === 'services';
   const invoiceFilter = selected === 'invoices';
   const kfoFilter = selected === 'kfo';
+  const jawFilter = selected === 'kbr' ? 'KBR' : selected === 'kgl' ? 'KGL' : '';
   const prostheticFilter = selected === 'prosthetic' || Boolean(selected?.startsWith('prosthetic~'));
   let initialPlan = '';
   if (selected?.startsWith('prosthetic~')) {
     try { initialPlan = decodeURIComponent(selected.slice('prosthetic~'.length)); } catch { initialPlan = ''; }
   }
-  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter || invoiceFilter || prostheticFilter || kfoFilter ? ['',''] : (selected || '').split('~',2);
+  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter || invoiceFilter || prostheticFilter || kfoFilter || jawFilter ? ['',''] : (selected || '').split('~',2);
   const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryCounts(batch) || '–'),esc(swsHistoryPeriod(batch.from,batch.to)),
     '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
   return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selectedBatch) +
-    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-invoice-filter="' + (invoiceFilter ? '1' : '') + '" data-prosthetic-filter="' + (prostheticFilter ? '1' : '') + '" data-kfo-filter="' + (kfoFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
+    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-invoice-filter="' + (invoiceFilter ? '1' : '') + '" data-prosthetic-filter="' + (prostheticFilter ? '1' : '') + '" data-kfo-filter="' + (kfoFilter ? '1' : '') + '" data-jaw-filter="' + jawFilter + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
     panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
       esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
       (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
@@ -540,11 +542,19 @@ async function swsHistoryPage(id,patient,selected) {
       link('Historische PAR-Pläne ansehen','patient/' + id + '/sws-history/par','file') +
       link('Historische Zahnersatzpläne suchen','patient/' + id + '/sws-history/prosthetic','file') +
       link('Historische KFO-Pläne suchen','patient/' + id + '/sws-history/kfo','file') +
+      link('Historische Kieferbruch-Pläne suchen','patient/' + id + '/sws-history/kbr','file') +
+      link('Historische Kiefergelenk-Pläne suchen','patient/' + id + '/sws-history/kgl','file') +
       link('Historische Rechnungen ansehen','patient/' + id + '/sws-history/invoices','file') + '</div>' +
       '<div class="panel-copy" data-history-batch-result></div>') +
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
     (parFilter ? panel('Historische PAR-Pläne','<div class="panel-copy" data-history-par-result aria-live="polite"></div>') : '') +
+    (jawFilter ? panel(jawFilter === 'KBR' ? 'Historische Kieferbruch-Pläne suchen' : 'Historische Kiefergelenk-Pläne suchen',
+      '<div class="panel-copy"><p>Filtern Sie nach der vollständigen Planidentifikation aus dem Altsystem.</p>' +
+      '<form data-history-jaw-form>' + input('plan','Planidentifikation im Altsystem') +
+      '<div class="actions"><button class="btn" type="submit">Pläne suchen</button> ' +
+      '<button class="btn" type="button" data-history-jaw-reset>Filter zurücksetzen</button></div></form>' +
+      '<div data-history-jaw-result aria-live="polite"></div></div>') : '') +
     (kfoFilter ? panel('Historische KFO-Pläne suchen','<div class="panel-copy"><p>Filtern Sie nach vollständiger Plan- oder Basisplanidentifikation aus dem Altsystem.</p>' +
       '<form data-history-kfo-form>' + grid(input('plan','Planidentifikation im Altsystem') + input('basis','Basisplanidentifikation im Altsystem')) +
       '<div class="actions"><button class="btn" type="submit">Pläne suchen</button> ' +
@@ -584,6 +594,8 @@ function swsHistoryCounts(data) {
   if (data.prostheticCount != null) parts.push(data.prostheticCount === 1 ? '1 Zahnersatzplan' : data.prostheticCount + ' Zahnersatzpläne');
   if (data.kfoCount != null) parts.push(data.kfoCount === 1 ? '1 KFO-Plan' : data.kfoCount + ' KFO-Pläne');
   if (data.kfoContextCount != null) parts.push(data.kfoContextCount === 1 ? '1 KFO-Zusatzangabe' : data.kfoContextCount + ' KFO-Zusatzangaben');
+  if (data.kbrCount != null) parts.push(data.kbrCount === 1 ? '1 Kieferbruch-Plan' : data.kbrCount + ' Kieferbruch-Pläne');
+  if (data.kglCount != null) parts.push(data.kglCount === 1 ? '1 Kiefergelenk-Plan' : data.kglCount + ' Kiefergelenk-Pläne');
   if (data.invoiceCount != null) parts.push(data.invoiceCount === 1 ? '1 Rechnungssatz' : data.invoiceCount + ' Rechnungssätze');
   return parts.join(' · ');
 }
@@ -694,6 +706,22 @@ function swsHistoryEbzEvidence(record,archive,kind) {
       '<label>Originale EBZ-XML-Datei <input type="file" name="file" accept=".xml,application/xml,text/xml" required></label> ' +
       '<button class="btn" type="submit">Datei prüfen</button><div data-history-ebz-original-preview aria-live="polite"></div></form>' : '');
 }
+function swsHistoryJawEvent(event) {
+  const planType = event.recordType === 'W001' ? 'Kieferbruch-Plan' : 'Kiefergelenk-Plan';
+  const names = {W004:'Abrechnungsdaten',U004:'Abrechnungsdaten',W100:'Plan-Antrags-Daten',U100:'Plan-Antrags-Daten'};
+  const rawFields = values => table(['Feld','Originalwert'],(values || []).map((field,index) => [
+    esc(String(index + 1).padStart(2,'0')),'<span class="long-text">' + esc(field || '–') + '</span>',
+  ]),'Keine Feldangaben vorhanden.','Originalfelder');
+  const plan = event.planFields || [];
+  const records = (event.jawRecords || []).map(record => '<details class="qm-review" data-history-entry="' + esc(record.line) + '"><summary>' +
+    esc(record.recordType + ' · ' + (names[record.recordType] || 'Originalsatz') + ' · Zeile ' + record.line) + '</summary>' +
+    detailList(swsJawFields(record.recordType,record.fields || [])) + '<details><summary>Originalfelder</summary>' +
+    rawFields(record.fields) + '</details></details>').join('');
+  return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' +
+    esc('Historischer ' + planType + ' · ' + event.planReference + ' · Zeile ' + event.line) + '</summary>' +
+    detailList([...swsJawFields(event.recordType,plan),['Plandatum','Im Plansatz nicht angegeben']]) +
+    '<details><summary>Originalfelder des Plans</summary>' + rawFields(plan) + '</details>' + records + '</details>';
+}
 function swsHistoryKfoEvent(event,archive) {
   const recordNames = {F001:'Patientenzusatzinformation',F003:'Plandaten',F004:'Plantext',
     F005:'Vorgesehene Maßnahme',F006:'Bewertungsschema und KIG-Werte',F100:'Plan-Antrags-Daten'};
@@ -785,6 +813,7 @@ function swsHistoryEvents(events,archive) {
   const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
     '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
+    if (event.recordType === 'W001' || event.recordType === 'U001') return swsHistoryJawEvent(event);
     if (event.recordType === 'F001' || event.recordType === 'F002') return swsHistoryKfoEvent(event,archive);
     if (event.recordType === 'Z001') return swsHistoryProstheticEvent(event,archive);
     if (event.recordType === 'R001') return swsHistoryInvoiceEvent(event,archive);
@@ -864,6 +893,8 @@ function setupSwsHistory(screen) {
   const prostheticResult = screen.querySelector('[data-history-prosthetic-result]');
   const kfoForm = screen.querySelector('[data-history-kfo-form]');
   const kfoResult = screen.querySelector('[data-history-kfo-result]');
+  const jawForm = screen.querySelector('[data-history-jaw-form]');
+  const jawResult = screen.querySelector('[data-history-jaw-result]');
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
   let ebzPreview = null;
@@ -873,6 +904,7 @@ function setupSwsHistory(screen) {
   let invoiceFilters = {number:'',open:false};
   let prostheticFilters = {plan:prostheticForm?.elements.plan.value || '',invoice:''};
   let kfoFilters = {plan:'',basis:''};
+  let jawPlan = '';
   const showError = message => { error.textContent = message; error.hidden = !message; };
   const setBusy = value => {
     busy = value;
@@ -989,6 +1021,36 @@ function setupSwsHistory(screen) {
       '<button class="btn" type="button" data-history-kfo-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
       '<button class="btn" type="button" data-history-kfo-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
+  async function loadJaw(page) {
+    const kind = screen.dataset.jawFilter;
+    const query = new URLSearchParams({kind,page:String(page)});
+    if (jawPlan) query.set('plan',jawPlan);
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-jaw?' + query);
+    if (!screen.isConnected) return;
+    const recordType = kind === 'KBR' ? 'W001' : 'U001';
+    const label = kind === 'KBR' ? 'Kieferbruch-Pläne' : 'Kiefergelenk-Pläne';
+    jawResult.innerHTML = '<p>' + esc(data.total) + ' historische ' + esc(label) + ' aus der Systemwechseldatei.</p>' +
+      table(['Planidentifikation','Planstatus im Export','Exportdatum','Übernommen am',''],data.plans.map(item => {
+        const status = swsJawFields(recordType,['',String(item.status ?? '')])[1][1];
+        return [esc(item.planReference),esc(status || '–'),esc(item.exportDate ? displayDate(item.exportDate) : 'Ohne Angabe'),
+          esc(timestamp(item.recorded)),link('Plan öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file')];
+      }),'Keine historischen Pläne für diese Auswahl vorhanden.','Historische ' + label) +
+      '<nav aria-label="Seiten der historischen ' + esc(label) + '"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
+      '<button class="btn" type="button" data-history-jaw-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-history-jaw-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+  }
+  if (jawForm) {
+    jawForm.addEventListener('input',() => {
+      jawResult.textContent = 'Filter geändert. Wählen Sie „Pläne suchen“, um die Ergebnisse zu aktualisieren.';
+    });
+    jawForm.addEventListener('submit',event => {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      jawPlan = jawForm.elements.plan.value.trim();
+      jawResult.replaceChildren();
+      run(() => loadJaw(1));
+    });
+  }
   if (kfoForm) {
     kfoForm.addEventListener('input',() => {
       kfoResult.textContent = 'Filter geändert. Wählen Sie „Pläne suchen“, um die Ergebnisse zu aktualisieren.';
@@ -1104,6 +1166,16 @@ function setupSwsHistory(screen) {
     if (event.target.matches('input[type="file"]') && event.target.closest('[data-history-lab-form]')) clearLabPreview();
   });
   screen.addEventListener('click',event => {
+    const jawReset = event.target.closest('[data-history-jaw-reset]');
+    if (jawReset) {
+      if (busy) return;
+      jawForm.elements.plan.value = '';
+      jawPlan = '';
+      jawResult.replaceChildren();
+      return run(() => loadJaw(1));
+    }
+    const jawPage = event.target.closest('[data-history-jaw-page]');
+    if (jawPage) return run(() => loadJaw(Number(jawPage.dataset.historyJawPage)));
     const kfoReset = event.target.closest('[data-history-kfo-reset]');
     if (kfoReset) {
       if (busy) return;
@@ -1286,6 +1358,7 @@ function setupSwsHistory(screen) {
   else if (screen.dataset.parFilter) run(() => loadPar(1));
   else if (screen.dataset.prostheticFilter) run(() => loadProsthetic(1));
   else if (screen.dataset.kfoFilter) run(() => loadKfo(1));
+  else if (screen.dataset.jawFilter) run(() => loadJaw(1));
   else if (screen.dataset.invoiceFilter) run(() => loadInvoices(1));
   else if (screen.dataset.serviceFilter) run(() => loadServices(1));
   else if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1,screen.dataset.selectedLine));
@@ -13654,6 +13727,7 @@ const migrationValues = [
 ];
 const migrationValue = (key,value) => key === 'opening' ? money(value) : String(value);
 const migrationArchiveValues = [
+  ['kbrPlans','Archivierte Kieferbruchpläne'],['kglPlans','Archivierte Kiefergelenkpläne'],
   ['kfoPlans','Archivierte KFO-Pläne'],['kfoDetails','Eigenständige KFO-Patientenzusätze'],
   ['batches','Übernommene Archivverläufe'],['services','Archivierte Leistungssätze'],['findings','Archivierte 01-Befunde'],
   ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungssätze (R001)'],
@@ -14002,7 +14076,7 @@ async function migrationReviewPage(from,to,page) {
       esc(timestamp(item.timestamp)),esc(swsHistoryCounts({...item.counts,servicesCount:item.counts.services,
         findingsCount:item.counts.findings,psiCount:item.counts.psi,parCount:item.counts.par,
         prostheticCount:item.counts.prosthetic,kfoCount:item.counts.kfoPlans,kfoContextCount:item.counts.kfoDetails,
-        invoiceCount:item.counts.invoiceRows})),
+        kbrCount:item.counts.kbrPlans,kglCount:item.counts.kglPlans,invoiceCount:item.counts.invoiceRows})),
       link('Verlauf öffnen','patient/' + item.patient + '/sws-history/' + item.id,'file'),
     ]),'Keine archivierten Verläufe im Zeitraum.','Archivierte Verläufe') +
     '<h3 class="panel-copy">' + (Object.hasOwn(archive.totals,'zeEbzFiles') ? 'Archivierte PAR-EBZ-Dateien' : 'Archivierte EBZ-Dateien') + '</h3>' + table(['Übernommen am','Zeile',''],archive.ebzFiles.map(item => [
@@ -14028,7 +14102,9 @@ async function migrationReviewPage(from,to,page) {
         (Object.hasOwn(archive.totals,'kfoEbzFiles') ? input('archiveKfoEbzFiles','KFO-EBZ-Dateien laut Altsystem, optional','','number') : '') +
         input('archiveLabFiles','Archivierte Fremdlaborbelege laut Altsystem, optional','','number') +
         input('archiveProsthetic','Zahnersatzpläne (Z001) laut Altsystem, optional','','number') +
-        input('archiveKfoPlans','KFO-Pläne (F002) laut Altsystem, optional','','number')) : '') +
+        input('archiveKfoPlans','KFO-Pläne (F002) laut Altsystem, optional','','number') +
+        input('archiveKbrPlans','Kieferbruchpläne (W001) laut Altsystem, optional','','number') +
+        input('archiveKglPlans','Kiefergelenkpläne (U001) laut Altsystem, optional','','number')) : '') +
     area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
     '<p data-migration-comparison aria-live="polite"></p>' +
     '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe den Zeitraum, die Summen und den Nachweis geprüft.</label>' +
@@ -14050,7 +14126,7 @@ function setupMigrationReview(form) {
   }
   const archiveFields = [['archiveInvoiceRows','invoiceRows'],['archiveEbzFiles','ebzFiles'],
     ['archiveZeEbzFiles','zeEbzFiles'],['archiveKfoEbzFiles','kfoEbzFiles'],['archiveLabFiles','labFiles'],
-    ['archiveProsthetic','prosthetic'],['archiveKfoPlans','kfoPlans']];
+    ['archiveProsthetic','prosthetic'],['archiveKfoPlans','kfoPlans'],['archiveKbrPlans','kbrPlans'],['archiveKglPlans','kglPlans']];
   for (const [name] of archiveFields) {
     const field = form.elements[name];
     if (field) { field.min = 0; field.step = 1; }

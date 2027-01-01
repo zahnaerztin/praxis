@@ -7,6 +7,7 @@ import { swsServiceDetails } from './sws-patient-import.mjs';
 import { swsParMeasurement } from './sws-par.mjs';
 import { swsProstheticFields } from './public/sws-prosthetic.mjs';
 import { swsKfoFields } from './public/sws-kfo.mjs';
+import { swsJawFields } from './public/sws-jaw.mjs';
 import { swsInvoiceDetails } from './sws-invoices.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
@@ -699,6 +700,12 @@ function overview(archive,files) {
       revisionReference(item.receivingCaseId,item.receivingCaseVersion,'Neuer Fall · Fassung ' + item.receivingCaseVersion) +
       '</dd></dl></li>').join('') + '</ol>';
   }
+  const swsJawArchivePlans = (data,type) => data.events.filter(event => event.recordType === type).map(event => {
+    const row = ({line,recordType,fields}) => ({'Quellzeile':line,'Satzart':recordType,
+      ...Object.fromEntries(swsJawFields(recordType,fields).filter(([,value]) => value)),
+      'Originalfelder':fields});
+    return {...row(event),'Zugehörige Originalzeilen':event.jawRecords.map(row)};
+  });
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['radiograph',data => scanFields(data,'radiograph')],
@@ -747,6 +754,8 @@ function overview(archive,files) {
         return {...row(event),...(event.kfoContext ? {'Patientenzusatz':row(event.kfoContext)} : {}),
           ...(event.kfoRecords ? {'Zugehörige Originalzeilen':event.kfoRecords.map(row)} : {})};
       }),
+      'Kieferbruchpläne aus Altsystem':swsJawArchivePlans(data,'W001'),
+      'Kiefergelenkpläne aus Altsystem':swsJawArchivePlans(data,'U001'),
       'Rechnungszeilen aus Altsystem':data.events.filter(event => event.recordType === 'R001').map(event => {
         const detail = swsInvoiceDetails(event.fields);
         const amount = value => value && detail.currency ? value + (detail.currency === 'EUR' ? ' Cent' : ' Pfennig') : value;

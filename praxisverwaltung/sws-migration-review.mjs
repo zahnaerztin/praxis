@@ -1,10 +1,12 @@
 const countKeys = ['services','findings','psi','par','invoiceRows'];
 const kfoCountKeys = ['kfoPlans','kfoDetails'];
+const jawCountKeys = ['kbrPlans','kglPlans'];
 const berlinCalendar = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'});
 
 export function swsBatchCounts(events) {
-  const counts = {services:0,findings:0,psi:0,par:0,invoiceRows:0,prosthetic:0,kfoPlans:0,kfoDetails:0};
-  const categories = {L002:'findings',L006:'psi',P001:'par',R001:'invoiceRows',Z001:'prosthetic',F002:'kfoPlans',F001:'kfoDetails'};
+  const counts = {services:0,findings:0,psi:0,par:0,invoiceRows:0,prosthetic:0,kfoPlans:0,kfoDetails:0,kbrPlans:0,kglPlans:0};
+  const categories = {L002:'findings',L006:'psi',P001:'par',R001:'invoiceRows',Z001:'prosthetic',F002:'kfoPlans',F001:'kfoDetails',
+    W001:'kbrPlans',U001:'kglPlans'};
   for (const event of events) {
     if (event.recordType === undefined) counts.services++;
     else {
@@ -15,15 +17,15 @@ export function swsBatchCounts(events) {
   return counts;
 }
 
-export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles,zeEbzFiles,kfoEbzFiles},includeProsthetic = false,includeKfo = false) {
+export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles,zeEbzFiles,kfoEbzFiles},{prosthetic,kfo,jaw} = {}) {
   const totals = {batches:batches.length,services:0,findings:0,psi:0,par:0,invoiceRows:0,
     ebzFiles:ebzFiles.length,linkedReceivables:receivables.length,linkedOpening:0};
   if (Array.isArray(labFiles)) totals.labFiles = labFiles.length;
   if (Array.isArray(zeEbzFiles)) totals.zeEbzFiles = zeEbzFiles.length;
   if (Array.isArray(kfoEbzFiles)) totals.kfoEbzFiles = kfoEbzFiles.length;
-  if (includeProsthetic) totals.prosthetic = 0;
-  if (includeKfo) for (const key of kfoCountKeys) totals[key] = 0;
-  const keys = [...countKeys,...(includeProsthetic ? ['prosthetic'] : []),...(includeKfo ? kfoCountKeys : [])];
+  const extraKeys = [...(prosthetic ? ['prosthetic'] : []),...(kfo ? kfoCountKeys : []),...(jaw ? jawCountKeys : [])];
+  for (const key of extraKeys) totals[key] = 0;
+  const keys = [...countKeys,...extraKeys];
   for (const batch of batches) for (const key of keys) totals[key] += batch.counts[key];
   for (const receivable of receivables) totals.linkedOpening += receivable.opening;
   if (!Object.values(totals).every(value => Number.isSafeInteger(value) && value >= 0)) {
@@ -52,7 +54,9 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
   const includesLabFiles = Object.hasOwn(archive,'labFiles');
   const includesProsthetic = Object.hasOwn(archive.totals,'prosthetic');
   const includesKfo = Object.hasOwn(archive.totals,'kfoPlans');
-  const keys = [...countKeys,...(includesProsthetic ? ['prosthetic'] : []),...(includesKfo ? kfoCountKeys : [])];
+  const includesJaw = Object.hasOwn(archive.totals,'kbrPlans');
+  const keys = [...countKeys,...(includesProsthetic ? ['prosthetic'] : []),...(includesKfo ? kfoCountKeys : []),
+    ...(includesJaw ? jawCountKeys : [])];
   if (includesLabFiles) verify(Array.isArray(archive.labFiles));
   const ebzArchives = [
     {key:'zeEbzFiles',table:'sws_prosthetic_ebz_files',planType:'Z001',children:'prostheticRecords',recordType:'Z100'},
@@ -93,7 +97,7 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
     let counts;
     try { counts = swsBatchCounts(source.data.events); } catch { throw new Error(invalid); }
     verify(keys.every(key => counts[key] === batch.counts[key]) && (includesProsthetic || counts.prosthetic === 0) &&
-      (includesKfo || kfoCountKeys.every(key => counts[key] === 0)));
+      (includesKfo || kfoCountKeys.every(key => counts[key] === 0)) && (includesJaw || jawCountKeys.every(key => counts[key] === 0)));
   }
   for (const evidence of archive.ebzFiles) {
     verify(isObject(evidence) && nonempty(evidence.patient) && nonempty(evidence.batch) &&
@@ -162,6 +166,7 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
       event.fingerprint === source.fingerprint));
   }
   let totals;
-  try { totals = swsMigrationTotals(archive,includesProsthetic,includesKfo); } catch { throw new Error(invalid); }
+  try { totals = swsMigrationTotals(archive,{prosthetic:includesProsthetic,kfo:includesKfo,jaw:includesJaw}); }
+  catch { throw new Error(invalid); }
   verify(Object.keys(totals).every(key => archive.totals[key] === totals[key]));
 }

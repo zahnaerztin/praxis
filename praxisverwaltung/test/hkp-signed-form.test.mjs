@@ -132,6 +132,7 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
   const original = manifest.files.find(item => item.record === file.id);
   assert.deepEqual(Buffer.from(files[original.path]),pdf);
   assert.ok(original.references.some(reference => reference.record === plan.id && reference.version === accepted.version));
-  assert.ok(original.references.some(reference => reference.record === first.id && reference.version === revoked.version));
+  assert.deepEqual(original.references.filter(reference => reference.record === first.id).map(reference => reference.version),
+    [first.version,handed.version,revoked.version]);
   await saveBackup(database,join(directory,'backup.sqlite'));
 });

@@ -1838,7 +1838,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     for (const entry of data.entries.filter(entry => entry.kind === 'hkpform')) {
       const {signedFile,plan,acceptedVersion} = entry.versions[0].data;
-      citeHkpAttachment(signedFile.id,signedFile.digest,[{record:entry.id,version:entry.versions.at(-1).version},
+      citeHkpAttachment(signedFile.id,signedFile.digest,[...entry.versions.map(({version}) => ({record:entry.id,version})),
         {record:plan.id,version:plan.version},{record:plan.id,version:acceptedVersion}]);
     }
     for (const entry of data.entries.filter(entry => entry.kind === 'plan')) {

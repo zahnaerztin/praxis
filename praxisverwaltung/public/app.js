@@ -3847,14 +3847,14 @@ function gkvUnbilledPanel(rows) {
     '<a class="text-link" href="#gkvcase/' + row.id + '">Fall prüfen</a>',
   ]))) : '';
 }
-async function gkvSnapshotReview(id,focusedSubmission,focusedQuery) {
+async function gkvSnapshotReview(id,focusedSubmission,focusedEvent) {
   const [comparison,handoff] = await Promise.all([
     api('/gkv/snapshots/' + id + '/compare'),api('/gkv/snapshots/' + id + '/submissions'),
   ]);
   const {snapshot,matching,previous,current,groups,counts,changes,unbilled,unbilledAtSave,pending} = comparison;
   const selected = handoff.submissions.find(entry => entry.id === focusedSubmission);
   const submissionPanel = gkvSubmissionPanel(id,selected ?
-    [selected,...handoff.submissions.filter(entry => entry !== selected)] : handoff.submissions,selected?.id,focusedQuery);
+    [selected,...handoff.submissions.filter(entry => entry !== selected)] : handoff.submissions,selected?.id,focusedEvent);
   const changeLabels = {added:'Hinzugekommen',removed:'Aus dem Arbeitsstand entfallen',revised:'Neue Positionsfassung'};
   const line = item => item ? esc('BEMA ' + item.code + ' · ' + displayDate(item.date)) +
     '<small>Fassung ' + esc(item.version) + ' · ' + esc(gkvPoints(item.pointsTimesTwo)) + ' Punkte</small>' : '—';
@@ -3894,13 +3894,15 @@ const gkvSubmissionStatus = {
   send:'Extern eingereicht',receipt:'Eingang bestätigt',query:'Rückfrage erfasst',
   reply:'Antwort dokumentiert',statement:'Abrechnungsbeleg erfasst',correct:'Berichtigung erfasst',void:'Zuordnung aufgehoben',
 };
-function gkvSubmissionPanel(id,submissions,focusedSubmission,focusedQuery) {
+function gkvSubmissionPanel(id,submissions,focusedSubmission,focusedEvent) {
   const action = (name,submission='',query='') => button(gkvSubmissionLabels[name],
     ['gkv-submission',id,name,submission,query].join(':'),'file');
   return panel('Externe KZV-Einreichungen',
     '<p class="panel-copy">Dokumentieren Sie Übermittlungen aus dem KZV-Serviceportal und ordnen Sie Rückmeldungen der verwendeten Prüffassung zu.</p>' +
     (submissions.length ? submissions.map(({scope,events,options,openQueries,correctable,latestEffective,id:submission}) => {
-      const queries = [...openQueries].sort((a,b) => Number(b.id === focusedQuery) - Number(a.id === focusedQuery) ||
+      const activeEvent = submission === focusedSubmission ? focusedEvent : null;
+      const focusOpenQuery = openQueries.some(({id}) => id === activeEvent);
+      const queries = [...openQueries].sort((a,b) => Number(b.id === activeEvent) - Number(a.id === activeEvent) ||
         (a.data.due || '9999').localeCompare(b.data.due || '9999') || a.data.date.localeCompare(b.data.date));
       const questions = new Map(events.filter(event => event.data.action === 'query').map(event => [event.id,event]));
       const byId = new Map(events.map(event => [event.id,event]));
@@ -3911,14 +3913,17 @@ function gkvSubmissionPanel(id,submissions,focusedSubmission,focusedQuery) {
         (queries.length ? ' · ' + esc(queries.length === 1 ? '1 offene Rückfrage' : queries.length + ' offene Rückfragen') : '') + '</summary>' +
         detailList([['Externe Abrechnungsdatei',scope.file],['Positionen der Prüffassung',String(scope.positions)],
           ['Fälle der Prüffassung',String(scope.cases)],['BEMA-Punkte der Prüffassung',gkvPoints(scope.pointsTimesTwo)]]) +
-        queries.map(({id:query,data}) => '<section class="payer-query" aria-labelledby="kzv-query-' + esc(query) +
-          '"><strong id="kzv-query-' + esc(query) + '">Offene Rückfrage vom ' + esc(displayDate(data.date)) +
+        queries.map(({id:query,data}) => '<section class="payer-query" aria-labelledby="kzv-query-' + esc(query) + '"' +
+          (query === activeEvent ? ' data-kzv-focus tabindex="-1"' : '') + '><strong id="kzv-query-' + esc(query) +
+          '">Offene Rückfrage vom ' + esc(displayDate(data.date)) +
           (data.reference ? ' · ' + esc(data.reference) : '') + '</strong>' +
           (data.due ? '<span>Wiedervorlage ' + esc(displayDate(data.due)) + '</span>' : '') +
           '<p class="long-text">' + esc(data.note) + '</p>' +
           (state.recovery ? '' : '<div class="actions">' + action('reply',submission,query) + '</div>') + '</section>').join('') +
         table(['Vorgangsdatum','Vorgang','Referenz und Vermerk','Nachweis','Erfassung'],events.map(({id:event,author,data,recorded}) => [
-          esc(displayDate(data.date)),esc(gkvSubmissionStatus[data.action]) +
+          esc(displayDate(data.date)),(!focusOpenQuery && event === activeEvent ?
+            '<span data-kzv-focus tabindex="-1">' + esc(gkvSubmissionStatus[data.action]) + '</span>' :
+            esc(gkvSubmissionStatus[data.action])) +
             '<small>Eintrag ' + esc(byId.get(event).version) + '</small>' +
             (corrections.has(event) ? '<small>Berichtigt durch Eintrag ' + esc(corrections.get(event).version) + '</small>' : ''),
           [data.reference,data.note,data.due && 'Wiedervorlage ' + displayDate(data.due),
@@ -3971,11 +3976,11 @@ async function gkvSubmissionForm(id,action,submission,eventId) {
       const {evidence,...values} = serialize(form);
       const file = form.elements.evidence.files[0];
       const document = file ? {...await encodePdfFile(file),title:gkvSubmissionLabels[action]} : undefined;
-      await api(path,'POST',{...values,action,submission,query:question?.id,correctedEvent:correctionTarget?.id,
+      const saved = await api(path,'POST',{...values,action,submission,query:question?.id,correctedEvent:correctionTarget?.id,
         version:entry?.events.at(-1).version,document,
         confirmed:form.elements.confirmed.checked});
       success('Abrechnungsverlauf aktualisiert.');
-      await render();
+      return () => go('gkv-review/' + id + '/' + saved.submission + '/' + saved.id);
     });
   dialog.querySelector('[name=evidence]').accept = 'application/pdf,.pdf';
   const dateInput = dialog.querySelector('[name=date]');
@@ -15335,9 +15340,12 @@ root.addEventListener('tooth-pick',event => {
   renderWorkspaceTooth(chart,workspace,tooth,site);
 });
 window.addEventListener('hashchange',async () => {
-  modalNavigationVersion++;
+  const navigation = ++modalNavigationVersion;
   await render();
-  root.querySelector('#content')?.focus({preventScroll:true});
+  if (navigation !== modalNavigationVersion) return;
+  const kzvEvent = root.querySelector('[data-kzv-focus]');
+  (kzvEvent || root.querySelector('#content'))?.focus({preventScroll:true});
+  kzvEvent?.scrollIntoView({block:'nearest'});
 });
 document.addEventListener('keydown',event => {
   if (event.key !== 'Escape' || dialog.open) return;

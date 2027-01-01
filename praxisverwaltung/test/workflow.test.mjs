@@ -987,6 +987,7 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const previewValues = {clinician:'Dr. Test'};
   await team(previewPath,{...previewValues,version:plan.version},422);
   const ready = await team('records/' + plan.id,{...hkpInput,version:plan.version,regularReferenceAmount:'450',
+    bema:[...hkpInput.bema,{number:'96a',count:'1'}],
     goz:hkpInput.goz.map(item => ({...item,amount:'400'})),additionalDetails:{codes:['08'],upperAge:'7'}},200,'PUT');
   await team(previewPath,{...previewValues,version:plan.version},409);
   await portal(previewPath,{...previewValues,version:ready.version},403);
@@ -1086,7 +1087,15 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const partialItem = {type:'BEMA',code:'22',date,tooth:'16',description:'Teilleistung Krone',quantity:'1',fee:'300',factor:'1',completion:'Teilleistung',partialBasis:'20a'};
   await team('records/' + partialInvoice.id,{...partialDraft.data,version:partialDraft.version,items:[{...partialItem,completion:''}]},400,'PUT');
   await team('records/' + partialInvoice.id,{...partialDraft.data,version:partialDraft.version,items:[{...partialItem,code:'20a'}]},400,'PUT');
-  const partialUpdated = await team('records/' + partialInvoice.id,{...partialDraft.data,version:partialDraft.version,items:[partialItem]},200,'PUT');
+  const impression = {...partialItem,code:'99a',description:'Anatomische Abformung',tooth:'OK',partialBasis:'96a'};
+  const exam = {type:'GOZ',code:'0010',date,quantity:'1',factor:'2,3',completion:'Vollständig'};
+  const impressionDraft = await team('records/' + partialInvoice.id,{...partialDraft.data,version:partialDraft.version,
+    items:[impression,exam]},200,'PUT');
+  const impressionRelease = await team('invoices/' + partialInvoice.id + '/action',{version:impressionDraft.version,
+    action:'Freigeben',partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Test'},409);
+  assert.match(impressionRelease.error,/Anatomische Abformung nach BEMA 99a/i);
+  const partialUpdated = await team('records/' + partialInvoice.id,{...impressionDraft.data,version:impressionDraft.version,
+    items:[partialItem]},200,'PUT');
   assert.equal(partialUpdated.data.amount,18048);
   const duplicateFull = {...partialItem,code:'20a',partialBasis:'',completion:'Vollständig'};
   const duplicateDraft = await team('records/' + partialInvoice.id,{...partialUpdated.data,version:partialUpdated.version,

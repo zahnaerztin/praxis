@@ -5283,7 +5283,8 @@ function renderInvoice(d) {
       '<strong>' + esc([i.type,i.type.endsWith(' analog') ? '' : i.code,i.description].filter(Boolean).join(' · ')) + '</strong>' +
       (i.completion === 'Teilleistung' ? '<small>T · Teilleistung' + (i.partialBasis ? ' zu ' + esc(i.type) + ' ' + esc(i.partialBasis) : '') + '</small>' : '') +
       (i.minutes ? '<small>' + esc(i.minutes) + ' Minuten je Leistung</small>' : '') + (i.reason ? '<small>' + esc(i.reason) + '</small>' : ''),
-      esc(i.tooth),esc(decimal(i.quantity)),esc(money(i.fee)),esc(decimal(i.factor)),esc(money(i.amount))])) +
+      esc(i.tooth),esc(decimal(i.quantity)),esc(money(i.fee)),esc(decimal(i.factor)),esc(money(i.amount))]),
+      undefined,d.hkpBilling ? 'Rechnungspositionen zum Heil- und Kostenplan' : undefined) +
     (d.mkv ? detailList([['Kosten der gewählten Versorgung',money(d.mkv.gross)],
       ...d.mkv.baselines.map(b => ['Abzüglich Kassenanteil · BEMA ' + b.bema + ' · Zahn ' + b.tooth,money(b.credit)])]) : '') +
     (d.hkpBilling ? detailList([

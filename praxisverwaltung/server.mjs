@@ -4884,8 +4884,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     if (source.copy) patientAttachment(invoice.patient,source.copy);
     const bema = new Map();
     const bemaItems = invoice.data.items.filter(item => item.type === 'BEMA');
-    if (source.partialReview) check(!(clinicalItems.length === 1 && bemaItems.length === 1 && bemaItems[0].code.toUpperCase() === '99A'),
-      'Eine alleinige anatomische Abformung nach BEMA 99a begründet keinen Teilfestzuschuss der Befundklasse 8.',409);
+    if (source.partialReview && bemaItems.some(item => item.code.toUpperCase() === '99A')) {
+      const bemaProstheticProgress = /^(?:18B|20[ABC]|22|90|91[A-E]|92|93[AB]|94[AB]|96[ABC]|97[AB]|99[BC])$/;
+      const gozProstheticProgress = /^(?:22[0-4]0|50[0-7]0|52[0-3]0)$/;
+      const hasProstheticProgress = bemaItems.some(item => bemaProstheticProgress.test(item.code.toUpperCase())) ||
+        clinicalItems.some(item => item.type === 'GOZ' && gozProstheticProgress.test(item.code) &&
+          plan.data.hkp.goz.some(planned => planned.number === (item.partialBasis || item.code)));
+      check(hasProstheticProgress,
+        'Eine anatomische Abformung nach BEMA 99a ohne weitere prothetische Leistung begründet keinen Teilfestzuschuss der Befundklasse 8.',409);
+    }
     for (const item of bemaItems) {
       const code = source.partialReview && item.completion === 'Teilleistung' ? item.partialBasis : item.code.toUpperCase();
       check(code,'Der Bezug zur geplanten BEMA-Grundleistung fehlt.',409);

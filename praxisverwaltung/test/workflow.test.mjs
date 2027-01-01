@@ -5439,7 +5439,7 @@ test('appointment email is verified, minimal, retried and recoverable across ser
   await initial.patient('appointment-mail/request',{agreed:true,email:address},400);
   const selected = (await initial.practice('patients')).find(item => item.name === 'Mia Hoffmann');
   const details = {...selected.details,email:address};
-  await initial.practice('patients/' + selected.id,{$put:true,...details,original:JSON.stringify(selected.details)});
+  const updated = await initial.practice('patients/' + selected.id,{$put:true,...details,version:selected.version});
   await initial.patient('appointment-mail/request',{agreed:false,email:address},400);
   const begin = await initial.patient('appointment-mail/request',{agreed:true,email:address});
   assert.equal(begin.awaitingCode,true);
@@ -5472,7 +5472,7 @@ test('appointment email is verified, minimal, retried and recoverable across ser
   const restarted = await connect(20);
   await waitForMessages(3);
   assert.equal((await restarted.practice('appointment-mail/summary')).counts.sent,2);
-  await restarted.practice('patients/' + selected.id,{$put:true,...details,email:'new@example.invalid',original:JSON.stringify(details)});
+  await restarted.practice('patients/' + selected.id,{$put:true,...details,email:'new@example.invalid',version:updated.version});
   assert.equal((await restarted.patient('appointment-mail')).enabled,false);
   await restarted.patient('appointment-mail/disable',{});
   await restarted.practice('records/appointment',{...booking,start:'14:00',end:'14:30'});
@@ -5589,7 +5589,7 @@ test('invoice portal notices use independent consent and record acknowledgements
   await call(team,'accounts',{role:'patient',patient:outsider.id,login:'other.demo',password:'Portal-Test-Passwort'});
   const other = await login('other.demo','Portal-Test-Passwort');
   const address = 'billing-test@example.invalid';
-  await call(team,'patients/' + mia.id,{...mia.details,email:address,original:JSON.stringify(mia.details)},200,'PUT');
+  await call(team,'patients/' + mia.id,{...mia.details,email:address,version:mia.version},200,'PUT');
   const waitFor = async predicate => {
     for (let i=0;i<100;i++) {
       const state = await predicate();
@@ -5678,7 +5678,7 @@ test('payment notice emails need independent consent and skip acknowledged, stal
   const portal = await call()('login',{login:'mia.demo',password:'PortalDemo-2026'});
   const mia = (await admin('patients')).find(person => person.name === 'Mia Hoffmann');
   const address = 'payment-notices@example.invalid';
-  await admin('patients/' + mia.id,{...mia.details,email:address,original:JSON.stringify(mia.details)},200,'PUT');
+  await admin('patients/' + mia.id,{...mia.details,email:address,version:mia.version},200,'PUT');
   const waitFor = async predicate => {
     for (let attempt=0;attempt<120;attempt++) {
       const value = await predicate();
@@ -5775,7 +5775,7 @@ test('separate reminder consent, cancellation, rescheduling and expiration contr
   }
   const contact = (await practice('patients')).find(person => person.name === 'Mia Hoffmann');
   const email = 'reminder-fixture@example.invalid';
-  await practice('patients/' + contact.id,{...contact.details,email,original:JSON.stringify(contact.details)},200,'PUT');
+  await practice('patients/' + contact.id,{...contact.details,email,version:contact.version},200,'PUT');
   const base = {patient:contact.id,title:'Fiktives internes Thema',room:'Zimmer 1',status:'Geplant',body:'Interne Notiz'};
   const anchored = await practice('records/appointment',{...base,date:'2027-03-28',start:'10:00',end:'10:30'});
   assert.deepEqual((await settings()).reminderCounts,{});
@@ -6007,7 +6007,7 @@ test('a recovery copy preserves the patient archive, blocks writes and clears se
     patient:original.id,title:'Fiktives Sicherungs-PDF',filename:'fiktiv.pdf',content:Buffer.from(pdf).toString('base64'),
   }})).data;
   const email = 'recovery-fixture@example.invalid';
-  await request('patients/' + original.id,{cookie:admin,method:'PUT',body:{...original.details,email,original:JSON.stringify(original.details)}});
+  await request('patients/' + original.id,{cookie:admin,method:'PUT',body:{...original.details,email,version:original.version}});
   await request('appointment-mail/request',{cookie:portal,body:{email,agreed:true}});
   const saved = await saveBackup(source,raw);
   assert.equal(saved.pdfs,1);

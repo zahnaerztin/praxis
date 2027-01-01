@@ -188,8 +188,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   const recordFields = 'c.*,p.version AS sharedVersion';
   const recordJoin = 'current_records c LEFT JOIN publications p ON p.record=c.id';
   const readRecord = id => parseRecord(get('SELECT ' + recordFields + ' FROM ' + recordJoin + ' WHERE c.id=?',id));
+  const patientRows = `SELECT p.*,1+(SELECT count(*) FROM records r WHERE r.patient=p.id AND r.kind='demographics') AS version
+    FROM patients p`;
   const readPatient = id => {
-    const row = get('SELECT * FROM patients WHERE id=?',id);
+    const row = get(patientRows + ' WHERE p.id=?',id);
     check(row,'Keine passende Patientenakte gefunden.',404);
     return { ...row, details: JSON.parse(row.details) };
   };
@@ -1514,7 +1516,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   route('GET', /^\/api\/patients$/, staffRoles, ({ account,url }) => {
     const value = patientSearchKey(field(url.searchParams.get('q'),'Suchbegriff',120));
-    const results = all('SELECT * FROM patients ORDER BY name,id').map(p => ({ ...p,details:JSON.parse(p.details) }))
+    const results = all(patientRows + ' ORDER BY p.name,p.id').map(p => ({ ...p,details:JSON.parse(p.details) }))
       .filter(({name,number,details}) => {
         if (!value) return true;
         const germanBirth = details.birth?.split('-').reverse().join('.');
@@ -1940,7 +1942,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const details = patientFields(input);
     return transaction(db, () => {
       const patient = readPatient(match[1]);
-      check(JSON.stringify(patient.details) === input.original,'Die Stammdaten haben sich geändert. Laden Sie den Datensatz erneut.',409);
+      check(patient.version === input.version,
+        'Die Stammdaten haben sich geändert. Schließen Sie das Formular und öffnen Sie die Stammdaten erneut.',409);
       saveRecord('demographics',patient.id,patient.details,account.id);
       savePatient(details,patient.id);
       if (mailAddress(patient.details.email) !== mailAddress(details.email)) appointmentMail.invalidate(patient.id,account.id);
@@ -2410,10 +2413,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     });
   });
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/health-profile$/, clinicalRoles, async ({req,account,match}) => {
-    const person = readPatient(match[1]);
-    const patient = person.id;
     const input = await requestBody(req);
     return transaction(db,() => {
+      const person = readPatient(match[1]);
+      const patient = person.id;
       const row = healthProfile(patient);
       check((row?.version || 0) === input.version,'Die Gesundheitsübersicht wurde zwischenzeitlich geändert.',409);
       const currentAnamnesis = anamnesisFor(patient,'Geprüft');

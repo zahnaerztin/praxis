@@ -33,7 +33,7 @@ test('document emails require separate consent and skip stale or acknowledged re
   const staff=call(admin), patient=call(portal);
   const own=(await staff('patients')).find(person=>person.name==='Mia Hoffmann');
   const address='mia-test@example.invalid';
-  await staff('patients/'+own.id,{...own.details,email:address,original:JSON.stringify(own.details)},200,'PUT');
+  await staff('patients/'+own.id,{...own.details,email:address,version:own.version},200,'PUT');
   const waitFor=async condition=>{
     for(let i=0;i<200;i++){const value=await condition();if(value)return value;await delay(15);}
     assert.fail('Timed out waiting for document notification');

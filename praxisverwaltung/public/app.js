@@ -501,6 +501,7 @@ function toothEditor(tooth,entry) {
 }
 
 function toothExam(patient,single,previous,initialSurface='') {
+  const originatingView = location.hash;
   let selected = previous?.data.tooth || single || '18';
   let selectedSurface = toothSurfaces(selected).some(([key]) => key === initialSurface) ? initialSurface : '';
   const entries = new Map(previous ? [[selected,previous.data]] : []);
@@ -515,6 +516,7 @@ function toothExam(patient,single,previous,initialSurface='') {
     '<div data-tooth-editor></div>' +
     (multi ? '<button class="btn quiet" type="button" data-exam-clear>Aus der Erfassung entfernen</button>' : '') +
     (previous ? area('correction','Grund der Berichtigung','') : ''),'Befund speichern',async form => {
+      if (location.hash !== originatingView) throw new Error('Die Ansicht wurde gewechselt. Kehren Sie zur ursprünglichen Ansicht zurück, um den Befund zu speichern. Ihre Eingaben bleiben bis dahin im Formular.');
       saveDraft();
       const date = form.elements.date.value;
       if (!entries.size) throw new Error('Wählen Sie für mindestens einen Zahn einen Zustand.');
@@ -6331,6 +6333,7 @@ async function ebzForm(id,therapyGroup = false) {
 }
 async function editPatient(id) {
   const route = routeVersion;
+  const originView = location.hash;
   const patient = id ? await api('/patients/' + id) : null;
   if (route !== routeVersion || dialog.open) return;
   const d = patient?.details || {};
@@ -6338,7 +6341,8 @@ async function editPatient(id) {
     input('birth','Geburtsdatum',d.birth,'date',true) + select('insurance','Versicherungsart',['Gesetzlich','Privat','Selbstzahler','Sonstige'],d.insurance) +
     input('payer','Kostenträger',d.payer) + input('member','Versichertennummer',d.member) + input('phone','Telefon',d.phone,'tel') + input('email','E-Mail',d.email,'email') +
     input('street','Straße und Hausnummer',d.street) + input('city','PLZ und Ort',d.city)), 'Speichern', async form => {
-    const value = await api('/patients' + (id ? '/' + id : ''),id ? 'PUT' : 'POST',{ ...serialize(form), ...(id ? {original:JSON.stringify(d)} : {}) });
+    if (location.hash !== originView) throw new Error('Kehren Sie zur ursprünglichen Ansicht zurück, um die Stammdaten zu speichern.');
+    const value = await api('/patients' + (id ? '/' + id : ''),id ? 'PUT' : 'POST',{...serialize(form),...(id ? {version:patient.version} : {})});
     success('Patientenakte gespeichert.');
     if (id) await render();
     else go('patient/' + value.id);

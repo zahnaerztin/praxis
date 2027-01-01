@@ -499,6 +499,23 @@ export function openDatabase(path) {
       CHECK(approval_reply<>coverage_end_reply)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS ebz_par_transfer_reviews_original ON ebz_par_transfer_reviews(original_export);
+    CREATE TABLE IF NOT EXISTS ebz_kfo_transfer_reviews (
+      id TEXT PRIMARY KEY, source_plan TEXT NOT NULL, source_version INTEGER NOT NULL,
+      original_export TEXT NOT NULL REFERENCES ebz_exports(id),
+      approval_reply TEXT NOT NULL REFERENCES ebz_test_replies(id),
+      coverage_end_reply TEXT NOT NULL REFERENCES ebz_test_replies(id),
+      receiving_case TEXT NOT NULL, receiving_version INTEGER NOT NULL,
+      data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object'),
+      created TEXT NOT NULL, actor TEXT NOT NULL REFERENCES accounts(id),
+      FOREIGN KEY(source_plan,source_version) REFERENCES revisions(record,version),
+      FOREIGN KEY(receiving_case,receiving_version) REFERENCES revisions(record,version),
+      CHECK(source_plan<>receiving_case AND approval_reply<>coverage_end_reply)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS ebz_kfo_transfer_reviews_original ON ebz_kfo_transfer_reviews(original_export);
+    CREATE TRIGGER IF NOT EXISTS ebz_kfo_transfer_review_no_update BEFORE UPDATE ON ebz_kfo_transfer_reviews
+      BEGIN SELECT RAISE(ABORT,'EBZ KFO transfer review is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS ebz_kfo_transfer_review_no_delete BEFORE DELETE ON ebz_kfo_transfer_reviews
+      BEGIN SELECT RAISE(ABORT,'EBZ KFO transfer review is append-only'); END;
     CREATE TABLE IF NOT EXISTS ebz_hkp_transfer_reviews (
       id TEXT PRIMARY KEY, plan TEXT NOT NULL, plan_version INTEGER NOT NULL,
       original_export TEXT NOT NULL REFERENCES ebz_exports(id),

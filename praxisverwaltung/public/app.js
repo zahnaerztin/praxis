@@ -4891,7 +4891,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false,pmb = fa
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,snapshot,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,hkpExtensionProblem,hkpNoticeDispatchProblem,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse} = await api('/ebz/' + id);
+  const {entry,snapshot,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,hkpExtensionProblem,hkpNoticeDispatchProblem,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse,kfoTransferCandidate,kfoTransferReviews = []} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
@@ -4920,12 +4920,14 @@ async function ebzDetail(id) {
     button('PAR-Kassenwechsel vorbereiten','ebz-par-transfer:' + entry.id,'file') : '';
   const hkpTransferAction = hkpTransferCandidate && !state.recovery ?
     button('Zahnersatz-Kassenwechsel prüfen','ebz-hkp-transfer:' + entry.id,'file') : '';
+  const kfoTransferAction = kfoTransferCandidate && !state.recovery ?
+    button('KFO-Kassenwechsel prüfen','ebz-kfo-transfer:' + entry.id,'file') : '';
   const endedParWithoutTransfer = par && entry.message_type === 'PAR' && !parTransferCandidate &&
     replies.some(reply => reply.message.type === 'ANW' && reply.message.code === '26');
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
     pageHead(entry.title,(kfoCourse ? (kfoCourse.kind === 'additional' ? 'KFO-Testmitteilung zu zusätzlichen Leistungen' : 'KFO-Testmitteilung zum unplanmäßigen Verlauf') : kfoEnding ? (kfoEnding.kind === 'completion' ? 'KFO-Abschluss-Testmitteilung' : kfoEnding.kind === 'resumption' ? 'KFO-Wiederaufnahme-Testmitteilung' : 'KFO-Abbruch-Testmitteilung') : pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
-      extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + parTransferAction + hkpTransferAction +
+      extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + parTransferAction + hkpTransferAction + kfoTransferAction +
       (kfoCourse?.correctionEligible && !state.recovery ? button('Nach Absprache berichtigen',
         (kfoCourse.paperId ? (kfoCourse.kind === 'additional' ? 'kfo-paper-additional:' : 'kfo-paper-course:') :
           (kfoCourse.kind === 'additional' ? 'kfo-additional:' : 'kfo-course:')) + (kfoCourse.paperId || entry.plan) + ':' + entry.id,'edit') : '') +
@@ -5017,6 +5019,16 @@ async function ebzDetail(id) {
         ['BEV a',String(review.previousServices.beva)],...(review.previousServices.lastUpt != null ? [['Zuletzt erbrachte UPT in zeitlicher Folge',String(review.previousServices.lastUpt)]] : []),
         ...(review.previousServices.uptA != null ? [['Anzahl UPTa',String(review.previousServices.uptA)]] : [])]) + '</section>').join('') +
       '<p class="panel-copy">Die Angaben sind als Prüfung dokumentiert. Eine EBZ-Datei wurde dabei nicht erstellt.</p>') : '') +
+    (kfoTransferReviews.length ? panel('KFO-Kassenwechsel · lokale Testprüfungen',kfoTransferReviews.map(review =>
+      '<section class="ebz-reply"><div class="panel-heading"><h3>Prüfung vom ' + esc(timestamp(review.createdAt)) + '</h3></div>' +
+      detailList([['Erfasst durch',review.actor],['Bisherige Krankenkasse',review.oldPayerName],['Bisheriges IK',review.oldPayerId],
+        ['Gemeldetes Ende des Leistungsanspruchs',displayDate(review.endedOn)],['Neue Krankenkasse',review.receivingPayerName],
+        ['Neues Haupt-IK',review.receivingPayerId],['Versicherungsbeginn laut Fall',displayDate(review.coverageFrom)],
+        ['Nachweis',review.proof],['Nachweis geprüft am',displayDate(review.proofDate)],['Nachweisreferenz',review.proofReference],
+        ['Abschlagsnummer für die bisherige Krankenkasse',String(review.lastOldInstalment)],['Nachweis der bisherigen Abrechnung',review.settlementEvidence]]) +
+      '<div class="panel-copy actions">' + link('Neuen KFO-Abrechnungsfall öffnen','gkvcase/' + review.receivingCaseId,'file') +
+      button('Geprüfte Fallfassung ' + review.receivingCaseVersion + ' ansehen','letter-source:' + review.receivingCaseId + ':' + review.receivingCaseVersion,'clock') + '</div></section>').join('') +
+      '<p class="panel-copy">Dies sind lokale Testprüfungen. Es wurde keine EBZ-Datei erstellt, und ein Anspruchsbeginn oder eine Kostenübernahme der neuen Kasse wurde nicht bestätigt.</p>') : '') +
     (hkpExtensionProblem ? '<p class="panel-copy" role="status">' + esc(hkpExtensionProblem) + '</p>' : '') +
     (!hkpExtension && latestHkpNotice ? panel('Testmitteilungen zur HKP-Verlängerung',
       '<p class="panel-copy">Öffnen Sie die letzte Testmitteilung, um ihren Stand und die verfügbaren Folgeschritte zu prüfen.</p>' +
@@ -9976,6 +9988,57 @@ async function hkpTransferReviewForm(original) {
   form.elements.newCoverageStart.addEventListener('change',sync);
   sync();
 }
+async function kfoTransferReviewForm(id) {
+  const {entry,kfoTransferCandidate:candidate} = await api('/ebz/' + id);
+  if (!candidate || entry.source_kind !== 'kfoplan' || entry.message_type !== 'KFO') {
+    throw new Error('Für diesen KFO-Testvorgang ist keine Kassenwechselprüfung verfügbar. Laden Sie die Ansicht erneut.');
+  }
+  const cases = candidate.receivingCases || [];
+  const introduction = '<p>Diese lokale Prüfung verwendet ausschließlich fiktive Testdaten. Sie erstellt keine EBZ-Datei und versendet nichts. Die neue Krankenkasse bestätigt einen Anspruchsbeginn und eine Kostenübernahme gesondert; aus dieser Prüfung ergibt sich kein abrechenbarer Zeitraum.</p>' +
+    detailList([['Bisheriger Testantrag',candidate.originalOrderNumber],['Genehmigte Planfassung',String(candidate.sourceVersion)],
+      ['Testgenehmigung vom',displayDate(candidate.approvedOn)],['Bisherige Krankenkasse',candidate.oldPayerName],
+      ['Bisheriges IK',candidate.oldPayerId],['Von der bisherigen Krankenkasse gemeldetes Ende',displayDate(candidate.endedOn)]]);
+  if (!cases.length) {
+    modal('KFO-Kassenwechsel prüfen',introduction +
+      '<p>Für die neue Krankenkasse ist noch kein passender KFO-Abrechnungsfall mit geprüftem Versicherungsnachweis verfügbar. Erfassen oder prüfen Sie den Fall und seinen Nachweis in der Kassenabrechnung; öffnen Sie danach diese Prüfung erneut.</p>' +
+      '<p>' + link('Kassenabrechnung öffnen','gkv/' + currentQuarter(),'file') + '</p>');
+    return;
+  }
+  const choices = [['','Bitte auswählen'],...cases.map(item => [item.id + ':' + item.version,
+    item.title + ' · ' + quarterLabel(item.quarter) + ' · ' + item.payer + ' · IK ' + item.ik + ' · Fassung ' + item.version])];
+  modal('KFO-Kassenwechsel prüfen',introduction +
+    '<p>Wählen Sie den geprüften KFO-Abrechnungsfall der neuen Krankenkasse. Die angezeigten Daten bleiben an dessen ausgewählte Fassung gebunden.</p>' +
+    grid(select('receivingCase','KFO-Abrechnungsfall der neuen Krankenkasse',choices,'') +
+      input('lastOldInstalment','Abschlagsnummer für die bisherige Krankenkasse (0–99)','','number',true) +
+      area('settlementEvidence','Nachweis oder Prüfvermerk zur bisherigen Abrechnung','')) +
+    '<section class="plan-part"><h3>Ausgewählter Versicherungsnachweis</h3><div data-kfo-transfer-case aria-live="polite"><p>Bitte einen KFO-Abrechnungsfall auswählen.</p></div></section>' +
+    '<p>Geben Sie 0 an, wenn bis zur Vorkasse kein Abschlag abgerechnet wurde. Die Nummer ist eine Praxisangabe und bestätigt keinen Zahlungseingang.</p>' +
+    boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
+    'Kassenwechselprüfung speichern',async form => {
+      const selected = cases.find(item => item.id + ':' + item.version === form.elements.receivingCase.value);
+      if (!selected) throw new Error('Wählen Sie einen verfügbaren KFO-Abrechnungsfall.');
+      const settlementEvidence = form.elements.settlementEvidence.value.trim();
+      if (!settlementEvidence) throw new Error('Dokumentieren Sie den Nachweis oder Prüfvermerk zur bisherigen Abrechnung.');
+      await api('/ebz/kfo-transfer-review/' + id,'POST',{approvalReplyId:candidate.approvalReplyId,coverageEndReplyId:candidate.coverageEndReplyId,
+        receivingCaseId:selected.id,receivingCaseVersion:selected.version,lastOldInstalment:Number(form.elements.lastOldInstalment.value),
+        settlementEvidence,synthetic:form.elements.synthetic.checked});
+      success('KFO-Kassenwechselprüfung gespeichert.'); return () => render();
+    },{focusErrors:true});
+  const form = dialog.querySelector('form');
+  form.elements.receivingCase.required = true;
+  form.elements.synthetic.required = true;
+  form.elements.lastOldInstalment.min = '0'; form.elements.lastOldInstalment.max = '99'; form.elements.lastOldInstalment.step = '1';
+  form.elements.settlementEvidence.required = true;
+  form.elements.settlementEvidence.maxLength = 1500;
+  const showCase = () => {
+    const selected = cases.find(item => item.id + ':' + item.version === form.elements.receivingCase.value);
+    form.querySelector('[data-kfo-transfer-case]').innerHTML = selected ? detailList([
+      ['Neue Krankenkasse',selected.payer],['Haupt-IK',selected.ik],['Abrechnungsquartal',quarterLabel(selected.quarter)],
+      ['Fallfassung',String(selected.version)],['Versicherungsbeginn laut Fall',displayDate(selected.coverageFrom)],
+      ['Nachweis',selected.proof],['Nachweis geprüft am',displayDate(selected.proofDate)],['Nachweisreferenz',selected.proofReference]]) : '<p>Bitte einen KFO-Abrechnungsfall auswählen.</p>';
+  };
+  form.elements.receivingCase.addEventListener('change',showCase); showCase();
+}
 async function parTransferReviewForm(original) {
   const {entry,parTransferCandidate} = await api('/ebz/' + original);
   if (!parTransferCandidate || entry.source_kind !== 'parstatus' || entry.message_type !== 'PAR') {
@@ -14386,6 +14449,7 @@ async function runAction(action, target) {
     }
     case 'ebz': await ebzForm(a); break;
     case 'ebz-par-transfer': await parTransferReviewForm(a); break;
+    case 'ebz-kfo-transfer': await kfoTransferReviewForm(a); break;
     case 'ebz-hkp-transfer': await hkpTransferReviewForm(a); break;
     case 'ebz-pmb': await ebzPmbForm(a); break;
     case 'ebz-pmb-amendment': {

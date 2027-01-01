@@ -1034,6 +1034,60 @@ function summary(db) {
       LIMIT 1`).get();
     assert(!invalid,'Eine AIT-Zuordnung in einer EBZ-PAR-Testdatei ist widersprüchlich.');
   }
+  if (tables.has('ebz_kfo_transfer_reviews')) {
+    const invalid = db.prepare(`SELECT t.id FROM ebz_kfo_transfer_reviews t
+      LEFT JOIN ebz_exports e ON e.id=t.original_export LEFT JOIN records s ON s.id=t.source_plan
+      LEFT JOIN revisions sv ON sv.record=s.id AND sv.version=t.source_version
+      LEFT JOIN ebz_test_replies a ON a.id=t.approval_reply LEFT JOIN ebz_test_replies z ON z.id=t.coverage_end_reply
+      LEFT JOIN records c ON c.id=t.receiving_case LEFT JOIN revisions cv ON cv.record=c.id AND cv.version=t.receiving_version
+      WHERE e.id IS NULL OR e.message_type IS NOT 'KFO' OR e.plan IS NOT t.source_plan OR e.plan_version IS NOT t.source_version
+        OR s.kind IS NOT 'kfoplan' OR sv.data IS NULL OR c.kind IS NOT 'gkvcase' OR c.patient IS NOT s.patient OR cv.data IS NULL
+        OR c.id IS json_extract(sv.data,'$.caseId') OR length(trim(coalesce(json_extract(cv.data,'$.member'),'')))=0
+        OR json_extract(cv.data,'$.department') IS NOT 'KFO'
+        OR a.id IS NULL OR z.id IS NULL OR a.id IS z.id OR a.export IS NOT e.id OR z.export IS NOT e.id
+        OR a.kind IS NOT 'ANW' OR z.kind IS NOT 'ANW' OR NOT (
+          (json_extract(a.message,'$.code') IS '10' AND json_extract(a.message,'$.outcome') IS 'Genehmigt') OR
+          (json_extract(a.message,'$.code') IS '25' AND json_extract(a.message,'$.outcome') IS 'Genehmigung geändert' AND EXISTS (
+            SELECT 1 FROM ebz_test_replies base WHERE base.export=e.id AND base.kind='ANW'
+              AND json_extract(base.message,'$.code')='10' AND json_extract(base.message,'$.outcome')='Genehmigt'
+              AND json_extract(base.message,'$.payerId') IS json_extract(a.message,'$.payerId')
+              AND json_extract(base.message,'$.orderNumber') IS e.order_number
+              AND json_extract(base.message,'$.decided')<=json_extract(a.message,'$.decided')
+              AND (json_extract(base.message,'$.date')||json_extract(base.message,'$.time')) <=
+                (json_extract(a.message,'$.date')||json_extract(a.message,'$.time')))))
+        OR json_extract(z.message,'$.code') IS NOT '26'
+        OR json_extract(z.message,'$.outcome') IS NOT 'Genehmigung beendet'
+        OR json_extract(a.message,'$.orderNumber') IS NOT e.order_number OR json_extract(z.message,'$.orderNumber') IS NOT e.order_number
+        OR json_extract(a.message,'$.payerId') IS NOT json_extract(z.message,'$.payerId')
+        OR json_extract(a.message,'$.payerId') IS NOT json_extract(t.data,'$.oldPayerId')
+        OR json_extract(z.message,'$.ended') IS NOT json_extract(t.data,'$.endedOn')
+        OR coalesce(json_extract(a.message,'$.decided'),'')='' OR coalesce(json_extract(z.message,'$.decided'),'')=''
+        OR json_extract(a.message,'$.decided')>min(json_extract(z.message,'$.decided'),json_extract(z.message,'$.ended'))
+        OR coalesce(json_extract(a.message,'$.date'),'')='' OR coalesce(json_extract(z.message,'$.date'),'')=''
+        OR (json_extract(a.message,'$.date')||coalesce(json_extract(a.message,'$.time'),'')) >
+          (json_extract(z.message,'$.date')||coalesce(json_extract(z.message,'$.time'),''))
+        OR json_extract(t.data,'$.oldPayerId') IS json_extract(t.data,'$.receivingPayerId')
+        OR json_extract(t.data,'$.receivingPayerId') IS NOT json_extract(cv.data,'$.ik')
+        OR json_extract(t.data,'$.receivingPayerName') IS NOT json_extract(cv.data,'$.payer')
+        OR json_extract(t.data,'$.coverageFrom') IS NOT json_extract(cv.data,'$.coverageFrom')
+        OR json_extract(t.data,'$.proof') IS NOT json_extract(cv.data,'$.proof')
+        OR json_extract(t.data,'$.proofDate') IS NOT json_extract(cv.data,'$.proofDate')
+        OR json_extract(t.data,'$.proofReference') IS NOT json_extract(cv.data,'$.proofReference')
+        OR json_type(t.data,'$.synthetic') IS NOT 'true' OR json_type(t.data,'$.lastOldInstalment') IS NOT 'integer'
+        OR json_extract(t.data,'$.lastOldInstalment') NOT BETWEEN 0 AND 99
+        OR length(trim(coalesce(json_extract(t.data,'$.settlementEvidence'),''))) NOT BETWEEN 1 AND 1500
+        OR length(trim(coalesce(json_extract(t.data,'$.proofReference'),'')))=0
+        OR length(trim(coalesce(json_extract(t.data,'$.oldPayerName'),'')))=0
+        OR coalesce(json_extract(t.data,'$.proof'),'') NOT IN ('eGK extern geprüft','Ersatznachweis extern geprüft','Anderer Nachweis extern geprüft') LIMIT 1`).get();
+    assert(!invalid,'Eine KFO-Kassenwechselprüfung hat widersprüchliche Versicherungs- oder Genehmigungsbezüge.');
+    for (const row of db.prepare(`SELECT t.data,e.xml FROM ebz_kfo_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export`).iterate()) {
+      const data = JSON.parse(row.data), parties = readEbzKfoParties(row.xml);
+      assert(/^\d{9}$/.test(data.receivingPayerId) && parties.payerId === data.oldPayerId && parties.insured.Krankenkasse === data.oldPayerName &&
+        day(data.endedOn,'Ende bei der bisherigen Krankenkasse') && day(data.coverageFrom,'Beginn bei der neuen Krankenkasse') &&
+        day(data.proofDate,'Datum der Anspruchsprüfung'),
+      'Eine KFO-Kassenwechselprüfung hat widersprüchliche XML- oder Datumsangaben.');
+    }
+  }
   if (tables.has('ebz_par_transfer_reviews')) {
     const invalid = db.prepare(`SELECT t.id FROM ebz_par_transfer_reviews t
       JOIN ebz_exports e ON e.id=t.original_export JOIN ebz_test_replies a ON a.id=t.approval_reply

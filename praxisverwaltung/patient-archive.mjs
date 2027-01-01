@@ -124,6 +124,7 @@ const additional = {
   ebzParAmendments:'EBZ-Teständerungen zur Parodontitisbehandlung',
   ebzParInputs:'AIT-Zuordnung je Zahn in PAR-Testanträgen',
   parTransferReviews:'Lokale PAR-Kassenwechselprüfungen',
+  kfoTransferReviews:'Lokale KFO-Kassenwechselprüfungen',
   hkpTransferReviews:'Lokale Zahnersatz-Kassenwechselprüfungen',
   cptOrigins:'PAR-Bezugsnachweise der CPT-Testmitteilungen',
   ebzKfoEndings:'KFO-Testmitteilungen zu Abschluss und Abbruch',
@@ -679,6 +680,24 @@ function overview(archive,files) {
       'Papierursprung · Fassung ' + item.paper_version) + '</dd><dt>Folgeplan</dt><dd>' + revisionReference(item.plan,item.plan_version,
       'Folgeplan · Fassung ' + item.plan_version) + '</dd></dl></li>').join('') + '</ol>';
   }
+  function kfoTransferReviewFields(items) {
+    const displayDay = value => value ? value.split('-').reverse().join('.') : '';
+    return '<p>Lokale Prüfung mit fiktiven Daten. Die neue Krankenkasse bestätigt die Kostenübernahme und den Anspruchsbeginn gesondert.</p>' +
+      '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Ursprüngliche Antragsnummer':item.originalOrderNumber,
+      'Bisherige Krankenkasse':item.oldPayerName,'Haupt-IK der bisherigen Krankenkasse':item.oldPayerId,
+      'Von der bisherigen Krankenkasse gemeldetes Ende':displayDay(item.endedOn),
+      'Abschlagsnummer für die bisherige Krankenkasse':item.lastOldInstalment,
+      'Nachweis der Abschlagsprüfung':item.settlementEvidence,
+      'Neue Krankenkasse':item.receivingPayerName,'Haupt-IK der neuen Krankenkasse':item.receivingPayerId,
+      'Versicherungsbeginn laut neuer Fallfassung':displayDay(item.coverageFrom),'Art des Versicherungsnachweises':item.proof,
+      'Prüfdatum des Anspruchsnachweises':displayDay(item.proofDate),'Nachweisangaben':item.proofReference,
+      'Genehmigungsantwort':item.approvalReplyId,'Endeantwort':item.coverageEndReplyId,'Erfasst am':item.createdAt,
+    }) + '<dl><dt>Geprüfte KFO-Planfassung</dt><dd>' + revisionReference(item.sourcePlanId,item.sourceVersion,
+      'KFO-Plan · Fassung ' + item.sourceVersion) + '</dd><dt>Neuer KFO-Abrechnungsfall</dt><dd>' +
+      revisionReference(item.receivingCaseId,item.receivingCaseVersion,'Neuer Fall · Fassung ' + item.receivingCaseVersion) +
+      '</dd></dl></li>').join('') + '</ol>';
+  }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],['tooth',toothFields],
@@ -763,6 +782,7 @@ function overview(archive,files) {
         key === 'ebzKfoPaperNotices' ? kfoCourseFields(archive[key]) :
         key === 'ebzKfoPaperEndings' ? kfoPaperEndingFields(archive[key]) :
         key === 'ebzKfoPaperFollowups' ? kfoPaperFollowupFields(archive[key]) :
+        key === 'kfoTransferReviews' ? kfoTransferReviewFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +

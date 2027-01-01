@@ -22,7 +22,7 @@ import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { buildEbzTestPmb } from './ebz-pmb.mjs';
 import { buildEbzTestKfo,prepareKfoPlan } from './ebz-kfo.mjs';
 import { buildEbzTestKfoNotice,kfoAdditionalServiceCatalog } from './ebz-kfo-notice.mjs';
-import { bemaCatalog,gkvCase,gkvService,coverageIssues,duplicateKey,quarterId,quarterOf,
+import { bemaCatalog,gkvCase,gkvService,coverageTypes,coverageIssues,duplicateKey,quarterId,quarterOf,
   isPsiService,psiQuarterConflict,nextPsiQuarter } from './bema.mjs';
 import { gkvSubmissionActions,gkvSubmissionState } from './gkv-submission-history.mjs';
 import { eebCasePeriod,eebCheckInUrl,eebOriginalFilename,eebUploadLimit,readEebBundle } from './eeb.mjs';
@@ -1773,6 +1773,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
     const parTransferReviews = all(parTransferReviewRows + ` JOIN records x ON x.id=t.plan
       WHERE x.patient=? ORDER BY t.created,t.id`,patient.id).map(parseParTransferReview);
+    const kfoTransferReviews = all(kfoTransferReviewRows + ` JOIN records x ON x.id=t.source_plan
+      WHERE x.patient=? ORDER BY t.created,t.rowid`,patient.id).map(parseKfoTransferReview);
     const hkpTransferReviews = all(hkpTransferReviewRows + ` JOIN records x ON x.id=t.plan
       WHERE x.patient=? ORDER BY t.created,t.id`,patient.id).map(parseHkpTransferReview);
     const eebDocuments = all(`SELECT e.id,e.imported_at,e.data,a.name AS imported_by FROM eeb_test_documents e
@@ -1856,7 +1858,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE f.patient=? ORDER BY f.batch,f.line`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,ebzKfoEndings,ebzKfoResumptions,ebzKfoCourseNotices,
-      ebzKfoPaperNotices,ebzKfoPaperEndings,ebzKfoPaperFollowups,pmbBases,pmbAmendments,parTransferReviews,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsLabFiles,
+      ebzKfoPaperNotices,ebzKfoPaperEndings,ebzKfoPaperFollowups,pmbBases,pmbAmendments,parTransferReviews,kfoTransferReviews,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsLabFiles,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -10484,6 +10486,103 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Der Beginn der KFO-Regelbehandlung muss vor dem 18. Geburtstag liegen.',422);
   }
   const kfoApprovalActive = answer => ['Genehmigt','Genehmigung geändert'].includes(answer?.outcome);
+  const kfoTransferReviewRows = `SELECT t.*,e.order_number,a.name AS actor_name
+    FROM ebz_kfo_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export JOIN accounts a ON a.id=t.actor`;
+  function parseKfoTransferReview(row) {
+    return {...JSON.parse(row.data),id:row.id,sourcePlanId:row.source_plan,sourceVersion:row.source_version,
+      originalId:row.original_export,originalOrderNumber:row.order_number,approvalReplyId:row.approval_reply,
+      coverageEndReplyId:row.coverage_end_reply,receivingCaseId:row.receiving_case,receivingCaseVersion:row.receiving_version,
+      createdAt:row.created,actor:row.actor_name};
+  }
+  function kfoTransferDecisions(exportId) {
+    // Same effective message ordering as latestTestAnswer, including out-of-order imports.
+    const replies = all(`SELECT id,message FROM ebz_test_replies WHERE export=? AND kind='ANW'
+      ORDER BY json_extract(message,'$.date') DESC,json_extract(message,'$.time') DESC,imported_at DESC,rowid DESC`,exportId)
+      .map(row => ({id:row.id,...JSON.parse(row.message)}));
+    const [termination,approval] = replies;
+    if (termination?.code !== '26' || !termination.ended || !kfoApprovalActive(approval) ||
+      approval.payerId !== termination.payerId || approval.decided > termination.decided ||
+      approval.decided > termination.ended) return null;
+    const baseline = replies.slice(1).find(answer => answer.code !== '25');
+    return baseline?.code === '10' && baseline.outcome === 'Genehmigt' && baseline.payerId === approval.payerId &&
+      baseline.decided <= approval.decided ? {termination,approval} : null;
+  }
+  function kfoTransferBasis(exportId) {
+    const source = get(`SELECT e.id,e.plan,e.plan_version,e.order_number,e.xml,r.patient,v.data
+      FROM ebz_exports e JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
+      JOIN records r ON r.id=e.plan WHERE e.id=? AND e.message_type='KFO' AND r.kind='kfoplan'`,exportId);
+    if (!source) return null;
+    const decisions = kfoTransferDecisions(source.id);
+    if (!decisions) return null;
+    const {caseId,followup} = JSON.parse(source.data);
+    const {payerId,insured} = readEbzKfoParties(source.xml);
+    if (decisions.termination.payerId !== payerId) return null;
+    const rootId = followup?.originalId || source.id;
+    const ending = followup?.originType === 'paper' ? kfoPaperState(rootId) : kfoNoticeState(rootId);
+    if (ending.activeEnding) return null;
+    const related = all(`SELECT e.id,e.plan FROM ebz_exports e JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
+      JOIN records r ON r.id=e.plan WHERE r.patient=? AND r.kind='kfoplan' AND e.message_type='KFO' AND e.id<>?
+      AND json_extract(v.data,'$.caseId')=? AND (e.plan=? OR
+        coalesce(json_extract(v.data,'$.followup.basisId'),json_extract(v.data,'$.followup.originalId'))=? OR
+        (? IS NOT NULL AND coalesce(json_extract(v.data,'$.followup.basisId'),json_extract(v.data,'$.followup.originalId'))=?))`,
+    source.patient,source.id,caseId,source.plan,source.id,followup?.originalId ?? null,followup?.basisId ?? followup?.originalId ?? null);
+    const relatedByPlan = Map.groupBy(related,row => row.plan);
+    for (const [plan,exports] of relatedByPlan) {
+      const competing = new Set(exports.map(row => row.id));
+      if (ebzCaseTestHistory(plan,'KFO').some(row => competing.has(row.id) &&
+        ((row.answer && row.answer.outcome !== 'Abgelehnt') ||
+          (!row.answer && row.dispatch && !row.technical_rejection)))) return null;
+    }
+    return {source,caseId,oldPayerId:payerId,oldPayerName:insured.Krankenkasse,...decisions};
+  }
+  function kfoTransferReceivingCases(basis) {
+    return all(`SELECT id,version,data FROM current_records WHERE patient=? AND kind='gkvcase' AND id<>?
+      AND json_extract(data,'$.department')='KFO' ORDER BY json_extract(data,'$.quarter') DESC,id`,basis.source.patient,basis.caseId)
+      .map(parseRecord)
+      .filter(({data}) => coverageTypes.slice(1).includes(data.proof) && data.proofDate && data.proofReference &&
+        data.coverageFrom && data.member && /^\d{9}$/.test(data.ik) && data.ik !== basis.oldPayerId)
+      .map(({id,version,data:{title,quarter,payer,ik,proof,proofDate,proofReference,coverageFrom}}) =>
+        ({id,version,title,quarter,payer,ik,proof,proofDate,proofReference,coverageFrom}));
+  }
+  function kfoTransferCandidate(basis) {
+    if (!basis) return null;
+    const {source,approval,termination,oldPayerId,oldPayerName} = basis;
+    return {originalId:source.id,originalOrderNumber:source.order_number,sourcePlanId:source.plan,sourceVersion:source.plan_version,
+      approvalReplyId:approval.id,approvedOn:approval.decided,coverageEndReplyId:termination.id,endedOn:termination.ended,
+      oldPayerId,oldPayerName,receivingCases:kfoTransferReceivingCases(basis)};
+  }
+  route('POST', /^\/api\/ebz\/kfo-transfer-review\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.synthetic === true,'Bestätigen Sie den lokalen KFO-Testprüfvermerk.');
+    check(Number.isInteger(input.lastOldInstalment) && input.lastOldInstalment >= 0 && input.lastOldInstalment <= 99,
+      'Geben Sie die Abschlagsnummer für die bisherige Krankenkasse als ganze Zahl von 0 bis 99 an.');
+    const settlementEvidence = field(input.settlementEvidence,'Beleg zur Abschlagsangabe',1500,true);
+    return transaction(db,() => {
+      const basis = kfoTransferBasis(match[1]);
+      check(basis && basis.approval.id === input.approvalReplyId && basis.termination.id === input.coverageEndReplyId,
+        'Die wirksame Genehmigung oder die Endemeldung hat sich geändert. Öffnen Sie den EBZ-Vorgang erneut.',409);
+      recordAccess(account,basis.source.plan);
+      const receiving = kfoTransferReceivingCases(basis).find(row =>
+        row.id === input.receivingCaseId && row.version === input.receivingCaseVersion);
+      check(receiving,'Wählen Sie den aktuellen KFO-Fall dieser Patientenakte mit geprüftem Nachweis der neuen Krankenkasse.',409);
+      const data = JSON.stringify({oldPayerId:basis.oldPayerId,oldPayerName:basis.oldPayerName,endedOn:basis.termination.ended,
+        receivingPayerId:receiving.ik,receivingPayerName:receiving.payer,coverageFrom:receiving.coverageFrom,
+        proof:receiving.proof,proofDate:receiving.proofDate,proofReference:receiving.proofReference,
+        lastOldInstalment:input.lastOldInstalment,settlementEvidence,synthetic:true});
+      const {source,approval,termination} = basis;
+      const existing = get(`SELECT id FROM ebz_kfo_transfer_reviews WHERE original_export=? AND approval_reply=?
+        AND coverage_end_reply=? AND receiving_case=? AND receiving_version=? AND data=?`,
+      source.id,approval.id,termination.id,receiving.id,receiving.version,data);
+      if (existing) return {id:existing.id,existing:true};
+      const id = randomUUID();
+      run(`INSERT INTO ebz_kfo_transfer_reviews
+        (id,source_plan,source_version,original_export,approval_reply,coverage_end_reply,receiving_case,receiving_version,created,actor,data)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      id,source.plan,source.plan_version,source.id,approval.id,termination.id,receiving.id,receiving.version,now(),account.id,data);
+      audit(account.id,'ebz.kfo.transfer-review.create',id);
+      return {id,existing:false};
+    });
+  });
   function kfoApprovedPlan(billingCase,id,originalId = null) {
     const application = get(`SELECT e.id,e.plan,e.plan_version,e.order_number,e.xml,v.data
       FROM ebz_exports e JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
@@ -11724,6 +11823,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const kbBasis = kbCase ? ebzKbPredecessor(entry.plan,entry.area) : null;
     const kbAmendmentDate = kbBasis?.id === entry.id ? kbBasis.effective : null;
     const kbInput = kbCase ? readEbzKbApplication(get('SELECT xml FROM ebz_exports WHERE id=?',entry.id).xml).input : null;
+    const kfoCaseApplication = entry.message_type === 'KFO';
+    const kfoTransferCandidateValue = kfoCaseApplication ? kfoTransferCandidate(kfoTransferBasis(entry.id)) : null;
+    const kfoTransferReviews = kfoCaseApplication ? all(kfoTransferReviewRows + ' WHERE t.original_export=? ORDER BY t.created DESC,t.rowid DESC',
+      entry.id).map(parseKfoTransferReview) : [];
     const parCase = entry.message_type === 'PAR';
     const parAmendment = parCase ? get(ebzParAmendmentLinks + ' WHERE m.amendment=?',entry.id) || null : null;
     const parBasis = parCase ? parTestState(entry.plan).basis : null;
@@ -11818,7 +11921,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,amendmentDispatchProblem,
       kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
-      parTransferCandidate,parTransferReviews,hkpTransferCandidate,hkpTransferReviews,
+      kfoTransferCandidate:kfoTransferCandidateValue,kfoTransferReviews,parTransferCandidate,parTransferReviews,
+      hkpTransferCandidate,hkpTransferReviews,
       cptOrigin:cptOrigin || null,canAmendCpt:Boolean(cptAmendmentDate),cptAmendmentDate,cptInput,kfoEnding,kfoCourse,pmbBasis:pmbBasis || null,
       pmbAmendment,canAmendPmb:Boolean(pmbAmendmentDate),pmbAmendmentDate,pmbAmendmentUntil:pmbState?.coverageUntil || null,pmbInput,
       hkpExtensionProblem:hkpPeriod?.problem || null,hkpNoticeDispatchProblem,hkpCurrentVersion:currentHkp?.version || null,

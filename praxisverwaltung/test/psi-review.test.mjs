@@ -21,6 +21,15 @@ test('PSI chronology does not infer a same-day order without both times',() => {
   assert.equal(psiPrevious([exam('2026-11-30'),undatedTime,timed],timed),null);
 });
 
+test('PSI chronology does not pair examinations within the repeated Berlin hour',() => {
+  const first = exam('2026-10-25','02:10');
+  const second = exam('2026-10-25','02:50');
+  const later = exam('2026-10-25','03:00');
+  assert.equal(psiBefore(first.data,second.data),false);
+  assert.equal(psiPrevious([first,second],later),null);
+  assert.equal(psiBefore(second.data,later.data),true);
+});
+
 test('PSI youth method and substitute documentation follow age on examination date',() => {
   const birth = '2009-01-02';
   assert.equal(psiMethod(birth,'2027-01-01'),'Indexzähne');

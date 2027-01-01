@@ -1,4 +1,4 @@
-import {berlinOccurrences} from '../berlin-time.mjs';
+import {berlinDocumentedBefore} from '../berlin-time.mjs';
 
 export const permanentArches = [
   ['18','17','16','15','14','13','12','11','21','22','23','24','25','26','27','28'],
@@ -73,12 +73,7 @@ export function dentalSnapshot(records,date) {
   }
   return new Map([...latestDay].map(([tooth,rows]) => {
     const [first,second] = rows;
-    let unique = !second;
-    if (second && rows.every(row => row.data.examinationTime)) {
-      const latestTimes = berlinOccurrences(first.data.date,first.data.examinationTime);
-      const nextTimes = berlinOccurrences(second.data.date,second.data.examinationTime);
-      unique = latestTimes.length > 0 && nextTimes.length > 0 && Math.min(...latestTimes) > Math.max(...nextTimes);
-    }
+    const unique = !second || (rows.every(row => row.data.examinationTime) && berlinDocumentedBefore(second.data,first.data));
     return [tooth,unique ? {row:first,alternatives:[]} : {row:null,alternatives:rows}];
   }));
 }

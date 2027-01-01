@@ -5493,14 +5493,17 @@ async function psiBillingForm(id) {
     return () => gkvServiceForm(caseId,null,row).catch(displayError);
   });
 }
-let psiFormRequest = 0;
 async function psiForm(id,patient) {
-  const request = ++psiFormRequest;
-  const route = routeVersion;
-  const row = id ? await api('/records/' + id) : null;
+  const context = clinicalRecordFormContext();
+  let row;
+  try { row = id ? await api('/records/' + id) : null; }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const patientId = row?.patient || patient;
-  const person = await api('/patients/' + patientId);
-  if (request !== psiFormRequest || route !== routeVersion || dialog.open) return;
+  let person;
+  try { person = await api('/patients/' + patientId); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const birth = person.details.birth;
   const d = row?.data || {};
   const items = new Map((d.sextants || []).map(entry => [entry.id,entry]));
@@ -5514,16 +5517,17 @@ async function psiForm(id,patient) {
       area('note-' + key,'Anmerkung ' + key,existing.note,false)) + '</fieldset>';
   }).join('');
   modal(id ? 'PSI-Erhebung berichtigen' : 'PSI erfassen',
-    grid(input('date','Untersuchungsdatum',d.date || state.today,'date',true) + input('examinationTime','Uhrzeit',d.examinationTime,'time') +
+    patientFormIdentity(person) + grid(input('date','Untersuchungsdatum',d.date || state.today,'date',true) + input('examinationTime','Uhrzeit',d.examinationTime,'time') +
       input('clinician','Untersuchende Person',d.clinician || state.account.name,'text',true)) + psiChart(d.sextants || [],true) +
     '<p class="panel-copy" data-psi-method></p><div class="psi-result-grid">' + fields + '</div>' +
     grid(area('assessment','Fachliche Einordnung und weiteres Vorgehen',d.assessment,false) +
       (row ? area('correction','Grund der Berichtigung','') : '')),'PSI speichern',async form => {
+    context.checkView();
     const values = serialize(form);
     const result = await api('/records/' + (id || 'psi'),id ? 'PUT' : 'POST',
       {...values,patient:patientId,version:row?.version,sextants:readPsiForm(form)});
     success('PSI-Erhebung gespeichert.');
-    return () => id ? render() : go('record/' + result.id);
+    if (context.onOriginalView(form)) return () => id ? render() : go('record/' + result.id);
   });
   const form = dialog.querySelector('form');
   const chart = form.querySelector('[data-psi-editor-chart]');

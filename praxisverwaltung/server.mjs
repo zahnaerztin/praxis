@@ -1305,6 +1305,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function normalizePsi(input,patient) {
     const data = preparePsi(input,readPatient(patient).details.birth);
     validateRecordedTime(data.date,data.examinationTime);
+    check(!data.examinationTime || Number.isFinite(berlinInstant(data.date,data.examinationTime)),
+      'Diese Untersuchungsuhrzeit gibt es am gewählten Datum in der Berliner Zeitzone nicht.');
     return data;
   }
   function normalizeUptApproval(input,patient,current) {

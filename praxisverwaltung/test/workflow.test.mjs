@@ -2027,6 +2027,8 @@ test('PSI preserves sextants, the youth method and the association of written in
     assessment:'Fiktive fachliche Einordnung'};
   await office('records/psi',input,403);
   await admin('records/psi',{...input,date:'2027-01-01'},400);
+  const skippedTime = {...input,date:'2026-03-29',examinationTime:'02:30'};
+  await admin('records/psi',skippedTime,400);
   await admin('records/psi',{...input,sextants:[...sextants.slice(0,5),sextants[0]]},400);
   await admin('records/psi',{...input,sextants:sextants.map(entry => entry.code === 'X' ? {...entry,anomaly:true} : entry)},400);
   const partial = {...input,sextants:sextants.map(entry => entry.id === 'S3' ? {...entry,code:'NE',note:''} : entry)};
@@ -2036,6 +2038,8 @@ test('PSI preserves sextants, the youth method and the association of written in
   assert.equal(incomplete.data.complete,false);
   await admin('psi/' + incomplete.id + '/information',{version:incomplete.version,confirmed:true},409);
   const assessment = await admin('records/psi',input);
+  await admin('records/' + assessment.id,{...skippedTime,version:assessment.version,correction:'Fiktive Berichtigung'},400,'PUT');
+  assert.equal((await admin('records/' + assessment.id)).version,assessment.version);
   assert.equal(assessment.data.method,'Sextanten');
   assert.equal(assessment.data.sextants[0].code,'0');
   assert.equal(assessment.data.sextants[1].anomaly,true);

@@ -1,3 +1,5 @@
+import {berlinDocumentedBefore} from '../berlin-time.mjs';
+
 export const psiSextants = [
   {id:'S1',label:'Oberkiefer rechts',teeth:['17','16','15','14'],indexTooth:'16',alternatives:['15','17']},
   {id:'S2',label:'Oberkiefer vorne',teeth:['13','12','11','21','22','23'],indexTooth:'11',alternatives:['12','21']},
@@ -21,10 +23,7 @@ export function psiMethod(birth,date) {
   return age < 18 ? 'Indexzähne' : 'Sextanten';
 }
 
-export function psiBefore(older,newer) {
-  return older.date < newer.date || (older.date === newer.date && Boolean(older.examinationTime) &&
-    Boolean(newer.examinationTime) && older.examinationTime < newer.examinationTime);
-}
+export const psiBefore = berlinDocumentedBefore;
 
 export function psiPrevious(rows,current) {
   const ambiguousSameDay = rows.some(row => row !== current && (!row.id || row.id !== current.id) &&

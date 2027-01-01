@@ -20,3 +20,11 @@ export function berlinInstant(date,at) {
   // An appointment during the repeated hour starts at its first occurrence.
   return matches.length ? Math.min(...matches) : undefined;
 }
+
+export function berlinDocumentedBefore(older,newer) {
+  if (older.date !== newer.date) return older.date < newer.date;
+  if (!older.examinationTime || !newer.examinationTime) return false;
+  const first = berlinOccurrences(older.date,older.examinationTime);
+  const second = berlinOccurrences(newer.date,newer.examinationTime);
+  return first.length > 0 && second.length > 0 && Math.max(...first) < Math.min(...second);
+}

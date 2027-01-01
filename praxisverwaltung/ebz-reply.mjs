@@ -251,7 +251,8 @@ const swsArchiveVersions = {
 const swsEnvelopeNamespaces = [...new Set(Object.values(swsArchiveVersions).map(({common}) =>
   'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/' + common))];
 const messageNamespace = (message,version) => 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + message + '/' + version;
-const swsArchiveTypes = {par:['PAR','UPT','PMB'],ze:['ZER'],kfo:['KFO']};
+const swsArchiveTypes = {par:['PAR','UPT','PMB'],ze:['ZER'],kfo:['KFO'],kbr:['KBR'],kgl:['KGL']};
+const swsArchiveProcedures = {ze:'ZE',kfo:'KF',kbr:'KB',kgl:'KG'};
 
 // Archive identification checks the envelope and patient association. The
 // original bytes remain the evidence and no decision is inferred from them.
@@ -307,7 +308,7 @@ function readSwsEbz(bytes,family) {
   const matchingParProcedure = ['PA','UP','PM'].includes(procedure) &&
     (type !== 'PAR' || procedure === 'PA') && (type !== 'UPT' || procedure === 'UP') &&
     (type !== 'PMB' || procedure === 'PM') && (type !== 'MIT' || ['PA','PM'].includes(procedure));
-  check(family === 'par' ? matchingParProcedure : procedure === (family === 'ze' ? 'ZE' : 'KF'),
+  check(family === 'par' ? matchingParProcedure : procedure === swsArchiveProcedures[family],
     'Die Antrags- oder Mitteilungsnummer passt nicht zur Planart oder zum EBZ-Nachrichtentyp.');
   if (type === 'ANW' || type === 'FEH') return {type,orderNumber,procedure,mode,fileType};
   const parties = readEbzApplicationParties(root,metadata,versions);
@@ -323,6 +324,8 @@ function readSwsEbz(bytes,family) {
 export const readSwsParEbz = bytes => readSwsEbz(bytes,'par');
 export const readSwsProstheticEbz = bytes => readSwsEbz(bytes,'ze');
 export const readSwsKfoEbz = bytes => readSwsEbz(bytes,'kfo');
+export const readSwsKbrEbz = bytes => readSwsEbz(bytes,'kbr');
+export const readSwsKglEbz = bytes => readSwsEbz(bytes,'kgl');
 
 export function readEbzTestExportHeader(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);

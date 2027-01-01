@@ -55,3 +55,11 @@ export function swsKfoEbzReference({recordType,fields}) {
   if (recordType !== 'F100' || fields[2] === '2') return undefined;
   return swsEbzReference(fields,/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/);
 }
+
+export function swsKbrEbzReference({recordType,fields}) {
+  return recordType === 'W100' ? swsEbzReference(fields,/^(?:0\d{12}|(?:21|26)\d{11})KB[A-Za-z0-9]{15}$/) : undefined;
+}
+
+export function swsKglEbzReference({recordType,fields}) {
+  return recordType === 'U100' ? swsEbzReference(fields,/^(?:0\d{12}|(?:21|26)\d{11})KG[A-Za-z0-9]{15}$/) : undefined;
+}

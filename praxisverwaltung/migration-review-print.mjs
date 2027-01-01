@@ -12,6 +12,7 @@ const archival = [
   ['prosthetic','Archivierte Zahnersatzpläne'],['ebzFiles','Archivierte EBZ-Dateien'],
   ['zeEbzFiles','Archivierte EBZ-Dateien zum Zahnersatz'],
   ['kfoEbzFiles','Archivierte KFO-EBZ-Dateien'],
+  ['kbrEbzFiles','Archivierte EBZ-Dateien zum Kieferbruch'],['kglEbzFiles','Archivierte EBZ-Dateien zum Kiefergelenk'],
   ['labFiles','Archivierte Fremdlaborbelege'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
   ['linkedOpening','SWS-zugeordnete Anfangssalden','euro'],
 ];

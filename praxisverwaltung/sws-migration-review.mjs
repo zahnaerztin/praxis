@@ -17,12 +17,14 @@ export function swsBatchCounts(events) {
   return counts;
 }
 
-export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles,zeEbzFiles,kfoEbzFiles},{prosthetic,kfo,jaw} = {}) {
+export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles,zeEbzFiles,kfoEbzFiles,kbrEbzFiles,kglEbzFiles},{prosthetic,kfo,jaw} = {}) {
   const totals = {batches:batches.length,services:0,findings:0,psi:0,par:0,invoiceRows:0,
     ebzFiles:ebzFiles.length,linkedReceivables:receivables.length,linkedOpening:0};
   if (Array.isArray(labFiles)) totals.labFiles = labFiles.length;
   if (Array.isArray(zeEbzFiles)) totals.zeEbzFiles = zeEbzFiles.length;
   if (Array.isArray(kfoEbzFiles)) totals.kfoEbzFiles = kfoEbzFiles.length;
+  if (Array.isArray(kbrEbzFiles)) totals.kbrEbzFiles = kbrEbzFiles.length;
+  if (Array.isArray(kglEbzFiles)) totals.kglEbzFiles = kglEbzFiles.length;
   const extraKeys = [...(prosthetic ? ['prosthetic'] : []),...(kfo ? kfoCountKeys : []),...(jaw ? jawCountKeys : [])];
   for (const key of extraKeys) totals[key] = 0;
   const keys = [...countKeys,...extraKeys];
@@ -59,8 +61,10 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
     ...(includesJaw ? jawCountKeys : [])];
   if (includesLabFiles) verify(Array.isArray(archive.labFiles));
   const ebzArchives = [
-    {key:'zeEbzFiles',table:'sws_prosthetic_ebz_files',planType:'Z001',children:'prostheticRecords',recordType:'Z100'},
-    {key:'kfoEbzFiles',table:'sws_kfo_ebz_files',planType:'F002',children:'kfoRecords',recordType:'F100'},
+    {key:'zeEbzFiles',table:'sws_prosthetic_ebz_files',planType:'Z001',children:'prostheticRecords',recordType:'Z100',procedure:'ZE'},
+    {key:'kfoEbzFiles',table:'sws_kfo_ebz_files',planType:'F002',children:'kfoRecords',recordType:'F100',procedure:'KF'},
+    {key:'kbrEbzFiles',table:'sws_jaw_ebz_files',planType:'W001',children:'jawRecords',recordType:'W100',procedure:'KB'},
+    {key:'kglEbzFiles',table:'sws_jaw_ebz_files',planType:'U001',children:'jawRecords',recordType:'U100',procedure:'KG'},
   ].filter(({key}) => Object.hasOwn(archive,key));
   for (const {key} of ebzArchives) verify(Array.isArray(archive[key]));
   if (includesLabFiles || ebzArchives.length) verify(archive.batches.length + archive.ebzFiles.length +
@@ -124,9 +128,9 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
       source.data.events.some(event => event.recordType === undefined && Array.isArray(event.supplements) &&
         event.supplements.some(row => row.recordType === 'L003' && row.line === evidence.line)));
   }
-  for (const {key,table,planType,children,recordType} of ebzArchives) {
+  for (const {key,table,planType,children,recordType,procedure} of ebzArchives) {
     verify(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table));
-    const archivedFile = db.prepare(`SELECT digest,mode,uploaded FROM ${table} WHERE batch=? AND line=?`);
+    const archivedFile = db.prepare(`SELECT digest,mode,uploaded FROM ${table} WHERE batch=? AND line=? AND substr(order_number,14,2)=?`);
     const seen = new Set();
     for (const evidence of archive[key]) {
       verify(isObject(evidence) && nonempty(evidence.patient) && nonempty(evidence.batch) &&
@@ -136,7 +140,7 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
       verify(!seen.has(sourceKey));
       seen.add(sourceKey);
       const source = readHistory(evidence.batch,evidence.patient);
-      const stored = archivedFile.get(evidence.batch,evidence.line);
+      const stored = archivedFile.get(evidence.batch,evidence.line,procedure);
       verify(stored && stored.uploaded === evidence.timestamp && stored.digest === evidence.digest && stored.mode === evidence.mode &&
         source.data.events.some(event => event.recordType === planType && Array.isArray(event[children]) &&
           event[children].some(row => row.recordType === recordType && row.line === evidence.line)));

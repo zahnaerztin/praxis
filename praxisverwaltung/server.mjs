@@ -16,7 +16,7 @@ import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
-import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply,readSwsKfoEbz,readSwsParEbz,readSwsProstheticEbz } from './ebz-reply.mjs';
+import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply,readSwsKbrEbz,readSwsKfoEbz,readSwsKglEbz,readSwsParEbz,readSwsProstheticEbz } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { buildEbzTestPmb } from './ebz-pmb.mjs';
@@ -64,7 +64,7 @@ import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invo
 import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
 import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsSourceLimit } from './sws-patient-import.mjs';
-import { swsKfoEbzReference,swsParEbzReference,swsParMeasurement,swsProstheticEbzReference } from './sws-par.mjs';
+import { swsKbrEbzReference,swsKfoEbzReference,swsKglEbzReference,swsParEbzReference,swsParMeasurement,swsProstheticEbzReference } from './sws-par.mjs';
 import { readSwsLabIdentity,swsLabReference,verifySwsLabInvoice } from './sws-labor.mjs';
 import { swsInvoiceDetails,swsReceivableAmounts } from './sws-invoices.mjs';
 import { swsMigrationTotals } from './sws-migration-review.mjs';
@@ -1875,13 +1875,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const swsKfoEbzFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.type,f.mode,f.filename,f.digest,
       f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_kfo_ebz_files f
       JOIN records r ON r.id=f.batch JOIN accounts a ON a.id=f.author WHERE r.patient=? ORDER BY f.batch,f.line`,patient.id);
+    const swsJawEbzFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.type,f.mode,f.filename,f.digest,
+      f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_jaw_ebz_files f
+      JOIN records r ON r.id=f.batch JOIN accounts a ON a.id=f.author WHERE r.patient=? ORDER BY f.batch,f.line`,patient.id);
     const swsLabFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.filename,f.digest,
       f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_lab_files f
       JOIN records r ON r.id=f.batch AND r.patient=f.patient JOIN accounts a ON a.id=f.author
       WHERE f.patient=? ORDER BY f.batch,f.line`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,ebzKfoEndings,ebzKfoResumptions,ebzKfoCourseNotices,
-      ebzKfoPaperNotices,ebzKfoPaperEndings,ebzKfoPaperFollowups,pmbBases,pmbAmendments,parTransferReviews,kfoTransferReviews,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsKfoEbzFiles,swsLabFiles,
+      ebzKfoPaperNotices,ebzKfoPaperEndings,ebzKfoPaperFollowups,pmbBases,pmbAmendments,parTransferReviews,kfoTransferReviews,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsKfoEbzFiles,swsJawEbzFiles,swsLabFiles,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,radiographIdentityReviews,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -2038,6 +2041,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       entry.filename,entry.batch,'sws_prosthetic_ebz_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
     for (const entry of data.swsKfoEbzFiles) files.push(versioned(1,'SWS-EBZ/' + entry.batch + '/' + entry.line + '.xml',
       entry.filename,entry.batch,'sws_kfo_ebz_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
+    for (const entry of data.swsJawEbzFiles) files.push(versioned(1,'SWS-EBZ/' + entry.batch + '/' + entry.line + '.xml',
+      entry.filename,entry.batch,'sws_jaw_ebz_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
     for (const entry of data.swsLabFiles) files.push(versioned(1,'SWS-FLAB/' + entry.batch + '/' + entry.line + '.xml',
       entry.filename,entry.batch,'sws_lab_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
     for (const [entries,links,folder,label,table] of [
@@ -2778,7 +2783,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       reference:swsProstheticEbzReference,action:'sws.ze.ebz',planLabel:'Zahnersatzplan'},
     'kfo-ebz':{table:'sws_kfo_ebz_files',planType:'F002',childKey:'kfoRecords',sourceType:'F100',reader:readSwsKfoEbz,
       reference:swsKfoEbzReference,action:'sws.kfo.ebz',planLabel:'KFO-Plan'},
+    'kbr-ebz':{table:'sws_jaw_ebz_files',planType:'W001',childKey:'jawRecords',sourceType:'W100',reader:readSwsKbrEbz,
+      reference:swsKbrEbzReference,action:'sws.kbr.ebz',planLabel:'Kieferbruchplan'},
+    'kgl-ebz':{table:'sws_jaw_ebz_files',planType:'U001',childKey:'jawRecords',sourceType:'U100',reader:readSwsKglEbz,
+      reference:swsKglEbzReference,action:'sws.kgl.ebz',planLabel:'Kiefergelenkplan'},
   };
+  const swsEbzTables = [...new Set(Object.values(swsEbzArchives).map(archive => archive.table))];
   const swsEbzSummary = table => `SELECT line,digest,length(xml) AS size,type,mode,uploaded FROM ${table} WHERE batch=?`;
   const swsInvoiceKey = id => /^\d+$/.test(id || '') ? id.replace(/^0+(?=\d)/,'') : '';
   function swsInvoiceOccurrences(events,event,fields) {
@@ -2822,7 +2832,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           ...(kfoContext ? {kfoContext:source(kfoContext)} : {})};
       }
       if (event.recordType === 'W001' || event.recordType === 'U001') return {...event,planFields:fields,
-        jawRecords:jawRecords.map(({recordType,fields,line}) => ({recordType,fields,line}))};
+        jawRecords:jawRecords.map(({recordType,fields,line}) => ({recordType,fields,line,
+          ebzReference:event.recordType === 'W001' ? swsKbrEbzReference({recordType,fields}) : swsKglEbzReference({recordType,fields}),
+          ebzFile:ebzFiles.get(line)}))};
       if (event.recordType === 'R001') return {...event,invoice:swsInvoiceView(event,fields,swsInvoiceOccurrences(events,event,fields)),invoiceFields:fields,
         ...(invoicePlan ? {invoicePlan:{recordType:invoicePlan.recordType,line:invoicePlan.line,fields:invoicePlan.fields}} : {})};
       return event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields),
@@ -2949,7 +2961,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(index >= 0,'Die Zeile gehört nicht zu diesem Verlauf.',404);
       pageNumber = Math.floor(index / swsHistoryPageSize) + 1;
     }
-    const ebzFiles = new Map(Object.values(swsEbzArchives).flatMap(({table}) =>
+    const ebzFiles = new Map(swsEbzTables.flatMap(table =>
       all(swsEbzSummary(table),row.id).map(({line,...file}) => [line,file])));
     const labFiles = new Map(all(`SELECT order_number AS orderNumber,digest,length(xml) AS size,uploaded
       FROM sws_lab_files WHERE patient=?`,row.patient).map(({orderNumber,...file}) => [orderNumber,file]));
@@ -3007,7 +3019,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       },
     };
   }
-  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/(ebz|ze-ebz|kfo-ebz)\/(\d+)(\/preview)?$/, ['admin'],
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/(ebz|ze-ebz|kfo-ebz|kbr-ebz|kgl-ebz)\/(\d+)(\/preview)?$/, ['admin'],
     async ({req,account,match,url,token:session}) => {
     const {row,plan,line,reference,archive} = swsEbzSource(account,match);
     const {table,sourceType,action} = archive;
@@ -3042,7 +3054,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Patientendaten der EBZ-Datei stimmen nicht mit dieser Akte überein.',409);
       } else {
         check(get(`SELECT 1 FROM ${table} WHERE batch=? AND line>? AND line<=? AND order_number=? AND mode=?
-          AND type IN ('PAR','UPT','PMB','ZER','KFO','MIT') LIMIT 1`,row.id,plan.line,plan[archive.childKey].at(-1).line,evidence.orderNumber,evidence.mode),
+          AND type IN ('PAR','UPT','PMB','ZER','KFO','KBR','KGL','MIT') LIMIT 1`,row.id,plan.line,plan[archive.childKey].at(-1).line,evidence.orderNumber,evidence.mode),
         'Archivieren Sie zuerst die zugehörige Ausgangsdatei in diesem ' + archive.planLabel + '.',409);
       }
       const target = row.id + ':' + line + ':' + digest;
@@ -3057,7 +3069,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return {...result,uploaded};
     });
   });
-  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/(ebz|ze-ebz|kfo-ebz)\/(\d+)$/, clinicalRoles, ({res,account,match}) => {
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/(ebz|ze-ebz|kfo-ebz|kbr-ebz|kgl-ebz)\/(\d+)$/, clinicalRoles, ({res,account,match}) => {
     const {row,line,reference,archive} = swsEbzSource(account,match);
     const file = get(`SELECT xml,digest FROM ${archive.table} WHERE batch=? AND line=?`,row.id,line);
     check(file,'Die EBZ-Originaldatei ist noch nicht archiviert.',404);
@@ -8687,6 +8699,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const kfoEbzFiles = all(`SELECT r.patient,f.batch,f.line,f.uploaded AS timestamp,f.digest,f.mode
       FROM sws_kfo_ebz_files f JOIN records r ON r.id=f.batch
       WHERE f.uploaded>=? AND f.uploaded<? ORDER BY f.uploaded,f.batch,f.line LIMIT 25001`,start,end);
+    const jawEbzFiles = procedure => all(`SELECT r.patient,f.batch,f.line,f.uploaded AS timestamp,f.digest,f.mode
+      FROM sws_jaw_ebz_files f JOIN records r ON r.id=f.batch
+      WHERE f.uploaded>=? AND f.uploaded<? AND substr(f.order_number,14,2)=?
+      ORDER BY f.uploaded,f.batch,f.line LIMIT 25001`,start,end,procedure);
+    const kbrEbzFiles = jawEbzFiles('KB'), kglEbzFiles = jawEbzFiles('KG');
     const labFiles = all(`SELECT patient,batch,line,uploaded AS timestamp,digest FROM sws_lab_files
       WHERE uploaded>=? AND uploaded<? ORDER BY uploaded,batch,line LIMIT 25001`,start,end);
     const receivables = all(`SELECT r.patient,r.id,json_extract(v.data,'$.legacyInvoice.swsSource.batch') AS batch,
@@ -8694,9 +8711,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM audits a JOIN records r ON r.id=a.target AND r.kind='invoice' JOIN revisions v ON v.record=r.id AND v.version=1
       WHERE a.action='legacy_invoice.import' AND a.timestamp>=? AND a.timestamp<?
       AND json_type(v.data,'$.legacyInvoice.swsSource')='object' ORDER BY a.id LIMIT 25001`,start,end);
-    check(batches.length + ebzFiles.length + zeEbzFiles.length + kfoEbzFiles.length + labFiles.length + receivables.length <= 25000,
+    check(batches.length + ebzFiles.length + zeEbzFiles.length + kfoEbzFiles.length + kbrEbzFiles.length + kglEbzFiles.length +
+      labFiles.length + receivables.length <= 25000,
       'Wählen Sie einen kürzeren Zeitraum mit bis zu 25.000 SWS-Archivvorgängen.',413);
-    const archive = {batches,ebzFiles,zeEbzFiles,kfoEbzFiles,labFiles,receivables};
+    const archive = {batches,ebzFiles,zeEbzFiles,kfoEbzFiles,kbrEbzFiles,kglEbzFiles,labFiles,receivables};
     const totals = swsMigrationTotals(archive,{prosthetic:true,kfo:true,jaw:true});
     check(Object.values(totals).every(value => Number.isSafeInteger(value) && value >= 0),
       'Die SWS-Archivwerte überschreiten die sichere Rechengenauigkeit.',413);
@@ -8740,10 +8758,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const reviewPage = Math.min(requestedPage,reviewPages);
     const reviews = all(migrationReviews + ' ORDER BY m.recorded DESC,m.id LIMIT 30 OFFSET ?',30 * (reviewPage - 1)).map(migrationReviewSummary);
     audit(account.id,'migration.review.preview');
-    const {batches,ebzFiles,zeEbzFiles,kfoEbzFiles,labFiles,receivables,totals} = preview.archive;
+    const {batches,ebzFiles,zeEbzFiles,kfoEbzFiles,kbrEbzFiles,kglEbzFiles,labFiles,receivables,totals} = preview.archive;
     return {...preview,events:preview.events.slice(-100).reverse(),eventCount:preview.events.length,reviews,reviewPage,reviewPages,
       archive:{totals,batches:batches.slice(-30).reverse(),ebzFiles:ebzFiles.slice(-30).reverse(),
         zeEbzFiles:zeEbzFiles.slice(-30).reverse(),kfoEbzFiles:kfoEbzFiles.slice(-30).reverse(),
+        kbrEbzFiles:kbrEbzFiles.slice(-30).reverse(),kglEbzFiles:kglEbzFiles.slice(-30).reverse(),
         labFiles:labFiles.slice(-30).reverse(),receivables:receivables.slice(-30).reverse()}};
   });
   route('POST', /^\/api\/migration\/reviews$/, ['admin'], async ({req,account}) => {
@@ -8758,7 +8777,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const expectedArchive = input.expectedArchive === undefined ? {} : input.expectedArchive;
     check(expectedArchive && typeof expectedArchive === 'object' && !Array.isArray(expectedArchive) &&
       Object.entries(expectedArchive).every(([key,value]) => ['invoiceRows','ebzFiles','zeEbzFiles','kfoEbzFiles','labFiles',
-        'prosthetic','kfoPlans','kbrPlans','kglPlans'].includes(key) &&
+        'prosthetic','kfoPlans','kbrPlans','kglPlans','kbrEbzFiles','kglEbzFiles'].includes(key) &&
         Number.isSafeInteger(value) && value >= 0),
     'Geben Sie für den optionalen SWS-Abgleich ganze Anzahlen ab null an.');
     const reference = field(input.reference,'Nachweis aus dem Altsystem',1000,true);
@@ -8767,7 +8786,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const {period,actual,events,fingerprint,archive} = migrationPreview(window);
       check(input.fingerprint === fingerprint,'Seit der Vorschau hat sich der Importbestand geändert. Prüfen Sie den Zeitraum erneut.',409);
       const note = field(input.note,'Vermerk zur Abweichung',1500,!migrationAgrees({actual,expected,archive,expectedArchive}));
-      const report = {format:'praxiszimmer.migration.review.v8',period,expected,actual,reference,note,events,archive,expectedArchive};
+      const report = {format:'praxiszimmer.migration.review.v9',period,expected,actual,reference,note,events,archive,expectedArchive};
       const digest = sha(JSON.stringify({actor:account.id,report}));
       const existing = get(migrationReviews + ' WHERE m.digest=?',digest);
       if (existing) return migrationReviewSummary(existing);

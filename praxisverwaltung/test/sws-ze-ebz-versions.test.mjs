@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readEbzTestReply,readSwsKfoEbz,readSwsProstheticEbz} from '../ebz-reply.mjs';
+import {readEbzTestReply,readSwsKbrEbz,readSwsKfoEbz,readSwsKglEbz,readSwsProstheticEbz} from '../ebz-reply.mjs';
 
 // Künstliche Identitäten. Die Daten prüfen die Archivzuordnung der XML-Hülle.
 const versions = [
@@ -65,6 +65,25 @@ test('historische Schemata bleiben vom aktiven EBZ-Testantwortleser getrennt',()
     for (const type of ['ANW','FEH']) assert.throws(() => readEbzTestReply(fixture(version,type,{mode:'TEBZ0'})));
   }
   assert.throws(() => readEbzTestReply(fixture(versions.at(-1),'ANW',{mode:'EEBZ0'})),/Testdaten/);
+});
+
+test('historische Kieferplan-XML-Dateien unterscheiden Kieferbruch und Kiefergelenk in allen Archivversionen',() => {
+  for (const [application,procedure,read,other] of [['KBR','KB',readSwsKbrEbz,readSwsKglEbz],['KGL','KG',readSwsKglEbz,readSwsKbrEbz]]) {
+    const jawFixture = (version,type,options) => Buffer.from(fixture(version,type,options).toString('utf8')
+      .replaceAll('ZER',application).replaceAll('zer:',application.toLowerCase() + ':')
+      .replaceAll('xmlns:zer=','xmlns:' + application.toLowerCase() + '=').replaceAll('2612ZE','2612' + procedure));
+    for (const version of versions) {
+      for (const type of ['ZER','MIT','ANW','FEH']) {
+        const bytes = jawFixture(version,type);
+        const evidence = read(bytes);
+        assert.equal(evidence.procedure,procedure);
+        assert.equal(evidence.type,type === 'ZER' ? application : type);
+        assert.equal(evidence.fileType,{ZER:'1',MIT:'3',ANW:'4',FEH:'5'}[type]);
+        assert.throws(() => other(bytes));
+      }
+      assert.equal(read(jawFixture(version,'ZER',{processing:'21'})).fileType,'2');
+    }
+  }
 });
 
 test('historische KFO-Dateien behalten die EBZ-Version und unterscheiden Folgeanträge von Änderungsanträgen',() => {

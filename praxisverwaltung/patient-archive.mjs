@@ -117,6 +117,7 @@ const additional = {
   swsParEbzFiles:'EBZ-Originaldateien aus dem Altsystem',
   swsProstheticEbzFiles:'Zahnersatz-EBZ-Originaldateien aus dem Altsystem',
   swsKfoEbzFiles:'KFO-EBZ-Originaldateien aus dem Altsystem',
+  swsJawEbzFiles:'Kieferplan-EBZ-Originaldateien aus dem Altsystem',
   swsLabFiles:'Fremdlabor-Originaldateien aus dem Altsystem',
   ebz:'EBZ-Testanträge',ebzReplies:'EBZ-Testrückmeldungen',ebzDispatches:'EBZ-Testübergaben',
   ebzTherapyGroups:'EBZ-Testgruppen für Therapieschritte',

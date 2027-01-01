@@ -2356,17 +2356,18 @@ async function scanView(row) {
     button('Versionen anzeigen','history:' + row.id,'clock'));
 }
 let clinicalRecordFormRequest = 0;
-function clinicalRecordFormContext() {
+function clinicalRecordFormContext(originControl) {
   const request = ++clinicalRecordFormRequest;
   const route = routeVersion;
   const navigation = modalNavigationVersion;
   const session = modalSessionVersion;
   const originView = location.hash;
   const initialForm = dialog.querySelector('form');
+  const startedInDialog = Boolean(dialog.open && originControl && initialForm?.contains(originControl));
   const sameView = () => navigation === modalNavigationVersion && session === modalSessionVersion && location.hash === originView;
   return {
     canOpen:() => request === clinicalRecordFormRequest && route === routeVersion && sameView() &&
-      !dialog.open && dialog.querySelector('form') === initialForm,
+      dialog.open === startedInDialog && dialog.querySelector('form') === initialForm,
     checkView() {
       if (session !== modalSessionVersion || location.hash !== originView)
         throw new Error('Die ursprüngliche Akte oder Sitzung ist nicht mehr aktiv. Ihre Eingaben bleiben im Formular.');
@@ -8550,7 +8551,26 @@ async function treatmentPlanPanel(row) {
     notes.map(note => [esc(displayDate(note.date)),esc(note.targets.map(target => target.tooth).join(', ') || '—'),
       button('Planfassung ' + note.planVersion,'letter-source:' + row.id + ':' + note.planVersion,'clock','quiet'),
       link(note.title,'record/' + note.id,'file')]),'Für diesen Plan sind noch keine Behandlungen zugeordnet.'),
-    canRecord ? button('Behandlung dokumentieren','note-plan:' + row.id,'plus') : '');
+    canRecord ? button('Behandlung dokumentieren','note-plan:' + row.id + ':' + row.version,'plus') : '');
+}
+
+async function startNoteFromPlan(id,visibleVersion,originControl) {
+  const context = clinicalRecordFormContext(originControl);
+  const version = Number(visibleVersion);
+  if (!Number.isSafeInteger(version) || version < 1) throw new Error('Die Behandlungsplanfassung ist ungültig.');
+  try {
+    const row = await api('/records/' + id);
+    if (!context.canOpen()) return;
+    if (row.kind !== 'plan' || !row.patient) throw new Error('Der Behandlungsplan wurde nicht gefunden.');
+    const earlier = version !== row.version;
+    const snapshot = earlier ? (await api('/records/' + id + '/history')).find(item => item.version === version) : row;
+    if (!context.canOpen()) return;
+    if (!snapshot) throw new Error('Die Behandlungsplanfassung wurde nicht gefunden.');
+    const plan = {...row,version:snapshot.version,data:snapshot.data};
+    await recordForm('note',null,row.patient,{plan,earlier},context);
+  } catch (error) {
+    if (context.canOpen()) throw error;
+  }
 }
 
 async function recordView(id) {
@@ -12479,6 +12499,11 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   let split = '';
   let additional = '';
   let formIntro = '';
+  if (noteContext?.plan) {
+    const {plan,earlier} = noteContext;
+    formIntro = detailList([['Ausgewählte Planfassung',plan.data.title + ' · Fassung ' + plan.version]]) +
+      (earlier ? '<p class="panel-copy">Sie arbeiten mit einer früheren Planfassung. Prüfen Sie den Planbezug vor dem Speichern.</p>' : '');
+  }
   let conversationTemplates = [];
   if (kind === 'note') split = title + date + area('anamnesis','Anamnese, Allergien und Medikation',d.anamnesis,false) +
     area('diagnosis','Befunde und Diagnosen',d.diagnosis,false) + body('Behandlung, Verlauf und Maßnahmen') +
@@ -14444,13 +14469,7 @@ async function runAction(action, target) {
       await recordForm('note',null,a,{tooth:b,site:c,source:d ? {id:d,version} : null});
       break;
     }
-    case 'note-plan': {
-      const row = await api('/records/' + a);
-      const snapshot = b && Number(b) !== row.version && (await api('/records/' + a + '/history')).find(item => item.version === Number(b));
-      if (b && Number(b) !== row.version && !snapshot) throw new Error('Die Behandlungsplanfassung wurde nicht gefunden.');
-      await recordForm('note',null,row.patient,{plan:snapshot ? {...row,...snapshot} : row});
-      break;
-    }
+    case 'note-plan': await startNoteFromPlan(a,b,target); break;
     case 'diagnosis-action': await diagnosisAction(a,b); break;
     case 'psi-new': await psiForm(null,a); break;
     case 'psi-edit': await psiForm(a); break;

@@ -43,6 +43,41 @@ function summary(db) {
     AND (a.record IS NULL OR substr(a.content,1,5)<>CAST('%PDF-' AS BLOB)
       OR json_type(v.data,'$.size') IS NOT 'integer' OR length(a.content)<>json_extract(v.data,'$.size')) LIMIT 1`).get();
   assert(!incomplete,'Mindestens ein PDF-Anhang fehlt oder stimmt nicht mit seiner gespeicherten Größe überein.');
+  const legacyBatches = new Map();
+  for (const {patient,data,content,versionCount} of db.prepare(`SELECT r.patient,v.data,a.content,
+      (SELECT count(*) FROM revisions history WHERE history.record=r.id) AS versionCount
+    FROM records r JOIN revisions v ON v.record=r.id AND v.version=1
+    LEFT JOIN attachments a ON a.record=r.id
+    WHERE r.kind='attachment' AND json_type(v.data,'$.legacyImport') IS NOT NULL`).iterate()) {
+    const document = JSON.parse(data);
+    const legacy = document.legacyImport;
+    const invalid = 'Mindestens eine übernommene Altunterlage oder ihr Importnachweis ist beschädigt.';
+    assert(patient && legacy && typeof legacy === 'object' && !Array.isArray(legacy) && versionCount === 1,invalid);
+    assert(typeof legacy.sourceSystem === 'string' && legacy.sourceSystem.trim().length > 0 &&
+      typeof legacy.sourceReference === 'string' &&
+      typeof legacy.importedAt === 'string' && Number.isFinite(Date.parse(legacy.importedAt)) &&
+      new Date(legacy.importedAt).toISOString() === legacy.importedAt &&
+      typeof legacy.token === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(legacy.token) &&
+      typeof legacy.fingerprint === 'string' && /^[0-9a-f]{64}$/.test(legacy.fingerprint) &&
+      typeof legacy.digest === 'string' && /^[0-9a-f]{64}$/.test(legacy.digest) &&
+      Number.isSafeInteger(legacy.total) && legacy.total >= 1 && legacy.total <= 8 &&
+      Number.isSafeInteger(legacy.position) && legacy.position >= 1 && legacy.position <= legacy.total,invalid);
+    assert(content && Number.isSafeInteger(document.size) && content.length === document.size &&
+      Buffer.from(content.subarray(0,5)).toString() === '%PDF-' &&
+      createHash('sha256').update(content).digest('hex') === legacy.digest,invalid);
+    const key = JSON.stringify([patient,legacy.token]);
+    const batch = legacyBatches.get(key) || {sourceSystem:legacy.sourceSystem,sourceReference:legacy.sourceReference,
+      importedAt:legacy.importedAt,fingerprint:legacy.fingerprint,total:legacy.total,positions:new Set()};
+    assert(batch.sourceSystem === legacy.sourceSystem && batch.sourceReference === legacy.sourceReference &&
+      batch.importedAt === legacy.importedAt && batch.fingerprint === legacy.fingerprint && batch.total === legacy.total &&
+      !batch.positions.has(legacy.position),invalid);
+    batch.positions.add(legacy.position);
+    legacyBatches.set(key,batch);
+  }
+  for (const batch of legacyBatches.values()) {
+    assert(batch.positions.size === batch.total && Math.max(...batch.positions) === batch.total,
+      'Eine Übernahme von Altunterlagen enthält fehlende oder doppelte Dateipositionen.');
+  }
   if (tables.has('portal_document_submissions')) {
     const invalidIntake = db.prepare(`SELECT c.id FROM current_records c
       LEFT JOIN portal_document_submissions s ON s.record=c.id AND s.patient=c.patient

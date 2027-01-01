@@ -1732,7 +1732,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const signed = signedForms.get(entry.id);
         const original = file('PDF/' + entry.id + '.pdf',details?.filename || 'PDF-Unterlage',entry.id,
           'attachments','content','record=?',[entry.id],false,details?.size);
-        files.push(signed ? {...original,digest:signed.digest,references:[{record:entry.id,version:entry.versions[0].version},
+        if (details?.legacyImport) original.digest = details.legacyImport.digest;
+        files.push(signed ? {...original,digest:original.digest || signed.digest,references:[{record:entry.id,version:entry.versions[0].version},
           ...signed.references.filter((reference,index,items) => items.findIndex(item =>
             item.record === reference.record && item.version === reference.version) === index)]} : original);
       }
@@ -1906,7 +1907,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(content?.length === asset.size && Buffer.from(content.subarray(0,5)).toString() === '%PDF-' && sha(content) === asset.digest,
           'Das archivierte PDF ist beschädigt.',503);
       }
-      return {...selected,size:asset.size,digest:asset.digest || sha(asset.read(0,asset.size))};
+      const digest = asset.digest || sha(asset.read(0,asset.size));
+      check(!file.data.legacyImport || digest === file.data.legacyImport.digest,'Die archivierte Altunterlage ist beschädigt.',503);
+      return {...selected,size:asset.size,digest};
     });
     check(files.reduce((sum,file) => sum + file.size,0) <= 3500 * 1024 * 1024,
       'Die Dateien überschreiten die Paketgrenze von 3500 MiB.',413);
@@ -3486,6 +3489,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(portalShareKinds.includes(row.kind),'Für diese Dokumentart ist keine Portalbereitstellung verfügbar.',409);
       check(row.version === input.version && row.sharedVersion === input.sharedVersion,'Das Dokument wurde zwischenzeitlich geändert.',409);
       if (input.publish === true) {
+        check(!row.data.legacyImport,'Übergeben Sie Altunterlagen über eine geprüfte Aktenkopie.',409);
         if (row.data.hkpSource) {
           check(isCurrentHkpInformation(row),'Erstellen Sie eine Besprechungsunterlage zur aktuellen besprochenen Planfassung.',409);
           check(get('SELECT 1 FROM patientinfo_handouts WHERE record=? AND version=?',row.id,row.version),
@@ -3591,6 +3595,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row.kind === 'attachment','Anhang nicht gefunden.',404);
     const file = get('SELECT content FROM attachments WHERE record=?',row.id);
     check(file,'Anhang nicht gefunden.',404);
+    check(!row.data.legacyImport || (file.content.length === row.data.size && sha(file.content) === row.data.legacyImport.digest),
+      'Die archivierte Altunterlage ist beschädigt.',503);
     sendPdfDownload(res,row.data.filename,file.content);
   }
   function sendPdfDownload(res,name,content) {
@@ -3690,6 +3696,81 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     sendAttachment(res,row);
   });
   let activeDocumentChecks = 0;
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/legacy-documents$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const {token,patientVersion} = input;
+    check(input.confirmed === true,'Bestätigen Sie den Abgleich von Patientenakte und Originaldateien.');
+    check(typeof token === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(token),
+      'Die Importreferenz ist ungültig.');
+    check(Number.isSafeInteger(patientVersion) && patientVersion > 0,'Wählen Sie eine aktuelle Patientenakte.');
+    const sourceSystem = field(input.sourceSystem,'Herkunft der Unterlagen',120,true);
+    const sourceReference = field(input.sourceReference,'Referenz der Altakte',160);
+    check(Array.isArray(input.files) && input.files.length > 0 && input.files.length <= 8,
+      'Wählen Sie mindestens eine und höchstens acht PDF-Dateien aus.');
+    const files = input.files.map(entry => {
+      check(entry && typeof entry === 'object' && !Array.isArray(entry),'Ungültige Angaben zur Altunterlage.');
+      const {content,data} = readPdf(entry);
+      check(data.filename.isWellFormed() && /\.pdf$/i.test(data.filename) && !/[\\/:\u0000-\u001f\u007f]/.test(data.filename),
+        'Verwenden Sie einen üblichen PDF-Dateinamen.');
+      const date = day(entry.date,'Datum des Originaldokuments',false);
+      check(!date || date <= localDay(),'Das Datum des Originaldokuments liegt in der Zukunft.');
+      return {content,data:{...data,date},digest:sha(content)};
+    });
+    check(files.reduce((sum,file) => sum + file.content.length,0) <= 5 * 1024 * 1024,
+      'Die PDF-Dateien dürfen zusammen höchstens 5 MiB groß sein.',413);
+    check(new Set(files.map(file => file.digest)).size === files.length,'Eine PDF-Datei ist mehrfach ausgewählt.',409);
+    const fingerprint = sha(JSON.stringify({patientVersion,sourceSystem,sourceReference,
+      files:files.map(({data,digest}) => ({...data,digest}))}));
+    const patient = readPatient(match[1]);
+    const summary = ({id,data:{title,filename,date}}) => ({id,title,filename,date});
+    const retry = () => {
+      const matches = all(`SELECT id,data FROM current_records WHERE patient=? AND kind='attachment'
+        AND json_extract(data,'$.legacyImport.token')=? ORDER BY json_extract(data,'$.legacyImport.position')`,patient.id,token).map(parseRecord);
+      if (!matches.length) return null;
+      check(matches.length === files.length && matches.every(row => row.data.legacyImport.fingerprint === fingerprint),
+        'Die Importreferenz wurde bereits für einen anderen Inhalt verwendet.',409);
+      return {created:matches.map(summary)};
+    };
+    const verifyTarget = () => {
+      check(readPatient(patient.id).version === patientVersion,
+        'Die Stammdaten haben sich geändert. Öffnen Sie die Akte erneut und prüfen Sie die Zuordnung.',409);
+      for (const [index,{content}] of files.entries()) {
+        check(!get(`SELECT 1 FROM records r JOIN attachments a ON a.record=r.id
+          WHERE r.patient=? AND r.kind='attachment' AND a.content=?`,patient.id,content),
+        'Datei ' + (index + 1) + ' ist bereits in dieser Akte abgelegt.',409);
+      }
+    };
+    const completed = retry();
+    if (completed) return completed;
+    verifyTarget();
+    check(activeDocumentChecks < 2,'Es laufen bereits zwei PDF-Prüfungen. Versuchen Sie es erneut.',429);
+    activeDocumentChecks++;
+    try {
+      for (const [index,{content,data}] of files.entries()) {
+        try {
+          if (!demo || portalScanner) data.fileScan = await scanPortalPdf(portalScanner,content);
+          data.pages = await inspectPortalPdf(content);
+        } catch (error) {
+          if (!(error instanceof Problem)) throw error;
+          throw new Problem(error.status,'Datei ' + (index + 1) + '. ' + error.message);
+        }
+      }
+    } finally { activeDocumentChecks--; }
+    return transaction(db,() => {
+      const concurrent = retry();
+      if (concurrent) return concurrent;
+      verifyTarget();
+      const importedAt = now();
+      const created = files.map(({content,data,digest},index) => {
+        const row = saveRecord('attachment',patient.id,{...data,legacyImport:{sourceSystem,sourceReference,importedAt,
+          digest,token,position:index+1,total:files.length,fingerprint}},account.id);
+        run('INSERT INTO attachments VALUES (?,?)',row.id,content);
+        audit(account.id,'legacy_document.import',row.id);
+        return summary(row);
+      });
+      return {created};
+    });
+  });
   const intakeRows = `SELECT c.*,p.name AS patientName FROM current_records c JOIN patients p ON p.id=c.patient WHERE c.kind='incomingdocument'`;
   function intakeAccess(account,id) {
     const row = parseRecord(get(intakeRows + ' AND c.id=?',id));

@@ -235,6 +235,7 @@ function recordTable(rows,map,kind) {
     rows.map(r => {
       const d = r.data;
       return ['<strong>' + esc(d.title || d.filename || kindNames[r.kind] || '') + '</strong>' + (d.number ? '<small>' + esc(d.number) + '</small>' : '') +
+        (clinical() && d.legacyImport ? '<small>Altunterlage</small>' : '') +
         (d.unreadPaymentNotices ? '<small>' + (d.unreadPaymentNotices === 1 ? 'Ein Schreiben ohne Empfangsbestätigung' :
           esc(d.unreadPaymentNotices) + ' Schreiben ohne Empfangsbestätigung') + '</small>' : ''),
         ...(isPortal() || kind === 'qm' ? [] : [esc(patientName(r.patient,map))]), esc(displayDate(recordDocumentDay(r))),
@@ -480,6 +481,7 @@ async function patientView(id, tab = 'entries', tooth = '') {
         button('Kostenträgervorgang anlegen','add:payer:' + id,'plus')) +
       panel('Dokumente',recordTable(rows.filter(r => ['attachment','plan','invoice'].includes(r.kind)),{[id]:patient}),'<div class="actions">' +
       (clinical() ? button('PDF ablegen','add:attachment:' + id,'plus') +
+        (state.recovery ? '' : button('Altunterlagen übernehmen','legacy-documents:' + id,'file')) +
         button('Kostenvoranschlag anlegen','kva-new:' + id,'plus') +
         button('Mehrkostenvereinbarung anlegen','mkv-new:' + id,'plus') + button('HKP anlegen','add:plan:' + id,'plus') : '') + '</div>');
   } else body = (history.length ? anamnesisSummary(history) : '') +
@@ -5903,7 +5905,7 @@ async function recordView(id) {
   if (kind === 'attachment') actions += '<a class="btn primary" href="/api/attachments/' + row.id + '">' + icon('file',17) + 'PDF herunterladen</a>';
   if (kind === 'plan') actions += button('Drucken / PDF','print','file');
   if (clinical() && ['plan','attachment'].includes(kind)) {
-    if (row.sharedVersion !== row.version && (kind === 'attachment' || ['Besprochen','Angenommen'].includes(d.status))) actions += button('Im Portal bereitstellen','publish:' + id,'arrow');
+    if (!d.legacyImport && row.sharedVersion !== row.version && (kind === 'attachment' || ['Besprochen','Angenommen'].includes(d.status))) actions += button('Im Portal bereitstellen','publish:' + id,'arrow');
     if (row.sharedVersion) actions += button('Portalzugriff entziehen','revoke:' + id);
   }
   const extra = [
@@ -5912,6 +5914,10 @@ async function recordView(id) {
     ['Buchungsweg',d.websiteRequest ? 'Telefonisch nach Website-Anfrage vom ' + timestamp(d.websiteRequest.received) : ''],
     ['Abgesagt durch',d.cancellation === 'Portal' ? 'Patientenportal' : d.cancellation],
     ['Aufklärende Person',d.participant],['Externe Referenz',d.reference],['Datei',d.filename],
+    ...(clinical() && d.legacyImport ? [
+      ['Herkunftssystem',d.legacyImport.sourceSystem],['Aktenreferenz im Altsystem',d.legacyImport.sourceReference],
+      ['Übernommen am',d.legacyImport.importedAt && timestamp(d.legacyImport.importedAt)],['SHA-256',d.legacyImport.digest],
+    ] : []),
     ['Aufgeklärte Person oder Vertretung',d.recipient],
     ['Gesamtkosten',kind === 'plan' ? money(d.amount) : null],['Fremdanteil',kind === 'plan' ? money(d.subsidy) : null],
     ['Voraussichtlicher Eigenanteil',kind === 'plan' ? money(d.amount - d.subsidy) : null],['Grund der Berichtigung',d.correction],
@@ -6198,6 +6204,77 @@ async function encodePdfFile(file) {
   let binary = '';
   for (let i=0;i<bytes.length;i+=8192) binary += String.fromCharCode(...bytes.slice(i,i+8192));
   return {filename:file.name,content:btoa(binary)};
+}
+async function legacyDocumentsForm(patientId) {
+  const importRoute = location.hash;
+  const patient = await api('/patients/' + patientId);
+  if (location.hash !== importRoute) return;
+  let token = crypto.randomUUID();
+  modal('Altunterlagen übernehmen',
+    '<p class="panel-copy">Prüfen Sie die Zuordnung anhand der Patientenakte und der geöffneten Originalunterlagen.</p>' +
+    detailList([['Patientenakte',patient.name],['Aktennummer','#' + patient.number],['Geburtsdatum',displayDate(patient.details.birth)]]) +
+    grid(input('sourceSystem','Herkunftssystem','', 'text',true) + input('sourceReference','Aktenreferenz im Altsystem','')) +
+    '<label>PDF-Dateien auswählen<input name="files" type="file" accept="application/pdf,.pdf" multiple required></label>' +
+    '<p class="panel-copy">Wählen Sie bis zu acht PDF-Dateien mit insgesamt höchstens 5 MiB. ' +
+    'Für jede Datei können Sie den Titel und das ursprüngliche Dokumentdatum angeben.</p>' +
+    '<div data-legacy-files></div>' +
+    '<label class="check-field"><input name="confirmed" type="checkbox" required> ' +
+    'Ich habe Patientenakte, Herkunft und alle ausgewählten Unterlagen abgeglichen.</label>',
+  'Unterlagen übernehmen',async form => {
+    const files = Array.from(form.elements.files.files);
+    if (!files.length || files.length > 8) throw new Error('Wählen Sie mindestens eine und höchstens acht PDF-Dateien.');
+    if (files.some(file => !file.size || !/\.pdf$/i.test(file.name)) || files.reduce((sum,file) => sum + file.size,0) > 5 * 1024 * 1024) {
+      throw new Error('Wählen Sie PDF-Dateien mit insgesamt höchstens 5 MiB.');
+    }
+    const sourceSystem = form.elements.sourceSystem.value.trim();
+    const sourceReference = form.elements.sourceReference.value.trim();
+    const confirmation = form.elements.confirmed.checked;
+    const requestToken = token;
+    const metadata = files.map((_,index) => ({
+      title:form.elements['title' + index].value.trim(),date:form.elements['date' + index].value,
+    }));
+    const controls = Array.from(form.querySelectorAll('input,button'));
+    const close = dialog.querySelector('.dialog-heading button');
+    const preventCancel = event => event.preventDefault();
+    controls.forEach(control => { control.disabled = true; });
+    close.disabled = true;
+    dialog.addEventListener('cancel',preventCancel);
+    try {
+      const encoded = await Promise.all(files.map(encodePdfFile));
+      const saved = await api('/patients/' + patientId + '/legacy-documents','POST',{
+        patientVersion:patient.version,token:requestToken,sourceSystem,sourceReference,
+        files:encoded.map((file,index) => ({...file,...metadata[index]})),confirmed:confirmation,
+      });
+      if (location.hash !== importRoute || !dialog.open || dialog.querySelector('form') !== form || !form.isConnected) return;
+      await render();
+      if (location.hash !== importRoute || !dialog.open || dialog.querySelector('form') !== form || !form.isConnected) return;
+      return () => {
+        if (location.hash !== importRoute || dialog.open || dialog.querySelector('form') !== form || !form.isConnected) return;
+        modal('Altunterlagen übernommen',
+          '<p class="panel-copy">Die Unterlagen wurden in der ausgewählten Patientenakte abgelegt.</p>' +
+          '<ul class="panel-copy">' + saved.created.map(file => '<li>' +
+            '<a class="text-link" href="#record/' + esc(file.id) + '" data-action="close">' + esc(file.title) + '</a></li>').join('') + '</ul>');
+      };
+    } finally {
+      dialog.removeEventListener('cancel',preventCancel);
+      controls.forEach(control => { control.disabled = false; });
+      close.disabled = false;
+    }
+  });
+  const form = dialog.querySelector('form');
+  form.elements.sourceSystem.maxLength = 120;
+  form.elements.sourceReference.maxLength = 160;
+  form.addEventListener('input',() => { token = crypto.randomUUID(); });
+  form.addEventListener('change',() => { token = crypto.randomUUID(); });
+  form.elements.files.addEventListener('change',() => {
+    const files = Array.from(form.elements.files.files);
+    const container = form.querySelector('[data-legacy-files]');
+    container.innerHTML = files.length > 8 ? '<p>Wählen Sie höchstens acht Dateien.</p>' : files.map((file,index) =>
+      '<fieldset class="line-item"><legend>' + esc(file.name) + '</legend>' + grid(
+        input('title' + index,'Titel der Unterlage',file.name.replace(/\.pdf$/i,'').slice(0,200),'text',true) +
+        input('date' + index,'Ursprüngliches Dokumentdatum','','date')) + '</fieldset>').join('');
+    files.slice(0,8).forEach((_,index) => { form.elements['title' + index].maxLength = 200; });
+  });
 }
 async function labOrderForm(id,patient,plan) {
   const row = id ? await api('/records/' + id) : null;
@@ -9016,6 +9093,7 @@ async function reminderPolicyForm() {
 async function runAction(action, target) {
   const [type,a,b,c,d] = action.split(':');
   switch (type) {
+    case 'legacy-documents': await legacyDocumentsForm(a); break;
     case 'visit-refresh': await render(); break;
     case 'visit-action': await visitAction(a,b,c,target); break;
     case 'visit-note': {

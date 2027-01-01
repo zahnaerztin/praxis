@@ -151,6 +151,12 @@ Die Praxisleitung öffnet **Patientenakten → Stammdaten importieren** und läd
 
 Der Import übernimmt Stammdaten. Für den Wechsel eines Praxisverwaltungssystems gehört der weitere Zugriff auf frühere Behandlungs- und Abrechnungsdaten zur Migrationsplanung. Prüfen Sie den Ablauf zunächst in einer getrennten Testinstanz. [KZBV-Checkliste zur PVS-Wahl und Datenübernahme](https://www.kzbv.de/zahnaerzte/digitales/praxissoftware/checkliste-fuer-die-pvs-wahl/)
 
+### PDF-Unterlagen aus einer Altakte übernehmen
+
+Öffnen Sie in der Patientenakte **Dokumente → Altunterlagen übernehmen**. Gleichen Sie Name, Geburtsdatum und Aktennummer mit den Originalunterlagen ab. Erfassen Sie die Herkunft der Unterlagen und bei Bedarf die Referenz der Altakte. Wählen Sie bis zu acht PDF-Dateien mit zusammen höchstens 5 MiB. Ergänzen Sie pro Datei einen verständlichen Titel und, soweit bekannt, das Datum des Originaldokuments. Der Zeitpunkt der Übernahme erscheint gesondert.
+
+Die Praxis übernimmt den Satz gemeinsam, wenn alle PDFs die Prüfung bestehen und keine identische Datei bereits in dieser Patientenakte liegt. In der eigenen Instanz prüft ClamAV zusätzlich die PDFs. Die Anwendung speichert die Originalbytes mit Prüfsumme und übernimmt die Herkunftsangaben in das interne Aktenpaket. Für die Herausgabe an Patientinnen und Patienten kann das Team die geprüften Dateien einer Aktenkopie zuordnen. [§ 630f BGB zur Behandlungsdokumentation](https://www.gesetze-im-internet.de/bgb/__630f.html), [KZBV zur Datenübernahme beim Systemwechsel](https://www.kzbv.de/zahnaerzte/digitales/praxissoftware/checkliste-fuer-die-pvs-wahl/)
+
 ### Anamnese einreichen, prüfen und aktualisieren
 
 Im **Patientenportal → Meine Anamnese** erfasst die betroffene Person unter anderem Arzneimittel, Blutverdünner, Allergien, Vorerkrankungen und Beschwerden. Bei unklaren Fragen kann sie **Unsicher** oder **Keine Angabe** wählen und Freitext ergänzen. Ein bereits abgeschickter Bogen bleibt in der eingereichten Fassung gespeichert. Pro Akte ist jeweils ein Bogen zur Bearbeitung offen.

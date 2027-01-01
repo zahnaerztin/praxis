@@ -9921,7 +9921,7 @@ root.addEventListener('submit',async e => {
   try {
     if (form.dataset.parTrendForm && value.baseline) go('par-trend/' + form.dataset.parTrendForm + '/' + value.current + '/' + value.baseline + '/' + value.scope);
     if (form.id === 'top-search' || form.id === 'patient-search') go('patients/' + encodeURIComponent(value.q || ''));
-    if (form.id === 'bank-invoice-search') go('bankcredit/' + value.id + '/' + encodeURIComponent(value.invoice.trim()));
+    if (form.getAttribute('id') === 'bank-invoice-search') go('bankcredit/' + value.id + '/' + encodeURIComponent(value.invoice.trim()));
     if (form.id === 'accounting-month') go('accounting/' + value.month);
     if (form.id === 'reprocessing-search') go(value.q.trim() ? 'reprocessing-find/' + encodeURIComponent(value.q.trim()) : 'reprocessing');
     if (form.id === 'calendar-filter') go(calendarPath(value.date,value.view,value.room));

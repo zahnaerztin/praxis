@@ -1214,7 +1214,8 @@ async function radiographView(row) {
 async function radiographSeriesView(id) {
   const {row,images,stack} = await api('/radiographs/' + id + '/series');
   const d = row.data;
-  const [patient] = await Promise.all([api('/patients/' + row.patient),import('./radiograph-viewer.js')]);
+  const [patient,,identity] = await Promise.all([api('/patients/' + row.patient),import('./radiograph-viewer.js'),
+    api('/radiographs/' + id + '/series/identity').then(value => ({value}),() => ({error:true}))]);
   const items = images.map(({id:imageId,dicom,filename}) => ({id:imageId,preview:stack || dicom.preview,filename}));
   const previewDescription = stack ?
     'Sichtung der vorhandenen CT-Einzelschichten in geometrischer Reihenfolge.' :
@@ -1222,6 +1223,11 @@ async function radiographSeriesView(id) {
   return '<a class="text-link back" href="#patient/' + row.patient + '/radiographs">‹ Röntgenaufnahmen der Patientenakte</a>' +
     pageHead(d.title,patient.name + ' · ' + images.length + ' DICOM-Dateien · ' + d.type,
       '<a class="btn primary" href="/api/radiographs/' + row.id + '/series/archive">' + icon('file',17) + 'Serie als ZIP herunterladen</a>') +
+    panel('Identitätsabgleich der Serie',identity.error ?
+      '<p class="panel-copy">Der Status des Identitätsabgleichs konnte nicht geladen werden. Laden Sie die Serienansicht erneut.</p>' :
+      '<p class="panel-copy">' + esc(identity.value.pending) + ' von ' + esc(identity.value.total) +
+        ' Aufnahmen benötigen einen erneuten Identitätsabgleich.</p>',
+      !state.recovery && identity.value?.pending ? button('Offene Aufnahmen gemeinsam abgleichen','radiograph-series-identity:' + row.id,'shield') : '') +
     panel(stack ? 'Schichtfolge' : 'Serienvorschau','<div class="panel-copy"><p>' + esc(previewDescription) +
       ' Die Befundung erfolgt im dafür freigegebenen Bildsystem.</p><radiograph-series-viewer data-record="' + row.id +
       '" data-items="' + esc(JSON.stringify(items)) + '"' + (stack ? ' stack' : '') + '></radiograph-series-viewer></div>') +
@@ -1412,6 +1418,70 @@ async function radiographIdentityForm(id) {
       success('Identitätsabgleich dokumentiert.');
       if (context.onOriginalView(form)) await render();
     });
+}
+async function radiographSeriesIdentityForm(id) {
+  const context = imagingFormContext();
+  const row = await api('/records/' + id);
+  const path = '/radiographs/' + id + '/series/identity';
+  let [patient,snapshot] = await Promise.all([api('/patients/' + row.patient),api(path)]);
+  if (!context.canOpen()) return;
+  if (!snapshot.pending) throw new Error('Für diese Serie ist derzeit kein Identitätsabgleich offen.');
+  const summary = current => esc(current.pending) + ' von ' + esc(current.total) + ' Aufnahmen benötigen einen Abgleich.';
+  const files = current => current.pending ? '<details><summary>Betroffene Aufnahmen anzeigen</summary><ul>' +
+    current.files.map(file => '<li>' + esc(file.filename) + ' · Fassung ' + esc(file.version) + '</li>').join('') + '</ul></details>' : '';
+  modal('Identitätsabgleich der Serie',
+    '<div data-series-identity-patient>' + imagingPatient(patient) + '</div>' +
+    '<p data-series-identity-status role="status">' + summary(snapshot) + '</p>' +
+    '<div data-series-identity-files>' + files(snapshot) + '</div>' +
+    '<p>Der Abgleich gilt für alle derzeit offenen Aufnahmen dieser Serie. Bereits dokumentierte Abgleiche bleiben bestehen.</p>' +
+    '<button type="button" class="btn quiet" data-series-identity-refresh>Stand erneut laden</button>' +
+    grid(boolField('confirmIdentityReview','Ich habe die Zuordnung der offenen Aufnahmen anhand der Originalunterlagen erneut geprüft.') +
+      area('identityReason','Nachweis zum erneuten Identitätsabgleich','')),
+    'Abgleich dokumentieren',async form => {
+      context.checkView();
+      if (!snapshot?.pending) throw new Error('Laden Sie den aktuellen Stand der Serie erneut.');
+      if (!form.elements.confirmIdentityReview.checked) throw new Error('Bestätigen Sie den erneuten Identitätsabgleich.');
+      const refresh = form.querySelector('[data-series-identity-refresh]');
+      refresh.disabled = true;
+      try {
+        const result = await api(path,'POST',{version:snapshot.version,identityConfirmedBirth:patient.details.birth,
+          identityReason:form.elements.identityReason.value});
+        success(result.reviewed + ' Aufnahmen abgeglichen.');
+        if (context.onOriginalView(form)) await render();
+      } catch (error) {
+        snapshot = null;
+        throw new Error((error.message || 'Der Abgleich konnte nicht gespeichert werden.') +
+          ' Laden Sie den Stand erneut und bestätigen Sie die Auswahl erneut. Ihre Eingaben bleiben erhalten.');
+      } finally { refresh.disabled = false; }
+    });
+  const form = dialog.querySelector('form');
+  const refresh = form.querySelector('[data-series-identity-refresh]');
+  const status = form.querySelector('[data-series-identity-status]');
+  const submit = form.querySelector('button[type="submit"]');
+  refresh.addEventListener('click',async () => {
+    refresh.disabled = true;
+    submit.disabled = true;
+    snapshot = null;
+    status.textContent = 'Der aktuelle Stand wird geladen …';
+    try {
+      context.checkView();
+      const [currentPatient,current] = await Promise.all([api('/patients/' + row.patient),api(path)]);
+      if (!form.isConnected) return;
+      context.checkView();
+      patient = currentPatient;
+      snapshot = current;
+      form.querySelector('[data-series-identity-patient]').innerHTML = imagingPatient(patient);
+      form.querySelector('[data-series-identity-files]').innerHTML = files(snapshot);
+      form.elements.confirmIdentityReview.checked = false;
+      status.textContent = current.pending ? current.pending + ' von ' + current.total + ' Aufnahmen benötigen einen Abgleich. Bitte prüfen und bestätigen Sie den aktualisierten Stand.' :
+        'Für diese Serie ist kein Identitätsabgleich mehr offen.';
+    } catch (error) {
+      if (!form.isConnected) return;
+      status.textContent = (error.message || 'Der Stand konnte nicht geladen werden.') + ' Bitte versuchen Sie es erneut.';
+    } finally {
+      if (form.isConnected) { refresh.disabled = false; submit.disabled = !snapshot?.pending; }
+    }
+  });
 }
 const appointmentOrder = (a,b) => (a.data.date + a.data.start).localeCompare(b.data.date + b.data.start);
 const calendarRoom = room => room.normalize('NFC').replace(/\s+/gu,' ').toLocaleLowerCase('de-DE');
@@ -9218,6 +9288,7 @@ async function runAction(action, target) {
     case 'radiograph-edit': await radiographForm(null,a); break;
     case 'radiograph-finding': await radiographFindingForm(a); break;
     case 'radiograph-identity': await radiographIdentityForm(a); break;
+    case 'radiograph-series-identity': await radiographSeriesIdentityForm(a); break;
     case 'radiograph-open': {
       const placeholder = target.closest('[data-radiograph-placeholder]');
       await import('./radiograph-viewer.js');

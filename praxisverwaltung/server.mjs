@@ -2967,11 +2967,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       });
     } finally { imagingUploadActive = false; }
   });
+  function seriesRecords(anchor) {
+    return all("SELECT c.* FROM revisions v JOIN current_records c ON c.id=v.record WHERE v.version=1 " +
+      "AND json_extract(v.data,'$.dicom.series')=? AND json_extract(v.data,'$.dicom.study')=? AND c.patient=? AND c.kind='radiograph' ORDER BY c.id",
+    anchor.data.dicom.series,anchor.data.dicom.study,anchor.patient).map(parseRecord);
+  }
   function seriesInventory(account,id) {
     const anchor = radiographRecord(account,id);
-    const rows = all("SELECT c.* FROM revisions v JOIN current_records c ON c.id=v.record WHERE v.version=1 " +
-      "AND json_extract(v.data,'$.dicom.series')=? AND json_extract(v.data,'$.dicom.study')=? AND c.patient=? AND c.kind='radiograph'",
-    anchor.data.dicom.series,anchor.data.dicom.study,anchor.patient).map(parseRecord);
+    const rows = seriesRecords(anchor);
     const images = rows.map(row => ({id:row.id,filename:row.data.filename,title:row.data.title,dicom:row.data.dicom,size:row.data.size,date:row.data.date}));
     images.sort((a,b) => (a.dicom.instance ?? Infinity)-(b.dicom.instance ?? Infinity) || a.dicom.uid.localeCompare(b.dicom.uid));
     const stack = orderedDicomStack(images);
@@ -2981,6 +2984,44 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const result = seriesInventory(account,match[1]);
     audit(account.id,'radiograph.series.read',result.row.id);
     return result;
+  });
+  function seriesIdentityStatus(anchor,patient,evidence) {
+    const rows = seriesRecords(anchor);
+    const pending = radiographBirthConflict(anchor,patient,evidence) ?
+      rows.filter(row => row.data.identityReview?.birth !== patient.details.birth) : [];
+    const version = sha(JSON.stringify([patient.id,patient.version,anchor.data.dicom.study,anchor.data.dicom.series,
+      rows.map(row => [row.id,row.version]),pending.map(row => row.id)]));
+    return {total:rows.length,pending,version};
+  }
+  route('GET', /^\/api\/radiographs\/([0-9a-f-]+)\/series\/identity$/, clinicalRoles, async ({account,match,token}) => {
+    const initial = radiographRecord(account,match[1]);
+    const evidence = await radiographBirthEvidence(initial);
+    check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
+    const anchor = radiographRecord(account,initial.id);
+    const status = seriesIdentityStatus(anchor,readPatient(anchor.patient),evidence);
+    audit(account.id,'radiograph.series.identity.read',anchor.id);
+    return {total:status.total,pending:status.pending.length,version:status.version,
+      files:status.pending.map(row => ({filename:row.data.filename,version:row.version}))};
+  });
+  route('POST', /^\/api\/radiographs\/([0-9a-f-]+)\/series\/identity$/, clinicalRoles, async ({req,account,match,token}) => {
+    const input = await requestBody(req);
+    check(Object.keys(input).every(key => ['version','identityConfirmedBirth','identityReason'].includes(key)),
+      'Für den Serienabgleich verwenden Sie nur die Bestätigung und ihren Nachweis.');
+    const initial = radiographRecord(account,match[1]);
+    const evidence = await radiographBirthEvidence(initial);
+    return transaction(db,() => {
+      check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
+      const anchor = radiographRecord(account,initial.id);
+      const patient = readPatient(anchor.patient);
+      const status = seriesIdentityStatus(anchor,patient,evidence);
+      check(status.version === input.version,
+        'Die Aufnahmen oder die Stammdaten haben sich geändert. Prüfen Sie die Serie erneut.',409);
+      check(status.pending.length,'Für diese Serie ist derzeit kein erneuter Identitätsabgleich erforderlich.',409);
+      const identityReview = reviewRadiographIdentity(input,status.pending[0],patient,evidence);
+      for (const row of status.pending) saveRecord(row.kind,row.patient,{...row.data,identityReview},account.id,row);
+      audit(account.id,'radiograph.series.identity.update',anchor.id);
+      return {reviewed:status.pending.length};
+    });
   });
   route('GET', /^\/api\/radiographs\/([0-9a-f-]+)\/series\/archive$/, clinicalRoles, ({req,res,account,match}) => {
     return sendScopedArchive(req,res,account,() => {

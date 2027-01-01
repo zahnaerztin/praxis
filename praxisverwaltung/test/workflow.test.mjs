@@ -3300,6 +3300,76 @@ test('DICOM series imports atomically, enforces common identity and archives geo
   assert.deepEqual(Buffer.from(zip['DICOM/00003.dcm']),top);
   const list = JSON.parse(Buffer.from(zip['Serie.json']).toString());
   assert.deepEqual(list.images.map(image => image.instance),[3,2,1]);
+
+  const identityPath = seriesApi + '/identity';
+  const changedBirth = '1991-01-05';
+  await req('patients/' + first.id,{cookie:admin,method:'PUT',body:{...first.details,birth:changedBirth,version:first.version}});
+  const initialImages = new Map();
+  for (const image of series.images) {
+    initialImages.set(image.id,(await req('records/' + image.id,{cookie:admin})).data);
+  }
+  const legacyIdentityDb = new DatabaseSync(database);
+  try { legacyIdentityDb.prepare('DELETE FROM dicom_series_identity WHERE series=?').run(series.row.data.dicom.series); }
+  finally { legacyIdentityDb.close(); }
+  await req(identityPath,{cookie:office,status:403});
+  const identity = (await req(identityPath,{cookie:admin})).data;
+  assert.equal(identity.total,3);
+  assert.equal(identity.pending,3);
+  assert.equal(typeof identity.version,'string');
+  const review = {version:identity.version,identityConfirmedBirth:changedBirth,
+    identityReason:'Zuordnung der fiktiven Serie anhand der Unterlagen geprüft'};
+  await req(identityPath,{cookie:office,body:review,status:403});
+  await req(identityPath,{cookie:admin,body:{...review,identityConfirmedBirth:'1992-01-05'},status:409});
+  await req(identityPath,{cookie:admin,body:{...review,identityReason:''},status:400});
+  await req(identityPath,{cookie:admin,body:{...review,finding:'Unzulässige Befundänderung'},status:400});
+  const firstImage = initialImages.get(series.images[0].id);
+  const single = (await req('radiographs/' + firstImage.id,{cookie:admin,method:'PUT',body:{action:'identity',
+    version:firstImage.version,identityConfirmedBirth:changedBirth,identityReason:'Fiktiver Einzelabgleich'}})).data;
+  await req(identityPath,{cookie:admin,body:review,status:409});
+  const refreshed = (await req(identityPath,{cookie:admin})).data;
+  assert.equal(refreshed.total,3);
+  assert.equal(refreshed.pending,2);
+  assert.notEqual(refreshed.version,identity.version);
+  const reviewed = (await req(identityPath,{cookie:admin,body:{...review,version:refreshed.version}})).data;
+  assert.equal(reviewed.reviewed,2);
+  const finished = (await req(identityPath,{cookie:admin})).data;
+  assert.equal(finished.total,3);
+  assert.equal(finished.pending,0);
+  for (const [index,image] of series.images.entries()) {
+    const previous = initialImages.get(image.id);
+    const current = (await req('records/' + image.id,{cookie:admin})).data;
+    assert.equal(current.version,previous.version+1);
+    const {identityReview,...unchanged} = current.data;
+    assert.deepEqual(unchanged,previous.data);
+    assert.equal(identityReview.birth,changedBirth);
+    assert.equal(identityReview.reason,index === 0 ? 'Fiktiver Einzelabgleich' : review.identityReason);
+    if (index === 0) assert.deepEqual(current.data,single.data);
+    const original = [bottom,middle,top][index];
+    assert.deepEqual((await req('radiographs/' + image.id + '/file',{cookie:admin})).data,original);
+    const history = (await req('records/' + image.id + '/history',{cookie:admin})).data;
+    assert.deepEqual(history.map(entry => entry.version),[current.version,previous.version]);
+    assert.deepEqual(history[1].data,previous.data);
+  }
+  // The pending list must also become stale when another session adds a slice.
+  const addedBytes = slice(10,[1,3,8],{birth:''});
+  const addedForm = new FormData();
+  for (const [key,value] of Object.entries({...opts,confirmed:'on',
+    expectedUid:readDicom(addedBytes,dicomParser).info.uid,
+    expectedDigest:createHash('sha256').update(addedBytes).digest('hex')})) addedForm.set(key,value);
+  addedForm.set('file',new Blob([addedBytes]),'nachtraegliche-aufnahme.dcm');
+  const added = (await req('patients/' + first.id + '/radiographs',{cookie:admin,form:addedForm})).data.row;
+  await req(identityPath,{cookie:admin,body:{...review,version:finished.version},status:409});
+  const expanded = (await req(identityPath,{cookie:admin})).data;
+  assert.equal(expanded.total,4);
+  assert.equal(expanded.pending,1);
+  const finalReview = (await req(identityPath,{cookie:admin,body:{...review,version:expanded.version}})).data;
+  assert.equal(finalReview.reviewed,1);
+  const addedReviewed = (await req('records/' + added.id,{cookie:admin})).data;
+  const {identityReview:addedIdentity,...addedUnchanged} = addedReviewed.data;
+  assert.deepEqual(addedUnchanged,added.data);
+  assert.equal(addedReviewed.version,added.version+1);
+  assert.equal(addedIdentity.birth,changedBirth);
+  assert.deepEqual((await req('radiographs/' + added.id + '/file',{cookie:admin})).data,addedBytes);
 });
 
 test('accounting export seals monthly source entries and separates late payments, stornos and delivery',async t => {

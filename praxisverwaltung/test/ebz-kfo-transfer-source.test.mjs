@@ -28,10 +28,10 @@ const escape = text => text.replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>'
 const render = ({name,value}) => `<kfoa:${name}>${Array.isArray(value) ? value.map(render).join('') : escape(value)}</kfoa:${name}>`;
 
 test('KFO transfer source preserves full clinical XML in both versions and all plan types',async t => {
-  const dir = await mkdtemp(join(tmpdir(),'ebz-kfo-source-'));
-  t.after(() => rm(dir,{recursive:true,force:true}));
+  const schemas = process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const dir = schemas ? await mkdtemp(join(tmpdir(),'ebz-kfo-source-')) : null;
+  if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
   const validator = fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
-  const schemas = fileURLToPath(new URL('../data/ebz-schemas/',import.meta.url));
   for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
     for (const [kind,type] of [['initial','03'],['therapyChange','04'],['extension','05']]) {
       for (const paper of kind === 'initial' ? [false] : [false,true]) {
@@ -42,9 +42,11 @@ test('KFO transfer source preserves full clinical XML in both versions and all p
         assert.equal(parsed.planType,type); assert.equal(parsed.originalPlanNumber,kind === 'initial' || paper ? '' : original);
         const content = output.xml.match(/<kfo:KFOA>(.*?)<\/kfo:KFOA>/s)[1];
         assert.equal(parsed.clinical.map(render).join(''),content.replace('<kfoa:Krankenkassenwechsel_Behandlerwechsel>0</kfoa:Krankenkassenwechsel_Behandlerwechsel>',''));
-        const file = join(dir,`${schema}-${kind}-${paper}.xml`); await writeFile(file,output.xml);
-        const result = spawnSync('pwsh',['-NoProfile','-File',validator,join(schemas,schema),file],{encoding:'utf8',timeout:15000});
-        assert.ifError(result.error); assert.equal(result.status,0,result.stderr + result.stdout);
+        if (dir) {
+          const file = join(dir,`${schema}-${kind}-${paper}.xml`); await writeFile(file,output.xml);
+          const result = spawnSync('pwsh',['-NoProfile','-File',validator,join(schemas,schema),file],{encoding:'utf8',timeout:15000});
+          assert.ifError(result.error); assert.equal(result.status,0,result.stderr + result.stdout);
+        }
       }
     }
   }

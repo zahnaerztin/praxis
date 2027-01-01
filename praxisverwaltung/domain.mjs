@@ -252,12 +252,14 @@ export function validateRecord(kind,input,options) {
     }
     case 'patientinfo': {
       const template = field(input.template,'Vorlage',36);
+      const consent = field(input.consent,'Aufklärungsvorgang',36);
       check(!template || (Number.isSafeInteger(input.templateVersion) && input.templateVersion > 0),'Wählen Sie eine gültige Vorlagenfassung.');
       return {
         title:title(),date:day(input.date,'Datum'),body:body(false),
         language:input.language ? one(input.language,educationLanguages,'Sprache der Unterlage') : '',
         template,templateVersion:template ? input.templateVersion : null,
-        consent:field(input.consent,'Aufklärungsvorgang',36),copy:field(input.copy,'PDF-Unterlage',36),
+        consent,consentVersion:consent && Number.isSafeInteger(input.consentVersion) && input.consentVersion > 0 ? input.consentVersion : null,
+        copy:field(input.copy,'PDF-Unterlage',36),
         copyLabel:field(input.copyLabel,'Beschreibung der PDF-Unterlage',120,!!input.copy),
       };
     }

@@ -920,8 +920,10 @@ function healthFormFields(entry,category) {
     area('note','Interne Hinweise',entry.note,false);
 }
 async function healthAction(patient,category,action,id) {
+  const context = clinicalRecordFormContext();
   const path = '/patients/' + patient + '/health-profile';
-  const profile = await api(path);
+  const [profile,person] = await Promise.all([api(path),api('/patients/' + patient)]);
+  if (!context.canOpen()) return;
   const entry = profile.data.entries.find(value => value.id === id) || {};
   const titles = {add:'Eintrag hinzufügen',edit:'Eintrag berichtigen',retire:'Status ändern',
     reactivate:'Wieder aktiv erfassen',review:'Abgleich dokumentieren'};
@@ -943,13 +945,14 @@ async function healthAction(patient,category,action,id) {
   if (action !== 'add') fields += area('reason',action === 'review' ? 'Vermerk zum Abgleich' : 'Grund der Änderung','');
   const currentSource = anamnesis ? '<p>Für die Quelle „Geprüfte Anamnese“ wird Fassung ' + esc(anamnesis.version) +
     ' des am ' + esc(timestamp(anamnesis.at)) + ' geprüften Bogens zugeordnet.</p>' : '';
-  modal(titles[action] + ' · ' + healthLabels[category],(hasSource ? currentSource : '') + grid(fields),'Speichern',async form => {
+  modal(titles[action] + ' · ' + healthLabels[category],patientFormIdentity(person) + (hasSource ? currentSource : '') + grid(fields),'Speichern',async form => {
+    context.checkView();
     const values = serialize(form);
     await api(path,'POST',{...values,entry:id,category,action,version:profile.version,retainSource:values.origin === 'retain',source:hasSource ? {
       kind:values.origin,reference:values.reference,record:anamnesis?.id,version:anamnesis?.version,
     } : undefined});
     success('Gesundheitsübersicht gespeichert.');
-    await render();
+    if (context.onOriginalView(form)) await render();
   });
 }
 
@@ -1014,38 +1017,32 @@ async function portalAnamnesisForm(id,visitRequest) {
   });
 }
 
-let staffAnamnesisRequest = 0;
 async function staffAnamnesisForm(patient,id,action,visitRequest) {
-  const request = ++staffAnamnesisRequest;
-  const route = routeVersion;
-  const originatingView = location.hash;
+  const context = clinicalRecordFormContext();
   const row = id ? await api('/records/' + id) : null;
-  if (request !== staffAnamnesisRequest || route !== routeVersion || dialog.open) return;
-  const ensureOriginalView = () => {
-    if (location.hash !== originatingView) throw new Error('Die Ansicht wurde gewechselt. Kehren Sie zur ursprünglichen Ansicht zurück, um die Anamnese zu speichern. Ihre Eingaben bleiben bis dahin im Formular.');
-  };
+  const person = await api('/patients/' + (row?.patient || patient));
+  if (!context.canOpen()) return;
   const path = id ? '/anamnesis/' + id + '/action' : '/anamnesis/staff';
   if (action === 'question') {
-    return modal('Rückfrage zur Anamnese',area('question','Rückfrage für die betroffene Person',''),'Rückfrage im Portal anzeigen',async form => {
-      ensureOriginalView();
+    return modal('Rückfrage zur Anamnese',patientFormIdentity(person) + area('question','Rückfrage für die betroffene Person',''),'Rückfrage im Portal anzeigen',async form => {
+      context.checkView();
       await api(path,'POST',{action,version:row.version,question:form.elements.question.value});
       success('Rückfrage im Portal veröffentlicht.');
-      await render();
+      if (context.onOriginalView(form)) await render();
     });
   }
   const correction = action === 'correct';
   const label = correction ? 'Geprüfte Anamnese berichtigen' : row ? 'Anamnese fachlich prüfen' : 'Anamnese in der Praxis erfassen';
   const previous = row?.data.review || row?.data.submission;
-  modal(label,anamnesisFields(previous) + area('note','Klinischer Prüfvermerk',correction ? previous.note : '') +
+  modal(label,patientFormIdentity(person) + anamnesisFields(previous) + area('note','Klinischer Prüfvermerk',correction ? previous.note : '') +
     (correction ? area('correction','Grund der Berichtigung','') : '') +
     boolField('confirmed','Ich habe die Angaben fachlich geprüft.'),
   'Geprüfte Fassung speichern',async form => {
-    ensureOriginalView();
+    context.checkView();
     const result = await api(path,'POST',{...readAnamnesisForm(form),patient,action,version:row?.version,visitRequest,
       note:form.elements.note.value,correction:form.elements.correction?.value});
     success('Geprüfte Anamnese gespeichert.');
-    if (row) await render();
-    else go('record/' + result.id);
+    if (context.onOriginalView(form)) return () => row ? render() : go('record/' + result.id);
   });
 }
 
@@ -4260,7 +4257,9 @@ async function followupDetail(id) {
     panel('Verlauf',table(['Erfasst am','Durch','Vorgang','Ergebnis'],row.events.map(event => [
       esc(timestamp(event.timestamp)),esc(event.name),esc(event.type),
       esc([event.date && displayDate(event.date),event.start,event.channel,event.outcome,event.reason].filter(Boolean).join(' · ') || '–') +
-        (event.appointment ? '<small><a class="text-link" href="' + href('record/' + event.appointment) + '">Termin öffnen</a></small>' : ''),
+        (event.appointment ? '<small><a class="text-link" href="' + href('record/' + event.appointment) + '">Aktuellen Termin öffnen</a></small>' +
+          (event.appointmentVersion ? button('Zugeordnete Terminfassung ' + event.appointmentVersion + ' ansehen',
+            'history:' + event.appointment + ':' + event.appointmentVersion,'clock','quiet') : '') : ''),
     ])),clinical() ? button('Versionen anzeigen','history:' + id,'clock') : '');
 }
 function followupFields(d = {}, lockCategory = false) {
@@ -4270,17 +4269,24 @@ function followupFields(d = {}, lockCategory = false) {
     input('nextContact','Nächster Kontakt',d.nextContact || '','date') + area('note','Interne Hinweise',d.note || '',false);
 }
 async function followupNew(patient,source,category) {
-  const [people,relation] = await Promise.all([patient ? [] : patients(),source ? api('/records/' + source) : null]);
-  modal('Wiedervorlage anlegen',(relation ? '<p>Bezug ' + esc(relation.data.title) + ' · Fassung ' + esc(relation.version) + '</p>' : '') +
+  const context = clinicalRecordFormContext();
+  const [people,relation,person] = await Promise.all([patient ? [] : patients(),source ? api('/records/' + source) : null,
+    patient ? api('/patients/' + patient) : null]);
+  if (!context.canOpen()) return;
+  modal('Wiedervorlage anlegen',(person ? patientFormIdentity(person) : '') + (relation ? '<p>Bezug ' + esc(relation.data.title) + ' · Fassung ' + esc(relation.version) + '</p>' : '') +
     grid((patient ? '' : patientSelect(people)) + followupFields({category})),'Wiedervorlage speichern',async form => {
+    context.checkView();
     const data = serialize(form);
     const row = await api('/followups','POST',{...data,patient:patient || data.patient,source,sourceVersion:relation?.version});
     success('Wiedervorlage angelegt.');
-    return () => go('followup/' + row.id);
+    if (context.onOriginalView(form)) return () => go('followup/' + row.id);
   });
 }
 async function followupAction(id,action) {
+  const context = clinicalRecordFormContext();
   const row = await api('/followups/' + id);
+  const person = await api('/patients/' + row.patient);
+  if (!context.canOpen()) return;
   const titles = {edit:'Planung bearbeiten',contact:'Kontakt dokumentieren',book:'Termin buchen',link:'Bestehenden Termin zuordnen',
     complete:'Erledigt dokumentieren',close:'Vorgang beenden'};
   let fields;
@@ -4294,19 +4300,25 @@ async function followupAction(id,action) {
     input('room','Behandlungsplatz','','text',true);
   if (action === 'link') {
     const appointments = await api('/followups/' + id + '/appointments');
+    if (!context.canOpen()) return;
     if (!appointments.length) {
-      modal(titles[action],'<p>Für diese Akte sind keine künftigen geplanten Termine vorhanden.</p>');
+      modal(titles[action],patientFormIdentity(person) + '<p>Für diese Akte sind keine künftigen geplanten Termine vorhanden.</p>');
       return;
     }
-    fields = select('appointment','Geplanter Termin',[['','Bitte auswählen'],...appointments.map(({id,date,start,title}) =>
-      [id,displayDate(date) + ' · ' + start + ' · ' + title])],'');
+    fields = select('appointment','Geplanter Termin',[['','Bitte auswählen'],...appointments.map(({id,version,date,start,title}) =>
+      [id + ':' + version,displayDate(date) + ' · ' + start + ' · ' + title + ' · Fassung ' + version])],'');
   }
   if (action === 'complete' || action === 'close') fields = area('reason','Abschlussvermerk','');
-  modal(titles[action],grid(fields),titles[action],async form => {
+  modal(titles[action],patientFormIdentity(person) + grid(fields),titles[action],async form => {
+    context.checkView();
     const values = serialize(form);
-    await api('/followups/' + id + '/action','POST',{...(action === 'book' ? {appointment:values} : values),action,version:row.version});
+    const [appointment,appointmentVersion] = action === 'link' ? (values.appointment || '').split(':') : [];
+    if (action === 'link' && (!appointment || !Number.isSafeInteger(Number(appointmentVersion)) || Number(appointmentVersion) < 1))
+      throw new Error('Wählen Sie eine gültige Terminfassung aus.');
+    await api('/followups/' + id + '/action','POST',{...(action === 'book' ? {appointment:values} : action === 'link' ?
+      {appointment,appointmentVersion:Number(appointmentVersion)} : values),action,version:row.version});
     success('Wiedervorlage aktualisiert.');
-    await render();
+    if (context.onOriginalView(form)) await render();
   });
 }
 function intakeTable(rows, showPatient) {
@@ -4594,7 +4606,11 @@ async function patientInfoView(row) {
         button('Besprochene Planfassung ' + d.hkpSource.version + ' ansehen',
           'letter-source:' + d.hkpSource.id + ':' + d.hkpSource.version,'clock') + '</div></div>' : '') +
       (d.psiSource ? '<div class="panel-copy">' + button('Zugeordnete PSI-Fassung ansehen','psi-source:' + d.psiSource.id + ':' + d.psiSource.version,'file') + '</div>' : '') +
-      (d.consent ? '<p class="panel-copy">' + link('Aufklärungsgespräch öffnen','record/' + d.consent,'plan') + '</p>' : '')) +
+      (d.consent ? '<div class="panel-copy actions">' +
+        link('Aufklärungsgespräch öffnen','record/' + d.consent,'plan') +
+        (d.consentVersion ? button('Zugeordnete Gesprächsfassung ' + d.consentVersion + ' ansehen',
+          'letter-source:' + d.consent + ':' + d.consentVersion,'clock') :
+          '<span>Für diesen Bezug ist keine Gesprächsfassung dokumentiert.</span>') + '</div>' : '')) +
     handoutHistory(row,evidence) + panel('Empfangsbestätigungen',table(['Portalfassung','Portalkonto','Bestätigt am'],receipts.map(r => [
       esc(r.version),esc(r.name),esc(timestamp(r.timestamp)),
     ]),'Für diese Unterlage liegt noch keine Empfangsbestätigung vor.'),button('Versionen anzeigen','history:' + row.id,'clock'));
@@ -8234,8 +8250,12 @@ async function mkvAction(id,action) {
   }
 }
 async function recordForm(kind,id,patientId,extra) {
+  const context = clinicalRecordFormContext();
   const row = id ? await api('/records/' + id) : null;
   kind = row?.kind || kind;
+  const educationForm = kind === 'consent' || kind === 'patientinfo';
+  const fixedEducationPatient = educationForm && Boolean(patientId);
+  if (educationForm && !context.canOpen()) return;
   const d = row?.data || {};
   if (kind === 'payer') return payerForm(row,patientId,extra);
   if (kind === 'tooth' && (!row || d.toothStatus)) return toothExam(patientId || row?.patient,extra,row);
@@ -8293,9 +8313,16 @@ async function recordForm(kind,id,patientId,extra) {
     const options = [['','Ohne Vorlage'],...templates.map(t =>
       [t.id + ':' + t.version,t.title + ' · ' + educationLanguageName(t.language) + ' · Fassung ' + t.version])];
     if (chosen && !options.some(([key]) => key === chosen)) options.push([chosen,d.templateTitle + ' · Fassung ' + d.templateVersion]);
+    const consentOptions = [['','Kein Gespräch'],...conversations.map(r =>
+      [r.id + ':' + r.version,r.data.title + ' · ' + displayDate(r.data.date) + ' · Fassung ' + r.version])];
+    const originalConsent = d.consent ? d.consent + ':' + (d.consentVersion || '') : '';
+    if (originalConsent && !consentOptions.some(([key]) => key === originalConsent)) consentOptions.push([originalConsent,
+      d.consentVersion ? 'Bisheriges Aufklärungsgespräch · Fassung ' + d.consentVersion : 'Bisheriges Aufklärungsgespräch · Fassung unbekannt']);
+    const suggestedConsent = !row && conversations.find(r => r.id === extra);
     split = title + date + select('language','Sprache der Unterlage',educationLanguages,d.language || 'de') +
       select('templateChoice','Freigegebene Vorlage',options,chosen,false) +
-      select('consent','Zugehöriges Aufklärungsgespräch',[['','Kein Gespräch'],...conversations.map(r => [r.id,r.data.title + ' · ' + displayDate(r.data.date)])],d.consent || extra || '',false) +
+      select('consent','Zugehöriges Aufklärungsgespräch',consentOptions,
+        originalConsent || (suggestedConsent ? suggestedConsent.id + ':' + suggestedConsent.version : ''),false) +
       select('copy','PDF-Unterlage aus dieser Patientenakte',[['','Kein PDF'],...files.map(file => [file.id,file.data.title])],d.copy,false) +
       input('copyLabel','Bezeichnung für die Person im Portal',d.copyLabel) + body('Text für die Patientin oder den Patienten',false);
     additional = '<p class="plan-part"><button class="btn" type="button" id="adopt-education-template">Vorlagentext übernehmen</button></p>';
@@ -8334,23 +8361,29 @@ async function recordForm(kind,id,patientId,extra) {
         input('mkvMinutes' + index,'Dokumentierte Minuten je Leistung · Position ' + (index + 1) + ' (' + item.code + ')',item.minutes,'number') : '').join('') :
         button('Position hinzufügen','add-item','plus'));
   }
-  const choosePatient = !isPortal() && !row && kind !== 'qm' && !appointment && !noteContext && !(kind === 'invoice' && patientId);
+  const choosePatient = !isPortal() && !row && kind !== 'qm' && !appointment && !noteContext &&
+    !fixedEducationPatient && !(kind === 'invoice' && patientId);
   const selected = choosePatient ? patientSelect(await patients(),patientId) : '';
   const correction = row && ['note','tooth','consent','patientinfo'].includes(kind) ? area('correction','Grund der Berichtigung','') : '';
   const showHealth = clinical() && ['note','consent'].includes(kind);
   const healthPatient = row?.patient || patientId;
-  const [preview,visitPatient] = await Promise.all([
+  const [preview,visitPatient,educationPatient] = await Promise.all([
     showHealth && healthPatient ? api('/patients/' + healthPatient + '/health-profile') : null,
     appointment ? api('/patients/' + appointment.patient) : null,
+    educationForm && healthPatient ? api('/patients/' + healthPatient) : null,
   ]);
   const healthPreview = showHealth ? '<div data-health-preview>' + (preview ?
     '<h3>Aktueller Stand von Medikation und Allergien</h3>' + healthSummary(preview) : '') + '</div>' : '';
   const appointmentContext = appointment ? '<p>' + esc(visitPatient.name) + ' · ' +
     esc(appointment.data.title) + ' · ' + esc(appointment.data.room) + '</p>' : '';
-  modal(kindNames[kind] + (row ? ' bearbeiten' : ' erfassen'),appointmentContext + formIntro + healthPreview + grid(selected + split + correction) + additional,
+  if (educationForm && !context.canOpen()) return;
+  modal(kindNames[kind] + (row ? ' bearbeiten' : ' erfassen'),appointmentContext +
+    (educationPatient ? patientFormIdentity(educationPatient) : '') + formIntro + healthPreview + grid(selected + split + correction) + additional,
     kind === 'message' ? 'Nachricht senden' : kind === 'request' && !row ? 'Anfrage senden' : 'Speichern', async form => {
+      if (educationForm) context.checkView();
       const value = kind === 'invoice' ? positionValues(form.querySelector('.form-grid')) : serialize(form);
       if (row) value.version = row.version;
+      if (fixedEducationPatient) value.patient = patientId;
       if (kind === 'invoice' && patientId) value.patient = patientId;
       if (appointment) Object.assign(value,{patient:appointment.patient,visitAppointment:appointment.id,visitVersion:appointment.version});
       if (noteContext) value.patient = patientId;
@@ -8372,6 +8405,9 @@ async function recordForm(kind,id,patientId,extra) {
         const [template,version] = (value.templateChoice || '').split(':');
         value.template = template;
         value.templateVersion = version ? Number(version) : null;
+        const [consent,consentVersion] = value.consent.split(':');
+        value.consent = consent;
+        value.consentVersion = consentVersion ? Number(consentVersion) : null;
         delete value.templateChoice;
       }
       if (kind === 'attachment') {
@@ -8385,6 +8421,7 @@ async function recordForm(kind,id,patientId,extra) {
       });
       const changed = await api('/records/' + (row?.id || kind),row ? 'PUT' : 'POST',value);
       success(kind === 'message' ? 'Nachricht im Portal eingestellt.' : kind === 'request' ? 'Terminanfrage gesendet.' : 'Eintrag gespeichert.');
+      if (educationForm && !context.onOriginalView(form)) return;
       if (location.hash === '#record/' + changed.id) await render();
       else go('record/' + changed.id);
     });

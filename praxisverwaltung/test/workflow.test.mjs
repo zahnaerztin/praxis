@@ -3602,8 +3602,9 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
     return async (path,body,status=200,method=body ? 'POST' : 'GET') => {
       const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,'content-type':'application/json'},
         body:body && JSON.stringify(body)});
-      const data = await response.json();
-      assert.equal(response.status,status,JSON.stringify(data));
+      const data = response.headers.get('content-type')?.includes('json') ?
+        await response.json() : Buffer.from(await response.arrayBuffer());
+      assert.equal(response.status,status,Buffer.isBuffer(data) ? path : JSON.stringify(data));
       return path === 'login' ? client(response.headers.get('set-cookie').split(';')[0]) : data;
     };
   }
@@ -3659,14 +3660,19 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   assert.ok((await office('followups?filter=due')).some(row => row.id === recall.id));
   const replacement = await admin('records/appointment',{...slot,patient:first.id,start:'11:00',end:'11:30',title:'Kontrolle',status:'Geplant'});
   assert.deepEqual(await office(recallPath + '/appointments'),[
-    {id:replacement.id,date:slot.date,start:'11:00',title:'Kontrolle'},
+    {id:replacement.id,version:replacement.version,date:slot.date,start:'11:00',title:'Kontrolle'},
   ]);
   await ada(recallPath + '/appointments',undefined,403);
-  const linked = await office(recallPath + '/action',{action:'link',version:booked.version,appointment:replacement.id});
+  await office(recallPath + '/action',{action:'link',version:booked.version,appointment:replacement.id},409);
+  const moved = await admin('records/' + replacement.id,{...replacement.data,start:'11:30',end:'12:00',version:replacement.version},200,'PUT');
+  await office(recallPath + '/action',{action:'link',version:booked.version,appointment:replacement.id,
+    appointmentVersion:replacement.version},409);
+  const linked = await office(recallPath + '/action',{action:'link',version:booked.version,appointment:replacement.id,
+    appointmentVersion:moved.version});
   const events = (await office(recallPath)).events;
-  assert.deepEqual(events.slice(0,2).map(event => [event.appointment,event.start]),
-    [[replacement.id,'11:00'],[booked.appointment.id,'10:30']]);
-  await admin('records/' + replacement.id,{...replacement.data,status:'Abgeschlossen',version:replacement.version},200,'PUT');
+  assert.deepEqual(events.slice(0,2).map(event => [event.appointment,event.appointmentVersion,event.start]),
+    [[replacement.id,moved.version,'11:30'],[booked.appointment.id,1,'10:30']]);
+  await admin('records/' + replacement.id,{...moved.data,status:'Abgeschlossen',version:moved.version},200,'PUT');
   assert.equal((await office(recallPath)).display,'Termin prüfen');
   await office(recallPath + '/action',{action:'complete',version:linked.version,reason:'Interner Abschluss'},403);
   const complete = await admin(recallPath + '/action',{action:'complete',version:linked.version,reason:'Interner Abschluss'});
@@ -3677,6 +3683,11 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   await admin(recallPath + '/action',{action:'edit',version:complete.version,...recallDraft,reason:'Nachträglicher Versuch'},409);
   const archive = await admin('patients/' + first.id + '/export');
   assert.equal(archive.entries.find(entry => entry.id === recall.id).versions.at(-1).data.event.reason,'Interner Abschluss');
+  const zip = unzipSync(await admin('patients/' + first.id + '/archive'));
+  const html = Buffer.from(zip['Akte.html']).toString();
+  const article = html.split('<article id="eintrag-' + recall.id + '">')[1].split('</article>')[0];
+  assert.ok(article.includes('href="#eintrag-' + replacement.id + '-fassung-' + moved.version + '"'));
+  assert.ok(article.includes('href="#eintrag-' + booked.appointment.id + '-fassung-1"'));
 });
 
 test('self-hosted workflow, role boundaries, portal delivery and restoration',async t => {
@@ -4477,10 +4488,15 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const release = await admin('qm/' + template.id + '/release',{version:1});
   const signedCopy = await admin('records/attachment',{patient:first.id,title:'Testkopie',filename:'Aufklärungsbogen.pdf',content:Buffer.from(pdf).toString('base64')});
   const infoInput = {patient:first.id,title:'Unterlagen zum Gespräch',date:today,template:template.id,templateVersion:release.version,
-    copy:signedCopy.id,copyLabel:'Kopie des Formulars',consent:consent.id,body:''};
-  await admin('records/patientinfo',{...infoInput,patient:second.id,consent:''},400);
+    copy:signedCopy.id,copyLabel:'Kopie des Formulars',consent:consent.id,consentVersion:consent.version,body:''};
+  await admin('records/patientinfo',{...infoInput,patient:second.id,consent:'',consentVersion:null},400);
+  const {consentVersion:omittedConsentVersion,...missingConsentVersion} = infoInput;
+  await admin('records/patientinfo',missingConsentVersion,409);
+  await admin('records/patientinfo',{...infoInput,consentVersion:consent.version+1},409);
   const info = await admin('records/patientinfo',infoInput);
   assert.equal(info.data.body,templateInput.body);
+  assert.equal(info.data.consent,consent.id);
+  assert.equal(info.data.consentVersion,consent.version);
   const decisionPath = 'consents/' + consent.id + '/decision';
   await ada(decisionPath,{version:1,decision:'Einwilligung dokumentiert'},403);
   await ada('records/' + info.id,undefined,404);
@@ -4490,7 +4506,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const sharedInfo = await ada('records/' + info.id);
   assert.equal(sharedInfo.data.body,templateInput.body);
   assert.equal(sharedInfo.data.copyLabel,infoInput.copyLabel);
-  for (const key of ['template','consent','copy','decision']) assert.equal(Object.hasOwn(sharedInfo.data,key),false);
+  for (const key of ['template','consent','consentVersion','copy','decision']) assert.equal(Object.hasOwn(sharedInfo.data,key),false);
   await bert('records/' + info.id,undefined,404);
   await bert('education/' + info.id + '/copy/1',undefined,404);
   await ada('attachments/' + signedCopy.id,undefined,404);
@@ -4513,9 +4529,13 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   await admin('records/' + template.id,{...templateInput,body:'Überarbeiteter Vorlagentext.',version:2},200,'PUT');
   const currentTemplate = await admin('qm/' + template.id + '/release',{version:3});
   await admin('records/patientinfo',infoInput,409);
-  await admin('records/' + info.id,{...infoInput,body:'Korrigierte Unterlage aus ursprünglicher Fassung.',version:1,correction:'Ergänzung für das Portal.'},200,'PUT');
+  const correctedInfo = await admin('records/' + info.id,{...infoInput,body:'Korrigierte Unterlage aus ursprünglicher Fassung.',version:1,correction:'Ergänzung für das Portal.'},200,'PUT');
+  assert.equal(correctedInfo.data.consent,consent.id);
+  assert.equal(correctedInfo.data.consentVersion,consent.version);
   assert.equal((await ada('records/' + info.id)).data.body,templateInput.body);
   await admin('publications/' + info.id,{publish:true,version:2,sharedVersion:1,patientFacing:true});
+  const republishedInfo = await ada('records/' + info.id);
+  for (const key of ['consent','consentVersion']) assert.equal(Object.hasOwn(republishedInfo.data,key),false);
   await ada('education/' + info.id + '/receipt',{version:1},409);
   await ada('education/' + info.id + '/copy/1',undefined,409);
   assert.equal((await ada('records/' + info.id)).data.receivedAt,'');
@@ -4523,6 +4543,14 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const exportedConsent = await admin('patients/' + first.id + '/export');
   assert.equal(exportedConsent.consentEvents.length,2);
   assert.equal(exportedConsent.informationReceipts.length,1);
+  const consentArchiveResponse = await fetch(origin + '/api/patients/' + first.id + '/archive',{headers:{cookie:adminCookie}});
+  assert.equal(consentArchiveResponse.status,200);
+  const consentArchive = unzipSync(new Uint8Array(await consentArchiveResponse.arrayBuffer()));
+  const archivedInformation = JSON.parse(Buffer.from(consentArchive['Akte.json']).toString()).entries.find(entry => entry.id === info.id);
+  assert.deepEqual(archivedInformation.versions.map(revision => revision.data.consentVersion),[consent.version,consent.version]);
+  const consentHtml = Buffer.from(consentArchive['Akte.html']).toString();
+  const informationArticle = consentHtml.match(new RegExp('<article id="eintrag-' + info.id + '"[\\s\\S]*?</article>'))?.[0];
+  assert.ok(informationArticle?.includes('href="#eintrag-' + consent.id + '-fassung-' + consent.version + '"'));
   await admin('publications/' + info.id,{publish:false,version:2,sharedVersion:2});
   await ada('education/' + info.id + '/copy/2',undefined,404);
   const quarter = '2026-Q2';

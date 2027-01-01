@@ -183,6 +183,21 @@ function overview(archive,files) {
         document.title + (document.version ? ' · Fassung ' + document.version : ' · PDF-Original')) + '</p>' : '') +
       '</li>').join('') + '</ol>' : '');
   }
+  function patientInformationFields(data) {
+    const {consent,consentVersion,...fields} = data;
+    if (!consent) return valueHtml(fields,'patientinfo');
+    const reference = consentVersion ? revisionReference(consent,consentVersion,'Aufklärungsgespräch · Fassung ' + consentVersion) :
+      (entries.has(consent) ? '<a href="#eintrag-' + escape(consent) + '">Aufklärungsgespräch öffnen</a> · Fassung unbekannt' :
+        'Aufklärungsgespräch · Fassung unbekannt');
+    return valueHtml(fields,'patientinfo') + '<dl><dt>Aufklärungsbezug</dt><dd>' + reference + '</dd></dl>';
+  }
+  function followupFields(data) {
+    const {event,...fields} = data;
+    if (!event?.appointmentVersion) return valueHtml(data,'followup');
+    const {appointment,appointmentVersion,...details} = event;
+    return valueHtml({...fields,event:details},'followup') + '<dl><dt>Terminbezug</dt><dd>' +
+      revisionReference(appointment,appointmentVersion,'Zugeordnete Terminfassung ' + appointmentVersion) + '</dd></dl>';
+  }
   function fileReferences(file) {
     const references = file.references || (file.record ? [file] : []);
     return references.map(({record,version}) => {
@@ -195,13 +210,16 @@ function overview(archive,files) {
         ' · ' + escape(label) + ' (im Paket nicht enthalten)';
     }).join('');
   }
+  const fieldRenderers = new Map([
+    ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
+  ]);
   const sections = archive.entries.map(entry => {
+    const renderFields = fieldRenderers.get(entry.kind);
     const versions = [...entry.versions].reverse().map(({version,timestamp,author,data}) =>
       '<details' + (version === entry.versions.at(-1)?.version ? ' open' : '') + '><summary>Fassung ' + version + ' · ' +
       escape(date.format(new Date(timestamp))) + ' · ' + escape(author) + '</summary>' +
       '<div id="' + escape(versionAnchor(entry.id,version)) + '">' +
-      (entry.kind === 'diagnosis' ? diagnosisFields(data) : entry.kind === 'laborder' ? labFields(data) :
-        valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind)) + '</div></details>').join('');
+      (renderFields ? renderFields(data) : valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind)) + '</div></details>').join('');
     const latest = entry.versions.at(-1)?.data;
     return '<article id="eintrag-' + escape(entry.id) + '"><h3>' + escape(kinds[entry.kind] || entry.kind) +
       (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + versions + '</article>';

@@ -991,6 +991,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     if (data.consent) {
       const consent = readRecord(data.consent);
       check(consent?.kind === 'consent' && consent.patient === patient,'Das Aufklärungsgespräch gehört zu einer anderen Akte oder wurde nicht gefunden.');
+      const prior = previous?.data;
+      if (prior?.consent === data.consent && (data.consentVersion === null || data.consentVersion === prior.consentVersion)) {
+        data.consentVersion = prior.consentVersion ?? null;
+      } else {
+        check(data.consentVersion === consent.version,
+          'Das Aufklärungsgespräch wurde geändert. Prüfen Sie die Fassung und wählen Sie sie erneut aus.',409);
+      }
     }
     if (data.copy) patientAttachment(patient,data.copy);
     if (data.template) {
@@ -4142,15 +4149,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       AND json_extract(data,'$.status')='Geplant' AND json_extract(data,'$.date')>=?
       ORDER BY json_extract(data,'$.date'),json_extract(data,'$.start'),id`,row.patient,localDay())
       .map(parseRecord).filter(item => startsInFuture(item.data))
-      .map(({id,data:{date,start,title}}) => ({id,date,start,title}));
+      .map(({id,version,data:{date,start,title}}) => ({id,version,date,start,title}));
   });
   route('GET', /^\/api\/followups\/([0-9a-f-]+)$/, staffRoles, ({account,match}) => {
     const row = followupRecord(match[1]);
     audit(account.id,'followup.read',row.id);
     const events = all(`SELECT r.timestamp,r.data,a.name FROM revisions r JOIN accounts a ON a.id=r.author
       WHERE r.record=? ORDER BY r.version DESC`,row.id).map(parseRecord).map(({data,name,timestamp}) => {
-      const {type,channel,outcome,date,start,appointment,reason} = data.event;
-      return {type,channel,outcome,date,start,appointment,name,timestamp,...(clinicalRoles.includes(account.role) ? {reason} : {})};
+      const {type,channel,outcome,date,start,appointment,appointmentVersion,reason} = data.event;
+      return {type,channel,outcome,date,start,appointment,appointmentVersion,name,timestamp,...(clinicalRoles.includes(account.role) ? {reason} : {})};
     });
     return {...followupView(account,row),events};
   });
@@ -4206,6 +4213,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           booked = readRecord(field(input.appointment,'Termin',36,true));
           check(booked?.kind === 'appointment' && booked.patient === row.patient && booked.data.status === 'Geplant' &&
             startsInFuture(booked.data),'Wählen Sie einen künftigen geplanten Termin derselben Patientenakte.');
+          check(Number.isSafeInteger(input.appointmentVersion) && booked.version === input.appointmentVersion,
+            'Der Termin wurde zwischenzeitlich geändert. Wählen Sie ihn erneut.',409);
         } else {
           const draft = validateRecord('appointment',{...input.appointment,title:data.title,body:'',status:'Geplant'});
           check(startsInFuture(draft),'Wählen Sie eine künftige Terminzeit.');
@@ -4217,7 +4226,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         data.appointment = booked.id;
         data.status = 'Gebucht';
         data.nextContact = '';
-        data.event = {type:action === 'book' ? 'Termin gebucht' : 'Termin zugeordnet',appointment:booked.id,
+        data.event = {type:action === 'book' ? 'Termin gebucht' : 'Termin zugeordnet',appointment:booked.id,appointmentVersion:booked.version,
           date:booked.data.date,start:booked.data.start};
       }
       if (action === 'complete' || action === 'close') {

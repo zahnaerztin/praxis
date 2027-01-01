@@ -86,8 +86,11 @@ test('KFO payer transfer review binds documented insurer evidence without export
   const termination = await call('ebz/replies',ended);
   const valid = {patient:patient.id,quarter:'2027-Q1',department:'KFO',title:'Fiktive neue Kasse',
     payer:'Neue Testkasse',ik:'100000002',member:'X000000001',proof:'eGK extern geprüft',
-    proofDate:'2027-01-03',proofReference:'Fiktiver Nachweis',coverageFrom:'2027-01-03'};
+    proofDate:'2027-01-03',proofReference:'Fiktiver Nachweis',coverageFrom:'2027-01-03',coverageUntil:'2027-03-31'};
   const receiving = await call('gkv/cases',valid);
+  const expired = await call('gkv/cases',{...valid,title:'Abgelaufener Nachweis',coverageFrom:'2026-01-01',coverageUntil:'2027-01-01'});
+  const previousQuarter = await call('gkv/cases',{...valid,title:'Vorheriges Quartal',quarter:'2026-Q4',coverageFrom:'2026-01-01',coverageUntil:''});
+  const boundary = await call('gkv/cases',{...valid,title:'Gültig bis zum Endetag',coverageFrom:'2026-01-01',coverageUntil:'2027-01-02'});
   const noProof = await call('gkv/cases',{...valid,title:'Fiktiv ohne Nachweis',proof:'Nachweis ausstehend'});
   const samePayer = await call('gkv/cases',{...valid,title:'Fiktiv gleiche Kasse',payer:'Musterkasse',ik:'100000001'});
   const foreign = await call('gkv/cases',{...valid,patient:foreignPatient.id,title:'Fiktive fremde Akte'});
@@ -103,7 +106,14 @@ test('KFO payer transfer review binds documented insurer evidence without export
   assert.equal(candidate.endedOn,'2027-01-02');
   assert.equal(candidate.oldPayerId,'100000001');
   assert.ok(candidate.receivingCases.some(item => item.id === receiving.id && item.version === receiving.version));
-  assert.ok(!candidate.receivingCases.some(item => [noProof.id,samePayer.id,foreign.id].includes(item.id)));
+  assert.ok(candidate.receivingCases.some(item => item.id === boundary.id && item.coverageUntil === '2027-01-02'));
+  assert.ok(!candidate.receivingCases.some(item => [noProof.id,samePayer.id,foreign.id,expired.id,previousQuarter.id].includes(item.id)));
+  assert.ok(candidate.sourceData);
+  assert.match(candidate.sourceData.clinicalDigest,/^[a-f0-9]{64}$/);
+  assert.equal(candidate.sourceData.issued,'2027-01-02');
+  assert.equal(candidate.sourceData.planType,'03');
+  assert.ok(candidate.sourceData.schema);
+  assert.ok(Object.hasOwn(candidate.sourceData,'originalPlanNumber'));
   const path = 'ebz/kfo-transfer-review/' + first.id;
   const input = {approvalReplyId:approval.id,coverageEndReplyId:termination.id,receivingCaseId:receiving.id,
     receivingCaseVersion:receiving.version,lastOldInstalment:4,settlementEvidence:'Fiktive Abrechnung geprüft',synthetic:true};
@@ -119,6 +129,10 @@ test('KFO payer transfer review binds documented insurer evidence without export
   await call(path,{...input,receivingCaseId:noProof.id,receivingCaseVersion:noProof.version},409);
   await call(path,{...input,receivingCaseId:samePayer.id,receivingCaseVersion:samePayer.version},409);
   await call(path,{...input,receivingCaseId:foreign.id,receivingCaseVersion:foreign.version},409);
+  await call(path,{...input,receivingCaseId:expired.id,receivingCaseVersion:expired.version},409);
+  await call(path,{...input,receivingCaseId:previousQuarter.id,receivingCaseVersion:previousQuarter.version},409);
+  const edgeReview = await call(path,{...input,receivingCaseId:boundary.id,receivingCaseVersion:boundary.version});
+  assert.ok(edgeReview.id);
   const exportsBefore = await call('ebz');
   const saved = await call(path,input);
   const repeat = await call(path,input);
@@ -141,6 +155,11 @@ test('KFO payer transfer review binds documented insurer evidence without export
   assert.equal(review.receivingPayerId,'100000002');
   assert.equal(review.receivingPayerName,'Neue Testkasse');
   assert.equal(review.coverageFrom,'2027-01-03');
+  assert.equal(review.coverageUntil,'2027-03-31');
+  assert.equal(review.receivingQuarter,'2027-Q1');
+  assert.equal(review.current,true);
+  assert.equal(review.problem,null);
+  assert.deepEqual(review.sourceData,candidate.sourceData);
   assert.equal(review.proofDate,'2027-01-03');
   assert.equal(review.proofReference,'Fiktiver Nachweis');
   assert.equal(review.endedOn,'2027-01-02');
@@ -162,7 +181,32 @@ test('KFO payer transfer review binds documented insurer evidence without export
   const frozen = (await call('ebz/' + first.id)).kfoTransferReviews.find(item => item.id === saved.id);
   assert.equal(frozen.receivingCaseVersion,receiving.version);
   assert.equal(frozen.receivingPayerId,'100000002');
+  assert.equal(frozen.coverageUntil,'2027-03-31');
+  assert.equal(frozen.receivingQuarter,'2027-Q1');
+  assert.equal(frozen.current,false);
+  assert.equal(typeof frozen.problem,'string');
+  assert.ok(frozen.problem.length > 0);
+  assert.deepEqual(frozen.sourceData,review.sourceData);
   await call(path,input,409);
+  const updatedInput = {...input,receivingCaseVersion:changedCase.version};
+  const newReview = await call(path,updatedInput);
+  assert.notEqual(newReview.id,saved.id);
+  assert.equal(newReview.existing,false);
+  const refreshed = (await call('ebz/' + first.id)).kfoTransferReviews.find(item => item.id === newReview.id);
+  assert.equal(refreshed.current,true);
+  assert.equal(refreshed.problem,null);
+  assert.deepEqual(refreshed.sourceData,review.sourceData);
+  const correctedInput = {...updatedInput,lastOldInstalment:5,settlementEvidence:'Fiktiv korrigierter Abschlagsnachweis'};
+  const corrected = await call(path,correctedInput);
+  assert.notEqual(corrected.id,newReview.id);
+  const correctedAgain = await call(path,correctedInput);
+  assert.equal(correctedAgain.id,corrected.id);
+  assert.equal(correctedAgain.existing,true);
+  const allReviews = (await call('ebz/' + first.id)).kfoTransferReviews;
+  assert.equal(allReviews.find(item => item.id === corrected.id).current,true);
+  assert.equal(allReviews.find(item => item.id === newReview.id).current,false);
+  assert.equal(allReviews.find(item => item.id === newReview.id).lastOldInstalment,4);
+  assert.equal(allReviews.filter(item => item.current).length,1);
   const backupPath = join(directory,'kfo-transfer.sqlite');
   await saveBackup(database,backupPath);
   await inspectDatabase(backupPath);
@@ -274,6 +318,10 @@ test('KFO transfer candidate follows the latest approved plan',async t => {
   const candidate = (await call('ebz/' + latest.id)).kfoTransferCandidate;
   assert.equal(candidate.originalId,latest.id);
   assert.equal(candidate.sourcePlanId,changed.id);
+  assert.equal(candidate.sourceData.planType,'04');
+  assert.equal(candidate.sourceData.issued,'2027-01-03');
+  assert.equal(candidate.sourceData.originalPlanNumber,root.orderNumber);
+  assert.match(candidate.sourceData.clinicalDigest,/^[a-f0-9]{64}$/);
   assert.equal(candidate.approvalReplyId,approval.id);
   assert.equal(candidate.coverageEndReplyId,ending.id);
 });

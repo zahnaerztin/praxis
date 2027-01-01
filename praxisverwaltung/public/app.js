@@ -5449,6 +5449,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false,pmb = fa
     !state.recovery && dispatches.some(entry => !entry.revoked_at) ?
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
+const kfoTransferPlanType = value => ({'03':'03 · Erstplan','04':'04 · Therapieänderung','05':'05 · Verlängerung'}[value] || value);
 function kfoFeedbackOriginalLinks(answerId,technical) {
   return '<div class="actions">' +
     (answerId ? '<a class="btn" href="/api/ebz/replies/' + esc(answerId) + '/download">Kassenantwort als Original-XML herunterladen</a>' : '') +
@@ -5662,15 +5663,24 @@ async function ebzDetail(id) {
         ['BEV a',String(review.previousServices.beva)],...(review.previousServices.lastUpt != null ? [['Zuletzt erbrachte UPT in zeitlicher Folge',String(review.previousServices.lastUpt)]] : []),
         ...(review.previousServices.uptA != null ? [['Anzahl UPTa',String(review.previousServices.uptA)]] : [])]) + '</section>').join('') +
       '<p class="panel-copy">Die Angaben sind als Prüfung dokumentiert. Eine EBZ-Datei wurde dabei nicht erstellt.</p>') : '') +
-    (kfoTransferReviews.length ? panel('KFO-Kassenwechsel · lokale Testprüfungen',kfoTransferReviews.map(review =>
+    (kfoTransferReviews.length ? panel('KFO-Kassenwechsel · lokale Testprüfungen',kfoTransferReviews.map((review,index) =>
       '<section class="ebz-reply"><div class="panel-heading"><h3>Prüfung vom ' + esc(timestamp(review.createdAt)) + '</h3></div>' +
+      (review.current ? '<p>Aktuelle lokale Testprüfung</p>' :
+        '<p role="status"><strong>Überholt:</strong> ' + esc(review.problem || 'Die Prüfgrundlage hat sich geändert. Prüfen Sie den Kassenwechsel erneut.') + '</p>') +
       detailList([['Erfasst durch',review.actor],['Bisherige Krankenkasse',review.oldPayerName],['Bisheriges IK',review.oldPayerId],
         ['Gemeldetes Ende des Leistungsanspruchs',displayDate(review.endedOn)],['Neue Krankenkasse',review.receivingPayerName],
         ['Neues Haupt-IK',review.receivingPayerId],['Nachweiszeitraum laut Fall ab',displayDate(review.coverageFrom)],
+        ['Nachweiszeitraum laut Fall bis',review.coverageUntil ? displayDate(review.coverageUntil) : 'Kein Ende dokumentiert'],
+        ...(review.receivingQuarter ? [['Quartal der geprüften Fallfassung',quarterLabel(review.receivingQuarter)]] : []),
         ['Nachweis',review.proof],['Nachweis geprüft am',displayDate(review.proofDate)],['Nachweisreferenz',review.proofReference],
-        ['Abschlagsnummer für die bisherige Krankenkasse',String(review.lastOldInstalment)],['Nachweis der bisherigen Abrechnung',review.settlementEvidence]]) +
+        ['Abschlagsnummer für die bisherige Krankenkasse',String(review.lastOldInstalment)],['Nachweis der bisherigen Abrechnung',review.settlementEvidence],
+        ...(review.sourceData ? [['Schema der geprüften Testdatei',review.sourceData.schema],['Planart',kfoTransferPlanType(review.sourceData.planType)],
+          ['Ausstellungsdatum des geprüften Plans',displayDate(review.sourceData.issued)],
+          ['Ursprüngliche Plannummer',review.sourceData.originalPlanNumber || 'Keine dokumentiert']] : [])]) +
       '<div class="panel-copy actions">' + link('Neuen KFO-Abrechnungsfall öffnen','gkvcase/' + review.receivingCaseId,'file') +
-      button('Geprüfte Fallfassung ' + review.receivingCaseVersion + ' ansehen','letter-source:' + review.receivingCaseId + ':' + review.receivingCaseVersion,'clock') + '</div></section>').join('') +
+      button('Geprüfte Fallfassung ' + review.receivingCaseVersion + ' ansehen','letter-source:' + review.receivingCaseId + ':' + review.receivingCaseVersion,'clock') +
+      (index === 0 && !review.current && kfoTransferCandidate && !state.recovery ?
+        button('Kassenwechsel erneut prüfen','ebz-kfo-transfer:' + entry.id,'file') : '') + '</div></section>').join('') +
       '<p class="panel-copy">Dies sind lokale Testprüfungen. Es wurde keine EBZ-Datei erstellt, und ein Anspruchsbeginn oder eine Kostenübernahme der neuen Kasse wurde nicht bestätigt.</p>') : '') +
     (hkpExtensionProblem ? '<p class="panel-copy" role="status">' + esc(hkpExtensionProblem) + '</p>' : '') +
     (!hkpExtension && latestHkpNotice ? panel('Testmitteilungen zur HKP-Verlängerung',
@@ -11093,7 +11103,10 @@ async function kfoTransferReviewForm(id) {
   const introduction = '<p>Diese lokale Prüfung verwendet ausschließlich fiktive Testdaten. Sie erstellt keine EBZ-Datei und versendet nichts. Die neue Krankenkasse bestätigt einen Anspruchsbeginn und eine Kostenübernahme gesondert; aus dieser Prüfung ergibt sich kein abrechenbarer Zeitraum.</p>' +
     detailList([['Bisheriger Testantrag',candidate.originalOrderNumber],['Genehmigte Planfassung',String(candidate.sourceVersion)],
       ['Testgenehmigung vom',displayDate(candidate.approvedOn)],['Bisherige Krankenkasse',candidate.oldPayerName],
-      ['Bisheriges IK',candidate.oldPayerId],['Von der bisherigen Krankenkasse gemeldetes Ende',displayDate(candidate.endedOn)]]);
+      ['Bisheriges IK',candidate.oldPayerId],['Von der bisherigen Krankenkasse gemeldetes Ende',displayDate(candidate.endedOn)],
+      ...(candidate.sourceData ? [['Schema der geprüften Testdatei',candidate.sourceData.schema],
+        ['Planart',kfoTransferPlanType(candidate.sourceData.planType)],['Ausstellungsdatum des geprüften Plans',displayDate(candidate.sourceData.issued)],
+        ['Ursprüngliche Plannummer',candidate.sourceData.originalPlanNumber || 'Keine dokumentiert']] : [])]);
   if (!cases.length) {
     modal('KFO-Kassenwechsel prüfen',introduction +
       '<p>Für die neue Krankenkasse ist noch kein passender KFO-Abrechnungsfall mit geprüftem Versicherungsnachweis verfügbar. Erfassen oder prüfen Sie den Fall und seinen Nachweis in der Kassenabrechnung; öffnen Sie danach diese Prüfung erneut.</p>' +
@@ -11131,6 +11144,7 @@ async function kfoTransferReviewForm(id) {
     form.querySelector('[data-kfo-transfer-case]').innerHTML = selected ? detailList([
       ['Neue Krankenkasse',selected.payer],['Haupt-IK',selected.ik],['Abrechnungsquartal',quarterLabel(selected.quarter)],
       ['Fallfassung',String(selected.version)],['Nachweiszeitraum laut Fall ab',displayDate(selected.coverageFrom)],
+      ['Nachweiszeitraum laut Fall bis',selected.coverageUntil ? displayDate(selected.coverageUntil) : 'Kein Ende dokumentiert'],
       ['Nachweis',selected.proof],['Nachweis geprüft am',displayDate(selected.proofDate)],['Nachweisreferenz',selected.proofReference]]) : '<p>Bitte einen KFO-Abrechnungsfall auswählen.</p>';
   };
   form.elements.receivingCase.addEventListener('change',showCase); showCase();

@@ -17,7 +17,7 @@ import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
 import {hkpTransferXmlDigest,verifyEbzHkpTransferArtifact} from './ebz-hkp-transfer.mjs';
-import {readEbzHkpParties,readEbzHkpTransferApplication,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz,readSwsKfoEbz,readSwsKbrEbz,readSwsKglEbz} from './ebz-reply.mjs';
+import {readEbzHkpParties,readEbzHkpTransferApplication,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzKfoTransferSource,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz,readSwsKfoEbz,readSwsKbrEbz,readSwsKglEbz} from './ebz-reply.mjs';
 import {swsParEbzReference,swsProstheticEbzReference,swsKfoEbzReference,swsKbrEbzReference,swsKglEbzReference} from './sws-par.mjs';
 import {readSwsLabIdentity,swsLabReference} from './sws-labor.mjs';
 import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
@@ -1372,11 +1372,17 @@ function summary(db) {
         OR length(trim(coalesce(json_extract(t.data,'$.oldPayerName'),'')))=0
         OR coalesce(json_extract(t.data,'$.proof'),'') NOT IN ('eGK extern geprüft','Ersatznachweis extern geprüft','Anderer Nachweis extern geprüft') LIMIT 1`).get();
     assert(!invalid,'Eine KFO-Kassenwechselprüfung hat widersprüchliche Versicherungs- oder Genehmigungsbezüge.');
-    for (const row of db.prepare(`SELECT t.data,e.xml FROM ebz_kfo_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export`).iterate()) {
-      const data = JSON.parse(row.data), parties = readEbzKfoParties(row.xml);
+    for (const row of db.prepare(`SELECT t.data,e.xml,e.order_number,e.schema_version,
+      json_extract(v.data,'$.coverageUntil') AS receiving_until
+      FROM ebz_kfo_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export
+      JOIN revisions v ON v.record=t.receiving_case AND v.version=t.receiving_version`).iterate()) {
+      const data = JSON.parse(row.data);
+      const {parties,orderNumber,schema} = readEbzKfoTransferSource(row.xml);
       assert(/^\d{9}$/.test(data.receivingPayerId) && parties.payerId === data.oldPayerId && parties.insured.Krankenkasse === data.oldPayerName &&
+        orderNumber === row.order_number && schema === row.schema_version &&
         day(data.endedOn,'Ende bei der bisherigen Krankenkasse') && day(data.coverageFrom,'Beginn bei der neuen Krankenkasse') &&
-        day(data.proofDate,'Datum der Anspruchsprüfung'),
+        day(data.proofDate,'Datum der Anspruchsprüfung') && (!row.receiving_until ||
+          day(row.receiving_until,'Ende des Nachweises der neuen Krankenkasse') >= data.coverageFrom),
       'Eine KFO-Kassenwechselprüfung hat widersprüchliche XML- oder Datumsangaben.');
     }
   }

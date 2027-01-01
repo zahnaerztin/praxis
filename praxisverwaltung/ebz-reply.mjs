@@ -424,6 +424,106 @@ export function readEbzKfoParties(xml) {
   return readEbzApplicationParties(root,header);
 }
 
+// Read the approved source as structured XML, without regenerating the clinical plan.
+export function readEbzKfoTransferSource(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'KFO','Die Kassenwechselprüfung benötigt einen KFO-Testantrag.');
+  const ant = messageNamespace('ANT','2.0'), kfo = messageNamespace('KFO','2.0');
+  const kfoa = messageNamespace('KFOA',header.schema === '3.0.0' ? '2.0' : '1.0');
+  const [application] = root.children;
+  identity(application,'Antrag',rootNamespace);
+  const {Leistung:payload} = fields(application,ant,[
+    ['Versicherter',1,1,node => node],['Zahnarzt',1,1,node => node],
+    ['Leistung',1,1,node => fields(node,ant,[['KFO',1,1,item => item]]).KFO],
+  ]);
+  const number = value => pattern(value,/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/,'KFO-Antragsnummer');
+  const clinical = [];
+  const groups = new Set(['Verlaengerung','Angaben_zur_Anamnese','Anamnese','Zahnangaben','Angaben_zur_Diagnose',
+    'Oberkiefer','Unterkiefer','Diagnose','Angaben_zur_Bisslage','Bisslage','Angaben_zur_Therapie','Therapie',
+    'Verwendete_Geraete','Geraet','Diagnostik_und_Behandlung','Leistung_BEMA','Massnahmen','OK_119','UK_119','UK_120',
+    'Bewertung','Sonstige_Leistung']);
+  const children = {
+    Verlaengerung:['Behandlungsbeginn','Beginn_Verlaengerung','Voraussichtliche_Dauer'],
+    Angaben_zur_Anamnese:['Anamnese'],Anamnese:['Anamnesekennzeichen','Zahnangaben','Zusaetzliche_Erlaeuterung_Anamnese'],
+    Zahnangaben:['Zahnangabe'],Angaben_zur_Diagnose:['Oberkiefer','Unterkiefer','Angaben_zur_Bisslage'],
+    Angaben_zur_Therapie:['Oberkiefer','Unterkiefer','Angaben_zur_Bisslage'],Oberkiefer:['Diagnose','Therapie'],
+    Unterkiefer:['Diagnose','Therapie'],Diagnose:['Diagnosekennzeichen','Zahnangaben','Zusaetzliche_Erlaeuterung_Diagnose'],
+    Therapie:['Therapiekennzeichen','Zahnangaben','Zusaetzliche_Erlaeuterung_Therapie'],Angaben_zur_Bisslage:['Bisslage'],
+    Bisslage:['Bisslagekennzeichen','Zahnangaben','Millimeterangabe','Zusaetzliche_Erlaeuterung_Bisslage_Diagnose',
+      'Zusaetzliche_Erlaeuterung_Bisslage_Therapie'],Verwendete_Geraete:['Geraet'],
+    Geraet:['Geraetekennzeichen','Zusaetzliche_Erlaeuterung_Geraet'],
+    Diagnostik_und_Behandlung:['Leistung_BEMA','Massnahmen','Sonstige_Leistung'],
+    Leistung_BEMA:['Gebuehrennummer_BEMA','Anzahl'],Sonstige_Leistung:['Gebuehrennummer_BEMA','Anzahl'],
+    Massnahmen:['OK_119','UK_119','UK_120'],OK_119:['Bewertung','Summe','Schwierigkeitsgrad'],
+    UK_119:['Bewertung','Summe','Schwierigkeitsgrad'],UK_120:['Bewertung','Summe','Schwierigkeitsgrad'],
+    Bewertung:['Kriterium','Punkte','Zusaetzliche_Punkte_Kriterium_3'],
+  };
+  const required = {Verlaengerung:['Behandlungsbeginn','Beginn_Verlaengerung','Voraussichtliche_Dauer'],
+    Anamnese:['Anamnesekennzeichen'],Diagnose:['Diagnosekennzeichen'],Therapie:['Therapiekennzeichen'],
+    Bisslage:['Bisslagekennzeichen'],Geraet:['Geraetekennzeichen'],Diagnostik_und_Behandlung:['Massnahmen'],
+    Leistung_BEMA:['Gebuehrennummer_BEMA','Anzahl'],Sonstige_Leistung:['Gebuehrennummer_BEMA','Anzahl'],
+    OK_119:['Bewertung','Summe','Schwierigkeitsgrad'],UK_119:['Bewertung','Summe','Schwierigkeitsgrad'],
+    UK_120:['Bewertung','Summe','Schwierigkeitsgrad'],Bewertung:['Kriterium','Punkte']};
+  const repeat = {Anamnese:99,Diagnose:99,Therapie:99,Bisslage:99,Zahnangabe:32,Geraet:21,Leistung_BEMA:30,Bewertung:5,Sonstige_Leistung:3};
+  function clinicalNode(node,context = '') {
+    identity(node,node.local,kfoa);
+    check(!node.attributes.length,'Ein KFO-Planfeld enthält unerwartete Attribute.');
+    if (!groups.has(node.local)) {
+      const value = elementText(node);
+      check(value.length > 0,'Ein KFO-Planfeld ist leer: ' + node.local + '.');
+      return {name:node.local,value};
+    }
+    check(!node.text.trim() && (node.children.length || node.local === 'Massnahmen'),
+      'Eine KFO-Planfeldgruppe ist leer oder enthält unerwarteten Text.');
+    const counts = new Map();
+    let position = -1;
+    for (const child of node.children) {
+      const next = children[node.local].indexOf(child.local);
+      check(next >= position && next >= 0,'Unerwartetes oder falsch angeordnetes KFO-Planfeld: ' + child.local + '.');
+      position = next;
+      check(!(['Oberkiefer','Unterkiefer'].includes(node.local) &&
+        ((context === 'Angaben_zur_Diagnose' && child.local !== 'Diagnose') ||
+         (context === 'Angaben_zur_Therapie' && child.local !== 'Therapie'))),
+      'Eine KFO-Kiefergruppe passt nicht zu Diagnose oder Therapie.');
+      const count = (counts.get(child.local) || 0) + 1;
+      check(count <= (repeat[child.local] || 1),'Ein KFO-Planfeld ist zu oft vorhanden: ' + child.local + '.');
+      counts.set(child.local,count);
+    }
+    check((required[node.local] || []).every(name => counts.has(name)),
+      'Eine KFO-Planfeldgruppe enthält nicht alle Pflichtfelder: ' + node.local + '.');
+    return {name:node.local,value:node.children.map(child => clinicalNode(child,node.local))};
+  }
+  const keep = (name,min = 1) => [name,min,1,node => {
+    const parsed = clinicalNode(node); clinical.push(parsed); return parsed;
+  }];
+  const aRules = [
+    scalar('Krankenkassenwechsel_Behandlerwechsel',v => one(v,['0'],'KFO-Wechselkennzeichen')),
+    keep('Antragsnummer_urspruenglicher_Behandlungsplan',0),keep('Unfall',0),
+    keep('Kennzeichen_Behandlungsart',header.schema === '3.0.0' ? 1 : 0),keep('Verlaengerung',0),
+    keep('KIG',0),keep('KIG_E3_E4',0),keep('Angaben_zur_Anamnese',0),
+    keep('Angaben_zur_Diagnose'),keep('Angaben_zur_Therapie'),keep('Verwendete_Geraete'),
+    keep('Diagnostik_und_Behandlung'),keep('Behandlungsdauer',0),keep('Material_und_Laborkosten',0),keep('Gesamtkosten'),
+  ];
+  const data = fields(payload,kfo,[
+    scalar('Verarbeitungskennzeichen',v => one(v,['10'],'Verarbeitungskennzeichen')),
+    scalar('Antragsnummer',number),scalar('Ausstellungsdatum',v => date(v,'KFO-Ausstellungsdatum')),
+    scalar('Art_des_Behandlungsplans',v => one(v,['03','04','05'],'KFO-Planart')),
+    ['KFOA',1,1,node => fields(node,kfoa,aRules)],
+  ]);
+  const {Antragsnummer:orderNumber,Ausstellungsdatum:issued,Art_des_Behandlungsplans:planType,KFOA:source} = data;
+  const originalPlanNumber = source.Antragsnummer_urspruenglicher_Behandlungsplan?.value || '';
+  if (originalPlanNumber) number(originalPlanNumber);
+  const parties = readEbzApplicationParties(root,header);
+  check(orderNumber.startsWith(parties.provider.Abrechnungsnummer + issued.slice(2,7).replace('-','') + 'KF') &&
+    issued <= header.date && (!originalPlanNumber || originalPlanNumber.startsWith(parties.provider.Abrechnungsnummer) &&
+      originalPlanNumber !== orderNumber) && !(planType === '03' && originalPlanNumber) &&
+    Boolean(source.Verlaengerung) === (planType === '05') &&
+    (planType === '03' ? Boolean(source.KIG && source.Angaben_zur_Anamnese) : !source.KIG && !source.KIG_E3_E4),
+  'Die KFO-Planart oder der ursprüngliche Planbezug ist widersprüchlich.');
+  return {...header,orderNumber,issued,planType,originalPlanNumber,parties,clinical};
+}
+
 export function readEbzKfoPaperFollowup(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500), header = heading(root);
   check(header.type === 'KFO','Wählen Sie einen KFO-Folgeantrag.');

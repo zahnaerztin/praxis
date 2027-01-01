@@ -737,15 +737,24 @@ function overview(archive,files) {
     const displayDay = value => value ? value.split('-').reverse().join('.') : '';
     return '<p>Lokale Prüfung mit fiktiven Daten. Die neue Krankenkasse bestätigt die Kostenübernahme und den Anspruchsbeginn gesondert.</p>' +
       '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Stand beim Aktenexport':item.current ? 'Aktuelle Wechselprüfung' : item.problem || 'Frühere Wechselprüfung',
       'Ursprüngliche Antragsnummer':item.originalOrderNumber,
       'Bisherige Krankenkasse':item.oldPayerName,'Haupt-IK der bisherigen Krankenkasse':item.oldPayerId,
       'Von der bisherigen Krankenkasse gemeldetes Ende':displayDay(item.endedOn),
       'Abschlagsnummer für die bisherige Krankenkasse':item.lastOldInstalment,
       'Nachweis der Abschlagsprüfung':item.settlementEvidence,
       'Neue Krankenkasse':item.receivingPayerName,'Haupt-IK der neuen Krankenkasse':item.receivingPayerId,
-      'Nachweiszeitraum laut neuer Fallfassung ab':displayDay(item.coverageFrom),'Art des Versicherungsnachweises':item.proof,
+      'Leistungsquartal laut neuer Fallfassung':item.receivingQuarter,
+      'Nachweiszeitraum laut neuer Fallfassung ab':displayDay(item.coverageFrom),
+      'Nachweiszeitraum laut neuer Fallfassung bis':displayDay(item.coverageUntil) || 'Offen',
+      'Art des Versicherungsnachweises':item.proof,
       'Prüfdatum des Anspruchsnachweises':displayDay(item.proofDate),'Nachweisangaben':item.proofReference,
       'Genehmigungsantwort':item.approvalReplyId,'Endeantwort':item.coverageEndReplyId,'Erfasst am':item.createdAt,
+      ...(item.sourceData ? {'Geprüfte EBZ-Quelle':{
+        'Logische Version':item.sourceData.schema,'Planart':item.sourceData.planType,'Ausstellungsdatum':displayDay(item.sourceData.issued),
+        'Antragsnummer des ursprünglichen Behandlungsplans':item.sourceData.originalPlanNumber,
+        'SHA-256 der klinischen Quelldaten':item.sourceData.clinicalDigest,
+      }} : {}),
     }) + '<dl><dt>Geprüfte KFO-Planfassung</dt><dd>' + revisionReference(item.sourcePlanId,item.sourceVersion,
       'KFO-Plan · Fassung ' + item.sourceVersion) + '</dd><dt>Neuer KFO-Abrechnungsfall</dt><dd>' +
       revisionReference(item.receivingCaseId,item.receivingCaseVersion,'Neuer Fall · Fassung ' + item.receivingCaseVersion) +

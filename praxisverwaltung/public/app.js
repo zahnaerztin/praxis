@@ -6035,7 +6035,7 @@ function hkpSignedFormPanel(plan,evidence) {
 function hkpAttachmentSelect(name,label,files) {
   return select(name,label,[['','Bitte auswählen'],...files.map(file => [file.id,
     [file.data.title,file.data.filename,timestamp(file.created)].filter(Boolean).join(' · ')])],'') +
-    '<div class="wide" data-hkp-file-preview hidden><p data-hkp-file-description aria-live="polite"></p>' +
+    '<div class="wide" data-hkp-file-preview hidden><p class="long-text" data-hkp-file-description aria-live="polite"></p>' +
     '<a class="text-link" data-hkp-file-link target="_blank" rel="noopener noreferrer">Ausgewähltes PDF prüfen (neues Tab)</a></div>';
 }
 function setupHkpAttachmentSelect(form,name,files) {

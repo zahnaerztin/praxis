@@ -16,7 +16,7 @@ import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
-import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzParApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
+import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { buildEbzTestPmb } from './ebz-pmb.mjs';
@@ -1695,6 +1695,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
     const pmbBases = all(`SELECT b.* FROM ebz_pmb_basis b JOIN ebz_exports e ON e.id=b.notice JOIN records r ON r.id=e.plan
       WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
+    const pmbAmendments = all(ebzPmbAmendmentLinks + ` JOIN ebz_exports e ON e.id=m.amendment JOIN records r ON r.id=e.plan
+      WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
     const eebDocuments = all(`SELECT e.id,e.imported_at,e.data,a.name AS imported_by FROM eeb_test_documents e
       JOIN accounts a ON a.id=e.actor WHERE e.patient=? ORDER BY e.imported_at,e.id`,patient.id)
       .map(row => ({...parseRecord(row),download:'/api/eeb/tests/' + row.id + '/download'}));
@@ -1762,7 +1764,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       JOIN accounts a ON a.id=p.actor LEFT JOIN accounts w ON w.id=p.withdrawn_by
       WHERE r.patient=? ORDER BY p.requested_at,p.id`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
-      ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,pmbBases,
+      ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,pmbBases,pmbAmendments,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -5353,12 +5355,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const pmbBlocked = parState ? pmbTestState(row.id).blocked : false;
     return all(`SELECT e.id,e.plan_version,e.order_number,e.simulated_date,e.message_type,
       c.previous_notice AS previous_cpt_notice,p.order_number AS previous_cpt_order_number,
+      m.original_export AS original_pmb_export,pm.order_number AS original_pmb_order_number,
       (SELECT h.original_export FROM ebz_hkp_extensions h WHERE h.notice=e.id) AS original_hkp_export,
       (SELECT r.message FROM ebz_test_replies r WHERE r.export=e.id AND r.kind='ANW'
         ORDER BY json_extract(r.message,'$.date') DESC,json_extract(r.message,'$.time') DESC,r.imported_at DESC,r.id DESC LIMIT 1) AS response,
       (SELECT count(*) FROM ebz_test_replies r WHERE r.export=e.id AND r.kind='FEH') AS technical_errors
       FROM ebz_exports e LEFT JOIN ebz_cpt_amendments c ON c.notice=e.id
       LEFT JOIN ebz_exports p ON p.id=c.previous_notice
+      LEFT JOIN ebz_pmb_amendments m ON m.amendment=e.id LEFT JOIN ebz_exports pm ON pm.id=m.original_export
       WHERE e.plan=? ORDER BY e.plan_version DESC,e.created DESC,e.id`,row.id).map(({response,...entry}) => {
         const parAmendment = parState ? get(ebzParAmendmentLinks + ' WHERE m.amendment=?',entry.id) : null;
         return {...entry,response:response ? JSON.parse(response) : null,
@@ -8989,17 +8993,27 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     return {blocked:false,basis:null,failed,retryDate};
   }
+  const ebzPmbAmendmentLinks = `SELECT m.*,o.order_number AS original_order_number,o.plan_version AS original_version
+    FROM ebz_pmb_amendments m JOIN ebz_exports o ON o.id=m.original_export`;
   function pmbTestState(source,excludedId = '') {
     const failed = new Set();
     let retryDate = '';
-    for (const entry of ebzCaseTestHistory(source,'PMB',excludedId)) {
-      if (entry.answer || (entry.dispatch && !entry.technical_rejection)) return {blocked:true,failed,retryDate};
-      if (entry.technical_rejection) {
+    const history = ebzCaseTestHistory(source,'PMB',excludedId);
+    const cutoffs = history.filter(entry => entry.answer?.outcome === 'Ende des Leistungsanspruchs')
+      .map(entry => entry.answer.ended);
+    const coverageUnclear = cutoffs.includes('') || history.some(entry => entry.answer?.outcome === 'Fehlende Versicherung');
+    const coverageUntil = cutoffs.filter(Boolean).sort()[0] || null;
+    let active = null;
+    for (const entry of history) {
+      if (!active && (entry.answer || (entry.dispatch && !entry.technical_rejection))) active = entry;
+      if (entry.technical_rejection && !entry.answer) {
         failed.add(entry.id);
         retryDate = [retryDate,entry.simulated_date,entry.dispatch_date || ''].sort().at(-1);
       }
     }
-    return {blocked:false,failed,retryDate};
+    const basis = !coverageUnclear && active?.dispatch && !active.technical_rejection &&
+      (!coverageUntil || active.dispatch_date <= coverageUntil) ? active : null;
+    return {blocked:Boolean(active),basis,coverageUntil,failed,retryDate};
   }
   function pmbArtifactContent(xml) {
     return xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')
@@ -9018,7 +9032,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const content = pmbArtifactContent(artifact.xml);
       const existing = all(`SELECT e.id,e.order_number,e.schema_version,e.xml FROM ebz_exports e
         JOIN ebz_pmb_basis b ON b.notice=e.id WHERE e.plan=? AND e.plan_version=? AND e.message_type='PMB'
-          AND b.entitlement=? AND b.evidence=? ORDER BY e.rowid DESC`,source.id,source.version,entitlement,evidence)
+          AND b.entitlement=? AND b.evidence=? AND NOT EXISTS (SELECT 1 FROM ebz_pmb_amendments m WHERE m.amendment=e.id)
+        ORDER BY e.rowid DESC`,source.id,source.version,entitlement,evidence)
         .find(entry => !failed.has(entry.id) && pmbArtifactContent(entry.xml) === content);
       if (existing) return {id:existing.id,orderNumber:existing.order_number,schema:existing.schema_version,existing:true};
       check(!blocked,'Für diesen Befund ist bereits eine PMB-Testübergabe oder Rückmeldung dokumentiert.',409);
@@ -9027,6 +9042,55 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const id = saveEbzArtifact(source,account,artifact);
       run('INSERT INTO ebz_pmb_basis VALUES (?,?,?)',id,entitlement,evidence);
       audit(account.id,'ebz.pmb.create',id);
+      return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
+    });
+  });
+  function pmbClinicalContent(application) {
+    return JSON.stringify({reasons:[...application.input.reasons].sort(),
+      services:[...application.input.services].sort((a,b) => a.tooth.localeCompare(b.tooth))});
+  }
+  route('POST', /^\/api\/ebz\/pmb\/([0-9a-f-]+)\/amendment$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.confirmed === true,'Bestätigen Sie dieselbe zuständige Krankenkasse und Praxis.');
+    const originalId = field(input.original,'Ursprüngliche PMB-Testanzeige',36,true);
+    const reason = field(input.reason,'Grund der PMB-Änderung',2000,true);
+    return transaction(db,() => {
+      const source = recordAccess(account,match[1]);
+      check(source.kind === 'parstatus' && source.data.type === 'Erstbefund','PAR-Erstbefund nicht gefunden.',404);
+      check(source.version === input.version,'Der Befundstand hat sich geändert. Öffnen Sie die Akte erneut.',409);
+      const previous = get(`SELECT e.xml,b.entitlement,b.evidence FROM ebz_exports e JOIN ebz_pmb_basis b ON b.notice=e.id
+        WHERE e.id=? AND e.plan=? AND e.message_type='PMB'`,originalId,source.id);
+      check(previous,'Die vorangegangene PMB-Testanzeige gehört nicht zu diesem Befund.',404);
+      const original = readEbzPmbApplication(previous.xml);
+      const practice = profile();
+      const {payerId,provider} = original.parties;
+      check(String(practice.street || '').trim() === provider.Strasse_und_Hausnummer,
+        'Die Praxisanschrift stimmt nicht mit der ursprünglichen PMB-Testanzeige überein.',409);
+      const qualified = {...input,entitlement:previous.entitlement,payerId:input.payerId ?? payerId,
+        billingNumber:input.billingNumber ?? provider.Abrechnungsnummer};
+      const artifact = buildEbzTestPmb({source,patient:readPatient(source.patient),practice,input:qualified,original});
+      const changed = readEbzPmbApplication(artifact.xml);
+      const {basis,failed,retryDate,coverageUntil} = pmbTestState(source.id);
+      const content = pmbArtifactContent(artifact.xml);
+      const existing = all(`SELECT e.id,e.order_number,e.schema_version,e.xml,m.reason,m.original_dispatch,
+        EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id) AS dispatched
+        FROM ebz_exports e JOIN ebz_pmb_amendments m ON m.amendment=e.id
+        WHERE m.original_export=? AND e.plan_version=? ORDER BY e.rowid DESC`,originalId,source.version)
+        .find(entry => !failed.has(entry.id) && entry.reason === reason && pmbArtifactContent(entry.xml) === content &&
+          (entry.dispatched || entry.original_dispatch === basis?.dispatch));
+      if (existing) return {id:existing.id,orderNumber:existing.order_number,schema:existing.schema_version,existing:true};
+      check(basis?.id === originalId,'Die gewählte PMB-Testanzeige ist derzeit keine wirksame Bezugsgrundlage für eine Änderung.',409);
+      check(!parTestState(source.id).blocked,'Für diesen Befund läuft bereits ein regulärer PAR-Testvorgang.',409);
+      check(pmbClinicalContent(changed) !== pmbClinicalContent(original),
+        'Ändern Sie mindestens einen fachlichen Grund oder eine geplante Zahnleistung.',422);
+      check(changed.issued >= basis.dispatch_date && artifact.submissionDate >= retryDate,
+        'Die PMB-Änderung liegt vor einer bereits dokumentierten Testübergabe.',422);
+      check(!coverageUntil || artifact.submissionDate <= coverageUntil,
+        'Die PMB-Änderung liegt nach dem dokumentierten Ende des Leistungsanspruchs.',409);
+      const id = saveEbzArtifact(source,account,artifact);
+      run('INSERT INTO ebz_pmb_basis VALUES (?,?,?)',id,previous.entitlement,previous.evidence);
+      run('INSERT INTO ebz_pmb_amendments VALUES (?,?,?,?)',id,originalId,basis.dispatch,reason);
+      audit(account.id,'ebz.pmb.amend',id);
       return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
     });
   });
@@ -9154,6 +9218,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const cptOrigin = entry.message_type === 'MIT' && entry.area === 'PA' ?
       get(cptOriginLinks + ' WHERE c.notice=?',entry.id) : null;
     const pmbBasis = entry.message_type === 'PMB' ? get('SELECT entitlement,evidence FROM ebz_pmb_basis WHERE notice=?',entry.id) : null;
+    const pmbAmendment = pmbBasis ? get(ebzPmbAmendmentLinks + ' WHERE m.amendment=?',entry.id) || null : null;
+    const pmbState = pmbBasis ? pmbTestState(entry.plan) : null;
+    const pmbAmendmentDate = pmbState?.basis?.id === entry.id ? pmbState.basis.dispatch_date : null;
+    const pmbInput = pmbBasis ? readEbzPmbApplication(get('SELECT xml FROM ebz_exports WHERE id=?',entry.id).xml).input : null;
     const cptHistoryEntries = cptOrigin ? cptHistory(entry.plan) : [];
     const cptRoot = cptHistoryEntries.find(item => item.id === entry.id)?.root;
     const cptBasis = cptRoot ? cptChainState(cptHistoryEntries,cptRoot) : null;
@@ -9168,6 +9236,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
       cptOrigin:cptOrigin || null,canAmendCpt:Boolean(cptAmendmentDate),cptAmendmentDate,cptInput,pmbBasis:pmbBasis || null,
+      pmbAmendment,canAmendPmb:Boolean(pmbAmendmentDate),pmbAmendmentDate,pmbAmendmentUntil:pmbState?.coverageUntil || null,pmbInput,
       hkpApprovalDate:canExtendHkp ? hkpAnswer.decided : null,
       hkpExpiryDate:canExtendHkp ? hkpApprovalEnd({noticeDate:hkpAnswer.decided}) : null,origin:origin || null,originSnapshot};
   });
@@ -9226,8 +9295,19 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const current = ebzCaseTestHistory(request.plan,'PMB').find(entry => entry.id === request.id);
         check(!current.answer && !current.dispatch && !current.technical_rejection,
           'Diese PMB-Testanzeige hat bereits eine Testübergabe oder Rückmeldung. Erstellen Sie nach einem technischen Fehler eine neue Testdatei.',409);
-        const {blocked,retryDate} = pmbTestState(request.plan,request.id);
-        check(!blocked,'Für diesen Befund ist bereits eine andere PMB-Testübergabe oder Rückmeldung dokumentiert.',409);
+        const {blocked,basis,retryDate,coverageUntil} = pmbTestState(request.plan,request.id);
+        const linked = get(ebzPmbAmendmentLinks + ' WHERE m.amendment=?',request.id);
+        if (linked) {
+          check(basis?.id === linked.original_export && basis.dispatch === linked.original_dispatch,
+            'Die vorherige PMB-Testanzeige ist derzeit keine wirksame Bezugsgrundlage für diese Testübergabe.',409);
+          const {parties} = readEbzPmbApplication(request.xml);
+          check(String(profile().street || '').trim() === parties.provider.Strasse_und_Hausnummer,
+            'Die Praxisanschrift stimmt nicht mehr mit der gespeicherten Testanzeige überein.',409);
+          check(!coverageUntil || date <= coverageUntil,
+            'Die Testübergabe liegt nach dem dokumentierten Ende des Leistungsanspruchs.',409);
+        } else {
+          check(!blocked,'Für diesen Befund ist bereits eine andere PMB-Testübergabe oder Rückmeldung dokumentiert.',409);
+        }
         check(date >= retryDate,'Diese PMB-Testübergabe liegt vor der vorherigen Testübergabe.',422);
       }
       if (request.message_type === 'MIT' && request.area === 'PA') {
@@ -9280,6 +9360,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Diese Testübergabe belegt bereits den Bezug einer Änderungsanzeige.',409);
       check(!get('SELECT 1 FROM ebz_cpt_amendments WHERE previous_dispatch=?',dispatch.id),
         'Diese Testübergabe belegt bereits den Bezug einer CPT-Änderungsmitteilung.',409);
+      check(!get('SELECT 1 FROM ebz_pmb_amendments WHERE original_dispatch=?',dispatch.id),
+        'Diese Testübergabe belegt bereits den Bezug einer PMB-Änderungsanzeige.',409);
       run('UPDATE ebz_test_dispatches SET revoked_at=?,revoked_by=?,revocation_reason=? WHERE id=?',now(),account.id,reason,dispatch.id);
       audit(account.id,'ebz.test_dispatch.revoke',dispatch.id);
       return {id:dispatch.id,existing:false};

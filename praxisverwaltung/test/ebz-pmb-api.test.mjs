@@ -122,11 +122,82 @@ test('PMB test notices are separate from PAR and handle insurer responses by sch
     date,synthetic:true,messageId:'pmb-blocked-by-par@praxis.invalid',reference:'Fiktive Übergabe',
   });
   await call('ebz/pmb/' + parRecord.id,{...retryInput,version:parRecord.version},409);
+  assert.equal((await call('ebz/' + retry.id)).canAmendPmb,true);
+  const amendmentPath = retryPath + '/amendment';
+  const amendmentInput = {...retryInput,original:retry.id,confirmed:true,reason:'Fiktive Berichtigung',
+    reasons:['2'],services:[{tooth:'16',code:'AITb'}]};
+  await call(amendmentPath,{...amendmentInput,confirmed:false},400);
+  await call(amendmentPath,{...amendmentInput,original:failed.id},409);
+  const [amendment,repeat] = await Promise.all([
+    call(amendmentPath,amendmentInput),call(amendmentPath,amendmentInput),
+  ]);
+  assert.equal(repeat.id,amendment.id);
+  assert.deepEqual([amendment.existing,repeat.existing].sort(),[false,true]);
+  const amendmentXml = await call('ebz/' + amendment.id + '/download');
+  const retryXml = await call('ebz/' + retry.id + '/download');
+  assert.match(amendmentXml,/<pmb:Verarbeitungskennzeichen>21<\/pmb:Verarbeitungskennzeichen>/);
+  assert.ok(amendmentXml.includes(retry.orderNumber));
+  for (const group of ['Versicherter','Zahnarzt']) {
+    const pattern = new RegExp('<ant:' + group + '>.*?</ant:' + group + '>');
+    assert.equal(amendmentXml.match(pattern)[0],retryXml.match(pattern)[0]);
+  }
+  const amendmentDetail = await call('ebz/' + amendment.id);
+  assert.equal(amendmentDetail.pmbAmendment.original_export,retry.id);
+  assert.equal(amendmentDetail.pmbAmendment.original_order_number,retry.orderNumber);
+  assert.deepEqual(amendmentDetail.pmbInput.reasons,['2']);
+  assert.deepEqual(amendmentDetail.pmbBasis,{entitlement:'care_grade',evidence:common.entitlementEvidence});
+  const entries = await call('periodontal/' + retryRecord.id + '/test-applications');
+  assert.ok(entries.some(item => item.id === amendment.id && item.original_pmb_export === retry.id &&
+    item.original_pmb_order_number === retry.orderNumber));
+  await call('ebz/' + amendment.id + '/test-dispatches',{
+    date,synthetic:true,messageId:'pmb-amendment@praxis.invalid',reference:'Fiktive Übergabe',
+  });
+  assert.equal((await call('ebz/' + retry.id)).canAmendPmb,false);
+  assert.equal((await call('ebz/' + amendment.id)).canAmendPmb,true);
+  await call(amendmentPath,{...amendmentInput,reason:'Veralteter Bezug',services:[{tooth:'15',code:'AITa'}]},409);
+  const amendmentFailure = failure.replace('pmb-feh@praxis.invalid','pmb-amendment@praxis.invalid');
+  assert.equal((await call('ebz/replies',amendmentFailure)).entry,amendment.id);
+  assert.equal((await call('ebz/' + amendment.id)).canAmendPmb,false);
+  assert.equal((await call('ebz/' + retry.id)).canAmendPmb,true);
+  const fallback = await call(amendmentPath,amendmentInput);
+  assert.notEqual(fallback.id,amendment.id);
+  assert.ok((await call('ebz/' + fallback.id + '/download')).includes(retry.orderNumber));
+  await call('ebz/' + fallback.id + '/test-dispatches',{
+    date,synthetic:true,messageId:'pmb-fallback@praxis.invalid',reference:'Fiktive Übergabe',
+  });
+  const next = await call(amendmentPath,{...amendmentInput,original:fallback.id,reason:'Weitere fiktive Änderung',
+    services:[{tooth:'15',code:'AITa'}]});
+  assert.ok((await call('ebz/' + next.id + '/download')).includes(fallback.orderNumber));
+  const patientArchive = await call('patients/' + patient.id + '/export');
+  assert.ok(patientArchive.pmbAmendments.some(item => item.amendment === next.id && item.original_export === fallback.id));
+
+  for (const state of ['missing','ending','unknownEnd']) {
+    const status = await call('records/parstatus',{...chart,title:'Fiktiver PMB-Versicherungsfall ' + state});
+    const path = 'ebz/pmb/' + status.id;
+    const data = {...retryInput,version:status.version};
+    const sent = await call(path,data);
+    await call('ebz/' + sent.id + '/test-dispatches',{
+      date,synthetic:true,messageId:'pmb-insurance-' + state + '@praxis.invalid',reference:'Fiktive Übergabe',
+    });
+    let response = reply(sent.orderNumber,'3.0.0',date,state === 'missing' ? '10' : '11',state === 'missing' ? '2' : '3');
+    if (state === 'unknownEnd') response = response.replace('<r:Endedatum>20270102</r:Endedatum>','');
+    await call('ebz/replies',response);
+    const change = {...data,original:sent.id,confirmed:true,reason:'Fiktive Änderung nach Rückmeldung',
+      reasons:['2'],services:[{tooth:'15',code:'AITa'}]};
+    if (state === 'ending') {
+      const onEnd = await call(path + '/amendment',change);
+      assert.ok(onEnd.id);
+      await call(path + '/amendment',{...change,issueDate:'2027-01-03',submissionDate:'2027-01-03',
+        reason:'Nach Ende'},409);
+    } else await call(path + '/amendment',change,409);
+  }
   const backupPath = join(directory,'backup.sqlite');
   await saveBackup(database,backupPath);
   const backup = new DatabaseSync(backupPath,{readOnly:true});
   try {
     assert.deepEqual({...backup.prepare('SELECT entitlement,evidence FROM ebz_pmb_basis WHERE notice=?').get(retry.id)},
       {entitlement:retryInput.entitlement,evidence:retryInput.entitlementEvidence});
+    assert.equal(backup.prepare('SELECT original_export FROM ebz_pmb_amendments WHERE amendment=?').get(next.id).original_export,
+      fallback.id);
   } finally { backup.close(); }
 });

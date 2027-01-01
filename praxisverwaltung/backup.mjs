@@ -324,6 +324,20 @@ function summary(db) {
         OR (b.notice IS NOT NULL AND e.message_type IS NOT 'PMB') LIMIT 1`).get();
     assert(!invalid,'Eine PMB-Testanzeige oder ihr Anspruchsnachweis ist einem falschen Vorgang zugeordnet.');
   }
+  if (tables.has('ebz_pmb_amendments')) {
+    const invalid = db.prepare(`SELECT m.amendment FROM ebz_pmb_amendments m
+      JOIN ebz_exports e ON e.id=m.amendment JOIN ebz_exports o ON o.id=m.original_export
+      JOIN ebz_pmb_basis b ON b.notice=m.amendment JOIN ebz_pmb_basis prior ON prior.notice=m.original_export
+      JOIN ebz_test_dispatches d ON d.id=m.original_dispatch
+      WHERE e.message_type IS NOT 'PMB' OR o.message_type IS NOT 'PMB'
+        OR e.plan IS NOT o.plan OR e.plan_version<o.plan_version OR e.rowid<=o.rowid
+        OR d.export IS NOT o.id OR d.revoked_at IS NOT NULL OR d.simulated_date>e.simulated_date
+        OR b.entitlement IS NOT prior.entitlement OR b.evidence IS NOT prior.evidence
+        OR instr(e.xml,'<pmb:Verarbeitungskennzeichen>21</pmb:Verarbeitungskennzeichen>')=0
+        OR instr(e.xml,'<pmba:Antragsnummer_urspruenglicher_Behandlungsplan>'||o.order_number||'</pmba:Antragsnummer_urspruenglicher_Behandlungsplan>')=0
+      LIMIT 1`).get();
+    assert(!invalid,'Eine PMB-Änderungsanzeige hat einen widersprüchlichen Bezug zur vorherigen Testübergabe.');
+  }
   if (tables.has('ebz_cpt_origins')) {
     const earliestApproval = tables.has('ebz_cpt_amendments') ?
       `CASE WHEN EXISTS (SELECT 1 FROM ebz_cpt_amendments a WHERE a.notice=c.notice)

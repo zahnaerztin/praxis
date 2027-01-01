@@ -3447,7 +3447,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false,pmb = fa
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar} = await api('/ebz/' + id);
+  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
@@ -3463,10 +3463,12 @@ async function ebzDetail(id) {
     button('PAR-Änderungstest erstellen','ebz-par-amendment:' + entry.id,'file') : '';
   const cptAmendmentAction = cpt && canAmendCpt && !state.recovery ?
     button('CPT-Testmitteilung ändern','ebz-cpt-amendment:' + entry.id,'file') : '';
+  const pmbAmendmentAction = pmb && canAmendPmb && !state.recovery ?
+    button('PMB-Testanzeige ändern','ebz-pmb-amendment:' + entry.id,'file') : '';
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
-    pageHead(entry.title,(pmb ? 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung' : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
+    pageHead(entry.title,(pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
-      extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
+      extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
         [kbr || cpt || pmb ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
@@ -3484,6 +3486,8 @@ async function ebzDetail(id) {
         ['Fassung des vorherigen Falls',kbAmendment.original_version],['Interner Änderungsgrund',kbAmendment.reason]] : []),
       ...(parAmendment ? [['Änderung zu Antragsnummer',parAmendment.original_order_number],
         ['Fassung des vorherigen Befunds',parAmendment.original_version],['Interner Änderungsgrund',parAmendment.reason]] : []),
+      ...(pmbAmendment ? [['Änderung zu Anzeigenummer',pmbAmendment.original_order_number],
+        ['Fassung des vorherigen Befunds',pmbAmendment.original_version],['Interner Änderungsgrund',pmbAmendment.reason]] : []),
       ...(cptOrigin?.previous_notice ? [['Änderung zu Mitteilungsnummer',cptOrigin.previous_order_number],
         ['Interner Änderungsgrund',cptOrigin.amendment_reason]] : []),
       ...(hkpExtension ? [['Ausstellungsdatum der Mitteilung',displayDate(hkpExtension.issued)],
@@ -3495,6 +3499,7 @@ async function ebzDetail(id) {
       (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
       (kbAmendment ? link(kbr ? 'Vorherige Testanzeige öffnen' : 'Vorherigen Testantrag öffnen','ebz/' + kbAmendment.original_export) : '') +
       (parAmendment ? link('Vorherigen genehmigten PAR-Testantrag öffnen','ebz/' + parAmendment.original_export) : '') +
+      (pmbAmendment ? link('Vorherige PMB-Testanzeige öffnen','ebz/' + pmbAmendment.original_export) : '') +
       (cptOrigin?.previous_notice ? link('Vorherige CPT-Testmitteilung öffnen','ebz/' + cptOrigin.previous_notice) : '') +
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
         (hkpExtension.previous_notice ? link('Berichtigte Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
@@ -5324,6 +5329,7 @@ function ebzApplications(applications,version,versionLabel,scrollLabel) {
       '<a class="text-link" href="#ebz/' + entry.id + '">' + esc(entry.order_number) + '</a>' +
         (entry.original_hkp_export ? '<small>HKP-Verlängerung</small>' : '') +
         (entry.message_type === 'PMB' ? '<small>PMB-Testanzeige</small>' : '') +
+        (entry.original_pmb_export ? '<small>Änderung zu ' + esc(entry.original_pmb_order_number) + '</small>' : '') +
         (entry.message_type === 'MIT' && entry.order_number.slice(13,15) === 'PA' ? '<small>CPT-Testmitteilung</small>' : '') +
         (entry.previous_cpt_notice ? '<small>Änderung zu ' + esc(entry.previous_cpt_order_number) + '</small>' : '') +
         (entry.original_par_export ? '<small>Änderung zu ' + esc(entry.original_par_order_number) + '</small>' : '') +
@@ -7297,11 +7303,15 @@ async function hkpAction(id,action) {
   const confirmation = dialog.querySelector('[name="confirmed"]');
   if (confirmation) confirmation.required = true;
 }
-async function ebzPmbForm(id) {
-  const row = await api('/records/' + id);
+async function ebzPmbForm(id,original = '') {
+  const [row,previous] = await Promise.all([api('/records/' + id),original ? api('/ebz/' + original) : null]);
   if (row.kind !== 'parstatus' || row.data.type !== 'Erstbefund') {
     throw new Error('Wählen Sie für die PMB-Testanzeige einen PAR-Erstbefund.');
   }
+  if (original && (!previous?.canAmendPmb || previous.entry.plan !== id || !previous.pmbInput || !previous.pmbBasis)) {
+    throw new Error('Diese PMB-Testanzeige kann nicht mehr geändert werden. Laden Sie die Ansicht erneut.');
+  }
+  const previousInput = previous?.pmbInput || {};
   if (!row.data.diagnosis?.trim()) {
     modal('PMB-Testanzeige erstellen','<p>Für die Testanzeige fehlt eine Diagnose im Erstbefund. Ergänzen Sie diese in der Patientenakte.</p>');
     return;
@@ -7310,27 +7320,43 @@ async function ebzPmbForm(id) {
     modal('PMB-Testanzeige erstellen','<p>Für die Testanzeige muss im Erstbefund an mindestens einem natürlichen Zahn eine Sondierungstiefe ab 4 mm dokumentiert sein.</p>');
     return;
   }
-  const [person,practice] = await Promise.all([api('/patients/' + row.patient),api('/profile')]);
+  const [person,practice] = await Promise.all([original ? {name:'',details:{}} : api('/patients/' + row.patient),
+    original ? {} : api('/profile')]);
   const details = person.details;
   const splitCity = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
   const [patientPostal,patientCity] = splitCity(details.city);
   const [practicePostal,practiceCity] = splitCity(practice.city);
   const street = String(details.street || '').match(/^(.*)\s+(\d\S*)$/);
   const sub = (label,content) => '<section class="plan-part"><h3>' + esc(label) + '</h3>' + grid(content) + '</section>';
+  const previousServices = new Map((previousInput.services || []).map(item => [String(item.tooth),item.code]));
+  const missingServices = [...previousServices].filter(([number,code]) => {
+    const tooth = row.data.teeth.find(item => String(item.tooth) === number && item.status === 'Zahn');
+    return !tooth || !Object.values(tooth.sites || {}).some(site => site.depth >= (code.startsWith('CPT') ? 6 : 4));
+  });
+  const defaultDate = original && previous.pmbAmendmentUntil && state.today > previous.pmbAmendmentUntil ?
+    previous.pmbAmendmentUntil : state.today;
+  const firstPossible = [defaultDate,previousInput.issueDate,previous?.entry.simulated_date,previous?.pmbAmendmentDate].filter(Boolean).sort().at(-1);
   const toothChoices = row.data.teeth.filter(tooth => tooth.status === 'Zahn').map(tooth => {
     const depths = Object.values(tooth.sites || {}).map(site => site.depth).filter(depth => depth != null);
     const maximum = depths.length ? Math.max(...depths) : null;
     if (maximum == null || maximum < 4) return '';
     const options = [['','Keine Behandlung'],['AITa','AITa · einwurzeliger Zahn'],['AITb','AITb · mehrwurzeliger Zahn'],
       ...(maximum >= 6 ? [['CPTa','CPTa · einwurzeliger Zahn'],['CPTb','CPTb · mehrwurzeliger Zahn']] : [])];
-    return select('pmb-tooth-' + tooth.tooth,'Zahn ' + tooth.tooth + ' · größte Sondierungstiefe ' + maximum + ' mm',options,'',false);
+    const priorCode = previousServices.get(String(tooth.tooth));
+    return select('pmb-tooth-' + tooth.tooth,'Zahn ' + tooth.tooth + ' · größte Sondierungstiefe ' + maximum + ' mm',options,
+      options.some(option => option[0] === priorCode) ? priorCode : '',false);
   }).join('');
-  modal('PMB-Testanzeige erstellen',
+  modal(original ? 'PMB-Testanzeige ändern' : 'PMB-Testanzeige erstellen',
     '<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten. Die modifizierte Parodontalbehandlung wird angezeigt. Eine reguläre Bewilligungsantwort ist nicht vorgesehen.</p>' +
     '<p>' + esc(row.data.title) + ' · Befundfassung ' + esc(row.version) + '</p>' +
-    grid(input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true) +
-      input('issueDate','Ausstellungsdatum der Testanzeige',state.today,'date',true)) +
-    sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse','','text',true) +
+    (original ? '<p>Bezug zur vorherigen PMB-Testanzeige ' + esc(previous.entry.order_number) + ' · Befundfassung ' + esc(previous.entry.plan_version) +
+      '. Versicherte Person, Krankenkasse, Praxis und die intern dokumentierte Anspruchsgrundlage werden übernommen.</p>' : '') +
+    (original && previous.pmbAmendmentUntil ? '<p>Für diesen Testvorgang ist ein Ende des Leistungsanspruchs am ' +
+      esc(displayDate(previous.pmbAmendmentUntil)) + ' dokumentiert. Die Testdaten der Änderung müssen innerhalb dieses Zeitraums liegen.</p>' : '') +
+    grid(input('submissionDate','Simuliertes Erstellungsdatum',firstPossible,'date',true) +
+      input('issueDate','Ausstellungsdatum der Testanzeige',firstPossible,'date',true) +
+      (original ? area('reason','Interner Grund für die Änderung','') : '')) +
+    (original ? '' : sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse','','text',true) +
       input('replacementNumber','Ersatznummer, falls keine KVNR vorliegt') +
       select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
       select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') +
@@ -7340,20 +7366,28 @@ async function ebzPmbForm(id) {
     sub('Behandelnde Praxis',input('billingNumber','Fiktive Abrechnungsnummer','','text',true) +
       input('dentistNumber','Fiktive Zahnarztnummer','','text',true) + input('dentistName','Name',state.account.name,'text',true) +
       input('practicePhone','Telefon','','tel') + input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) +
-      input('practiceCity','Praxisort',practiceCity,'text',true)) +
-    sub('Voraussetzungen',select('entitlement','Anspruchsgrundlage',[['','Bitte auswählen'],['care_grade','Pflegegrad'],
+      input('practiceCity','Praxisort',practiceCity,'text',true))) +
+    (original ? detailList([['Intern dokumentierte Anspruchsgrundlage',
+      {care_grade:'Pflegegrad',integration_assistance:'Eingliederungshilfe',both:'Pflegegrad und Eingliederungshilfe'}[previous.pmbBasis.entitlement] || previous.pmbBasis.entitlement],
+      ['Nachweis',previous.pmbBasis.evidence]]) : '') +
+    sub('Voraussetzungen',(original ? '' : select('entitlement','Anspruchsgrundlage',[['','Bitte auswählen'],['care_grade','Pflegegrad'],
       ['integration_assistance','Eingliederungshilfe'],['both','Pflegegrad und Eingliederungshilfe']]) +
-      area('entitlementEvidence','Nachweis der fiktiven Anspruchsgrundlage','') +
+      area('entitlementEvidence','Nachweis der fiktiven Anspruchsgrundlage','')) +
       '<div class="wide">' + boolField('modifiedTreatment','Die reguläre PAR-Strecke ist im Testfall nicht vollständig umsetzbar; die modifizierte Behandlung ist angezeigt.') + '</div>') +
     '<section class="plan-part"><h3>Gründe für das modifizierte Vorgehen</h3><p>Wählen Sie mindestens einen zutreffenden Grund. Eine CPT-Auswahl setzt den Ausnahmefall des offenen Vorgehens in Allgemeinnarkose voraus.</p>' +
-      boolField('pmb-reason-1','Eingeschränkte Mundhygiene') + boolField('pmb-reason-2','Eingeschränkte Kooperation') +
-      boolField('pmb-reason-3','Geschlossenes Vorgehen in Allgemeinnarkose') +
-      boolField('pmb-reason-4','Ausnahmefall mit offenem Vorgehen in Allgemeinnarkose') +
+      boolField('pmb-reason-1','Eingeschränkte Mundhygiene',(previousInput.reasons || []).includes('1')) +
+      boolField('pmb-reason-2','Eingeschränkte Kooperation',(previousInput.reasons || []).includes('2')) +
+      boolField('pmb-reason-3','Geschlossenes Vorgehen in Allgemeinnarkose',(previousInput.reasons || []).includes('3')) +
+      boolField('pmb-reason-4','Ausnahmefall mit offenem Vorgehen in Allgemeinnarkose',(previousInput.reasons || []).includes('4')) +
       '<p>Wenn die geschlossene Behandlung anderer Zähne in derselben Allgemeinnarkose erfolgt, wählen Sie zusätzlich das geschlossene Vorgehen.</p></section>' +
+    (missingServices.length ? '<p>Folgende zuvor geplante Leistungen sind im aktuellen Befund nicht mehr auswählbar: ' +
+      esc(missingServices.map(([tooth,code]) => 'Zahn ' + tooth + ' · ' + code).join(', ')) +
+      '. Prüfen Sie die Änderung anhand des Befunds.</p>' + boolField('missingPmbReviewed','Die Abweichung zur vorherigen Zahnauswahl wurde geprüft.') : '') +
     '<section class="plan-part"><h3>Geplante Behandlung je natürlichem Zahn</h3><p>Ohne Zahnauswahl enthält die Testanzeige ausschließlich BEMA 4. Prüfen Sie die fachliche Eignung im Einzelfall. Für AIT werden Zähne mit mindestens 4 mm und für CPT mit mindestens 6 mm dokumentierter Sondierungstiefe angeboten.</p>' +
       (toothChoices ? grid(toothChoices) : '<p>Im Befund ist kein natürlicher Zahn mit einer dokumentierten Sondierungstiefe ab 4 mm vorhanden.</p>') + '</section>' +
-    boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
-    'PMB-Testanzeige erstellen',async form => {
+    boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.') +
+    (original ? boolField('confirmed','Dieselbe Krankenkasse und Praxis sind weiterhin zuständig.') : ''),
+    original ? 'Änderungstest erstellen' : 'PMB-Testanzeige erstellen',async form => {
       const values = serialize(form);
       const reasons = ['1','2','3','4'].filter(reason => form.elements['pmb-reason-' + reason].checked);
       const services = Object.entries(values).filter(([name,code]) => name.startsWith('pmb-tooth-') && code)
@@ -7365,14 +7399,20 @@ async function ebzPmbForm(id) {
       if (reasons.includes('4') && !services.some(service => service.code.startsWith('CPT'))) {
         throw new Error('Für das offene Vorgehen in Allgemeinnarkose wählen Sie mindestens eine CPT-Leistung aus.');
       }
-      const saved = await api('/ebz/pmb/' + id,'POST',{...values,version:row.version,reasons,services,
+      const saved = await api('/ebz/pmb/' + id + (original ? '/amendment' : ''),'POST',{...values,version:row.version,reasons,services,
+        ...(original ? {original,confirmed:form.elements.confirmed.checked} : {}),
         modifiedTreatment:form.elements.modifiedTreatment.checked,synthetic:form.elements.synthetic.checked,
         patientAgreement:form.elements.patientAgreement.checked});
-      success(saved.existing ? 'Diese PMB-Testanzeige ist bereits vorhanden.' : 'PMB-Testanzeige erstellt.');
+      success(saved.existing ? 'Diese PMB-Testanzeige ist bereits vorhanden.' : original ? 'PMB-Änderungstest erstellt.' : 'PMB-Testanzeige erstellt.');
       return () => go('ebz/' + saved.id);
     });
   const form = dialog.querySelector('form');
   for (const name of ['modifiedTreatment','synthetic','patientAgreement']) form.elements[name].required = true;
+  if (original) form.elements.confirmed.required = true;
+  if (form.elements.missingPmbReviewed) form.elements.missingPmbReviewed.required = true;
+  if (original && previous.pmbAmendmentUntil) {
+    form.elements.issueDate.max = form.elements.submissionDate.max = previous.pmbAmendmentUntil;
+  }
 }
 async function ebzCptForm(id,previousId = '') {
   const [row,origins,previous] = await Promise.all([api('/records/' + id),api('/ebz/cpt/' + id + '/origins'),
@@ -10412,6 +10452,14 @@ async function runAction(action, target) {
     }
     case 'ebz': await ebzForm(a); break;
     case 'ebz-pmb': await ebzPmbForm(a); break;
+    case 'ebz-pmb-amendment': {
+      const {entry} = await api('/ebz/' + a);
+      if (entry.source_kind !== 'parstatus' || entry.message_type !== 'PMB' || entry.area !== 'PM') {
+        throw new Error('Die PMB-Testanzeige wurde nicht gefunden.');
+      }
+      await ebzPmbForm(entry.plan,a);
+      break;
+    }
     case 'ebz-cpt': await ebzCptForm(a); break;
     case 'ebz-cpt-amendment': {
       const {entry} = await api('/ebz/' + a);

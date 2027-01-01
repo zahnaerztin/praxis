@@ -297,6 +297,60 @@ export function readEbzParApplication(xml) {
       anamnesis:value(anamnesis,'Sonstige_Anamnese'),ait,aitUnresolved}};
 }
 
+export function readEbzPmbApplication(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'PMB','Wählen Sie eine PMB-Testanzeige.');
+  const ant = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
+  const pmb = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-PMB/2.0';
+  const pmba = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-PMBA/1.0';
+  const application = root.children[0];
+  identity(application,'Antrag',rootNamespace);
+  const groups = fields(application,ant,[
+    ['Versicherter',1,1,node => node],['Zahnarzt',1,1,node => node],
+    ['Leistung',1,1,node => fields(node,ant,[['PMB',1,1,item => item]])],
+  ]);
+  const number = value => pattern(value,/^(?:0\d{12}|(?:21|26)\d{11})PM[A-Za-z0-9]{15}$/,'PMB-Antragsnummer');
+  const serviceGroup = node => {
+    const data = fields(node,pmba,[
+      ['Zahnangaben',1,1,group => fields(group,pmba,[['Zahnangabe',1,32,item => pattern(elementText(item),/^[1-4][1-8]$/,'Zahnangabe')]])],
+      scalar('Anzahl',v => Number(pattern(v,/^[1-9]\d?$/,'Anzahl'))),
+    ]);
+    check(data.Anzahl === data.Zahnangaben.Zahnangabe.length,'Die PMB-Leistungsanzahl stimmt nicht mit den Zahnangaben überein.');
+    return data.Zahnangaben.Zahnangabe;
+  };
+  const plan = node => fields(node,pmba,[
+    scalar('Krankenkassenwechsel_Behandlerwechsel',v => one(v,['0'],'Wechselkennzeichen')),
+    scalar('Antragsnummer_urspruenglicher_Behandlungsplan',number,0),
+    ['Begruendungen',1,1,group => fields(group,pmba,[['Begruendung',1,4,item => one(elementText(item),['1','2','3','4'],'Begründung')]])],
+    ['Geplante_Leistungen',1,1,group => fields(group,pmba,[
+      scalar('Anzahl_Gebuehrennummer_4',v => one(v,['1'],'Anzahl Gebührennummer 4')),
+      ...['AITa','AITb','CPTa','CPTb'].map(code => [code,0,1,serviceGroup]),
+    ])],
+  ]);
+  const data = fields(groups.Leistung.PMB,pmb,[
+    scalar('Verarbeitungskennzeichen',v => one(v,['10','21'],'Verarbeitungskennzeichen')),
+    scalar('Antragsnummer',number),scalar('Ausstellungsdatum',v => date(v,'Ausstellungsdatum')),
+    scalar('Art_des_Behandlungsplans',v => one(v,['07'],'Art des Behandlungsplans')),
+    ['PMBA',1,1,plan],
+  ]);
+  const originalOrderNumber = data.PMBA.Antragsnummer_urspruenglicher_Behandlungsplan || '';
+  check((data.Verarbeitungskennzeichen === '21') === Boolean(originalOrderNumber),'Die ursprüngliche PMB-Antragsnummer passt nicht zum Verarbeitungskennzeichen.');
+  const parties = readEbzApplicationParties(root,header);
+  check(data.Antragsnummer.startsWith(parties.provider.Abrechnungsnummer) &&
+    data.Antragsnummer.slice(9,13) === data.Ausstellungsdatum.replaceAll('-','').slice(2,6) &&
+    (!originalOrderNumber || originalOrderNumber.startsWith(parties.provider.Abrechnungsnummer) && originalOrderNumber !== data.Antragsnummer),
+  'Die PMB-Antragsnummer passt nicht zu Praxis oder Ausstellungsdatum.');
+  const reasons = data.PMBA.Begruendungen.Begruendung;
+  const services = ['AITa','AITb','CPTa','CPTb'].flatMap(code => (data.PMBA.Geplante_Leistungen[code] || []).map(tooth => ({tooth,code})));
+  check(new Set(reasons).size === reasons.length && new Set(services.map(service => service.tooth)).size === services.length,
+    'Begründungen und Zähne dürfen nicht mehrfach vorkommen.');
+  check(reasons.includes('4') === services.some(service => service.code.startsWith('CPT')),
+    'Die PMB-CPT-Angaben passen nicht zur Begründung.');
+  return {orderNumber:data.Antragsnummer,issued:data.Ausstellungsdatum,submissionDate:header.date,parties,
+    input:{issueDate:data.Ausstellungsdatum,reasons,services},originalOrderNumber};
+}
+
 function readEbzApplicationParties(root,header) {
   const [application] = root.children;
   const notice = header.type === 'MIT';

@@ -4,7 +4,7 @@ import { buildTestApplication,ebzBlock,ebzDate,ebzTag,ebzValue } from './ebz.mjs
 const tag = (prefix,name,value) => ebzTag(prefix,name,value);
 const block = (prefix,name,parts) => ebzBlock(prefix,name,parts);
 
-export function buildEbzTestPmb({source,patient,practice,input,now}) {
+export function buildEbzTestPmb({source,patient,practice,input,now,original=null}) {
   check(source?.kind === 'parstatus' && source.data?.type === 'Erstbefund',
     'Wählen Sie für die PMB-Testanzeige einen dokumentierten PAR-Erstbefund.');
   check(source.data.diagnosis,'Im PAR-Erstbefund fehlt die Diagnose.');
@@ -14,6 +14,26 @@ export function buildEbzTestPmb({source,patient,practice,input,now}) {
   one(input.entitlement,['care_grade','integration_assistance','both'],'Anspruch nach § 22a SGB V');
   check(input.modifiedTreatment === true,'Bestätigen Sie den Bedarf einer modifizierten PAR-Behandlung.');
   const issued = day(input.issueDate,'Ausstellungsdatum der PMB-Testanzeige');
+  let originalNumber = '';
+  if (original) {
+    check(input.synthetic === true && input.patientAgreement === true,'Bestätigen Sie den Einsatz fiktiver Daten und die im Test dokumentierte Zustimmung.');
+    const previousDate = day(original.issued,'Ausstellungsdatum der ursprünglichen PMB-Testanzeige');
+    check(previousDate <= issued,'Die PMB-Änderungsanzeige liegt vor der ursprünglichen Testanzeige.');
+    originalNumber = ebzValue(original.orderNumber,'Ursprüngliche PMB-Antragsnummer',30);
+    check(/^(?:0\d{12}|(?:21|26)\d{11})PM[A-Za-z0-9]{15}$/.test(originalNumber) &&
+      originalNumber.slice(9,13) === ebzDate(previousDate).slice(2,6),'Die ursprüngliche PMB-Antragsnummer passt nicht zum Ausstellungsdatum.');
+    const {insured,provider,payerId} = original.parties || {};
+    check(insured && provider && payerId && typeof provider.Abrechnungsnummer === 'string' &&
+      provider.Abrechnungsnummer.length === 9 && originalNumber.startsWith(provider.Abrechnungsnummer),
+    'Die Stammdaten der ursprünglichen PMB-Testanzeige fehlen oder passen nicht zur Antragsnummer.');
+    const member = patient?.details;
+    check(member?.insurance === 'Gesetzlich' && member.last === insured.Name && member.first === insured.Vorname &&
+      ebzDate(day(member.birth,'Geburtsdatum')) === insured.Geburtsdatum &&
+      (!insured.Krankenversichertennummer || member.member === insured.Krankenversichertennummer),
+    'Die versicherte Person stimmt nicht mit der ursprünglichen PMB-Testanzeige überein.');
+    check(member.payer === insured.Krankenkasse && input.payerId === payerId,'Die Krankenkasse stimmt nicht mit der ursprünglichen PMB-Testanzeige überein.');
+    check(input.billingNumber === provider.Abrechnungsnummer,'Die Praxis stimmt nicht mit der ursprünglichen PMB-Testanzeige überein.');
+  }
   const examDate = day(source.data.date,'Datum des PAR-Erstbefunds');
   check(issued >= examDate && issued >= day(patient?.details?.birth,'Geburtsdatum'),
     'Die PMB-Testanzeige darf nicht vor dem Erstbefund oder dem Geburtsdatum liegen.');
@@ -44,11 +64,12 @@ export function buildEbzTestPmb({source,patient,practice,input,now}) {
       block('pmba','Zahnangaben',teeth.map(tooth => tag('pmba','Zahnangabe',tooth))),tag('pmba','Anzahl',teeth.length),
     ])] : [];
   });
-  return buildTestApplication({type:'PMB',issued,patient,practice,input,now,render:orderNumber => [
-    tag('pmb','Verarbeitungskennzeichen','10'),tag('pmb','Antragsnummer',orderNumber),
+  return buildTestApplication({type:'PMB',issued,patient,practice,input,now,parties:original?.parties,render:orderNumber => [
+    tag('pmb','Verarbeitungskennzeichen',original ? '21' : '10'),tag('pmb','Antragsnummer',orderNumber),
     tag('pmb','Ausstellungsdatum',ebzDate(issued)),tag('pmb','Art_des_Behandlungsplans','07'),
     block('pmb','PMBA',[
       tag('pmba','Krankenkassenwechsel_Behandlerwechsel','0'),
+      ...(originalNumber ? [tag('pmba','Antragsnummer_urspruenglicher_Behandlungsplan',originalNumber)] : []),
       block('pmba','Begruendungen',[...input.reasons].sort().map(reason => tag('pmba','Begruendung',reason))),
       block('pmba','Geplante_Leistungen',[tag('pmba','Anzahl_Gebuehrennummer_4','1'),...planned]),
     ]),

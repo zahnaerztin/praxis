@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildEbzTestPmb } from '../ebz-pmb.mjs';
+import { readEbzPmbApplication } from '../ebz-reply.mjs';
 
 const patient = {details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Ada',last:'Beispiel',birth:'1990-01-05'}};
 const practice = {street:'Musterweg 1',email:''};
@@ -57,4 +58,39 @@ test('PMB checks eligibility, documented natural teeth and treatment thresholds'
   assert.throws(() => build({input:{...input,reasons:['1'],services:[{tooth:'17',code:'AITb'}]}}),/natürlichen Zahn/);
   assert.throws(() => build({input:{...input,reasons:['1'],services:[{tooth:'15',code:'AITa'},{tooth:'15',code:'AITb'}]}}),/nur einmal/);
   assert.doesNotThrow(() => build({input:{...input,reasons:['1'],services:[]}}));
+});
+
+test('PMB changes retain parties and refer to the prior PMB under both schema versions',async t => {
+  const first = build();
+  const original = readEbzPmbApplication(first.xml);
+  assert.equal(original.orderNumber,first.orderNumber);
+  assert.equal(original.originalOrderNumber,'');
+  assert.deepEqual(original.input.services,input.services);
+  const schemaRoot = process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const directory = schemaRoot ? await mkdtemp(join(tmpdir(),'ebz-pmb-change-')) : null;
+  if (directory) t.after(() => rm(directory,{recursive:true,force:true}));
+  const validator = fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  for (const [schema,submissionDate] of [['2.1.0','2026-12-15'],['3.0.0','2027-01-02']]) {
+    const changed = build({original,input:{...input,issueDate:'2026-12-15',submissionDate,patientStreet:'Andere Straße'}});
+    const parsed = readEbzPmbApplication(changed.xml);
+    assert.equal(changed.schema,schema);
+    assert.notEqual(changed.orderNumber,first.orderNumber);
+    assert.equal(parsed.originalOrderNumber,first.orderNumber);
+    assert.equal(parsed.issued,'2026-12-15');
+    assert.deepEqual(parsed.parties,original.parties);
+    assert.match(changed.xml,/<pmb:Verarbeitungskennzeichen>21<\/pmb:Verarbeitungskennzeichen>/);
+    if (directory) {
+      const file = join(directory,schema+'.xml');
+      await writeFile(file,changed.xml);
+      const validation = spawnSync('pwsh',['-NoProfile','-File',validator,join(schemaRoot,schema),file],{encoding:'utf8',timeout:15000});
+      assert.ifError(validation.error);
+      assert.equal(validation.status,0,validation.stderr + validation.stdout);
+    }
+  }
+  assert.throws(() => build({original,input:{...input,payerId:'100000009'}}),/Krankenkasse/);
+  assert.throws(() => build({original,input:{...input,billingNumber:'030000002'}}),/Praxis/);
+  assert.throws(() => build({original,patient:{details:{...patient.details,member:'X000000002'}}}),/versicherte Person/);
+  assert.throws(() => build({original:{...original,orderNumber:original.orderNumber.replace('PM','PA')}}),/Antragsnummer/);
+  assert.throws(() => readEbzPmbApplication(first.xml.replace('<pmb:Verarbeitungskennzeichen>10','<pmb:Verarbeitungskennzeichen>21')),/ursprüngliche PMB-Antragsnummer/);
+  assert.throws(() => readEbzPmbApplication(first.xml.replace('<pmba:Anzahl>1','<pmba:Anzahl>2')),/Leistungsanzahl/);
 });

@@ -963,13 +963,25 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const data = {title:field(input.title,'Titel',200,true),filename:field(input.filename,'Dateiname',200,true),size:content.length};
     return {content,data};
   }
-  function newLabDraft(input,patient) {
+  function newLabDraft(input,patient,previous) {
     const draft = draftLabOrder(input,localDay());
     if (draft.planId) {
       const plan = readRecord(draft.planId);
       check(plan?.kind === 'plan' && plan.patient === patient,'Wählen Sie einen Behandlungsplan aus derselben Patientenakte.');
-      draft.planVersion = plan.version;
-      draft.planTitle = plan.data.title;
+      const retained = previous?.data.planId === plan.id &&
+        (input.planVersion === undefined || input.planVersion === previous.data.planVersion);
+      if (retained) {
+        check(Number.isSafeInteger(previous.data.planVersion) &&
+          get('SELECT 1 FROM revisions WHERE record=? AND version=?',plan.id,previous.data.planVersion),
+        'Die zugeordnete Planfassung ist nicht mehr verfügbar.',409);
+        draft.planVersion = previous.data.planVersion;
+        draft.planTitle = previous.data.planTitle;
+      } else {
+        check(Number.isSafeInteger(input.planVersion) && input.planVersion === plan.version,
+          'Die Planfassung fehlt oder wurde geändert. Wählen Sie den Behandlungsplan erneut.',409);
+        draft.planVersion = plan.version;
+        draft.planTitle = plan.data.title;
+      }
     }
     return draft;
   }
@@ -3564,7 +3576,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const row = labOrder(account,match[1]);
       check(row.version === input.version,'Der Laborauftrag wurde zwischenzeitlich geändert.',409);
       check(row.data.status === 'Entwurf','Die Auftragsfassung ist festgeschrieben.',409);
-      const data = newLabDraft(input,row.patient);
+      const data = newLabDraft(input,row.patient,row);
       return saveRecord(row.kind,row.patient,data,account.id,row);
     });
   });

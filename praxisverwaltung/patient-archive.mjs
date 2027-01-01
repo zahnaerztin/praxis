@@ -200,8 +200,11 @@ function overview(archive,files) {
     return valueHtml(fields,'diagnosis') + '<dl><dt>Befundbezug</dt><dd>' + reference + timing + '</dd></dl>';
   }
   function labFields(data) {
-    const {events,...fields} = data;
-    return valueHtml(fields,'laborder') + (events?.length ? '<h4>Auftragsverlauf</h4><ol>' + events.map(({document,...event}) =>
+    const {events,planId,planVersion,planTitle,...fields} = data;
+    const plan = planId && planVersion ? '<dl><dt>Behandlungsplan</dt><dd>' +
+      revisionReference(planId,planVersion,(planTitle || 'Behandlungsplan') + ' · Fassung ' + planVersion) + '</dd></dl>' :
+      planId ? valueHtml({planId,planTitle},'laborder') : '';
+    return valueHtml(fields,'laborder') + plan + (events?.length ? '<h4>Auftragsverlauf</h4><ol>' + events.map(({document,...event}) =>
       '<li>' + valueHtml(event,'laborder') + (document ? '<p>' + revisionReference(document.id,document.version || 1,
         document.title + (document.version ? ' · Fassung ' + document.version : ' · PDF-Original')) + '</p>' : '') +
       '</li>').join('') + '</ol>' : '');

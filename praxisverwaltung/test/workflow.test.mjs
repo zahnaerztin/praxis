@@ -544,15 +544,31 @@ test('laboratory orders keep a released work order, clinical access boundaries a
   const {today} = (await staff('session')).data;
   const plan = (await staff('records/plan',{...hkpInput,patient:first.id,date:today})).data;
   const draftInput = {patient:first.id,title:'Interne Arbeit',labName:'Fiktives Labor',labCity:'10115 Berlin',type:'Herstellung',
-    date:today,due:today,planId:plan.id,teeth:'15, 16',shade:'A2',body:'Fiktive Arbeitsbeschreibung'};
+    date:today,due:today,planId:plan.id,planVersion:plan.version,teeth:'15, 16',shade:'A2',body:'Fiktive Arbeitsbeschreibung'};
   await staff('labor',{...draftInput,teeth:'15 15'},400);
   await staff('labor',{...draftInput,patient:other.id},400);
+  const {planVersion:omittedPlanVersion,...withoutPlanVersion} = draftInput;
+  await staff('labor',withoutPlanVersion,409);
+  await staff('labor',{...draftInput,planVersion:plan.version+1},409);
   await req('labor',{body:draftInput,cookie:office,status:403});
   const draft = (await staff('labor',draftInput)).data;
   assert.equal(draft.data.planVersion,plan.version);
+  assert.equal(draft.data.planTitle,plan.data.title);
   const path = 'labor/' + draft.id;
   const action = (version,action,values={},status=200) => staff(path + '/action',{version,action,date:today,...values},status);
-  const version = (await staff(path,{...draftInput,version:draft.version,body:'Freigegebene Arbeitsbeschreibung'},200,'PUT')).data.version;
+  const updatedPlan = (await staff('records/' + plan.id,{...hkpInput,patient:first.id,date:today,
+    title:'Fiktiver aktualisierter Plan',version:plan.version},200,'PUT')).data;
+  const textCorrection = (await staff(path,{...draftInput,version:draft.version,body:'Berichtigte Arbeitsbeschreibung'},200,'PUT')).data;
+  assert.equal(textCorrection.data.planVersion,plan.version);
+  assert.equal(textCorrection.data.planTitle,plan.data.title);
+  const rebound = (await staff(path,{...draftInput,version:textCorrection.version,planVersion:updatedPlan.version,
+    body:'Freigegebene Arbeitsbeschreibung'},200,'PUT')).data;
+  assert.equal(rebound.data.planVersion,updatedPlan.version);
+  assert.equal(rebound.data.planTitle,updatedPlan.data.title);
+  const history = (await staff('records/' + draft.id + '/history')).data;
+  assert.deepEqual(history.map(entry => entry.data.planVersion),[updatedPlan.version,plan.version,plan.version]);
+  assert.equal(history.at(-1).data.planTitle,plan.data.title);
+  const version = rebound.version;
   await action(draft.version,'release',{confirm:true,contact:'Praxisleitung'},409);
   await action(version,'dispatch',{channel:'Laborbote oder Kurier'},409);
   const released = (await action(version,'release',{confirm:true,contact:'Praxisleitung'})).data;
@@ -627,6 +643,8 @@ test('laboratory orders keep a released work order, clinical access boundaries a
   const laborArticle = caseHtml.match(new RegExp('<article id="eintrag-' + draft.id + '"[\\s\\S]*?</article>'))?.[0];
   assert.ok(laborArticle);
   assert.ok(laborArticle.includes('href="#eintrag-' + document.id + '-fassung-' + document.version + '"'));
+  assert.ok(laborArticle.includes('href="#eintrag-' + plan.id + '-fassung-' + plan.version + '"'));
+  assert.ok(laborArticle.includes('href="#eintrag-' + plan.id + '-fassung-' + updatedPlan.version + '"'));
   assert.equal(Buffer.from(sourceZip['PDF/' + document.id + '.pdf']).toString(),pdf);
   assert.equal(Buffer.from(sourceZip['PDF/' + replacementPdf.id + '.pdf']).toString(),newerPdf);
   const caseJson = JSON.parse(Buffer.from(sourceZip['Akte.json']).toString());

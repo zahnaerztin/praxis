@@ -6791,12 +6791,25 @@ async function legacyDocumentsForm(patientId) {
   });
 }
 async function labOrderForm(id,patient,plan) {
+  const context = clinicalRecordFormContext();
   const row = id ? await api('/records/' + id) : null;
   const patientId = row?.patient || patient;
-  const [people,plans] = await Promise.all([row || patientId ? [] : patients(),patientId ? list('plan',patientId) : []]);
+  const [people,plans,person] = await Promise.all([row || patientId ? [] : patients(),patientId ? list('plan',patientId) : [],
+    patientId ? api('/patients/' + patientId) : null]);
+  if (!context.canOpen()) return;
   const d = row?.data || {};
-  const planOptions = (items,selected) => select('planId','Zugehöriger Behandlungsplan',
-    [['','Ohne Zuordnung'],...items.map(p => [p.id,[p.data.type,p.data.title].join(' · ')])],selected,false);
+  const planOptions = (items,selected = '',previous = null) => {
+    const options = items.map(p => [p.id + ':' + p.version,
+      [p.data.type,p.data.title,'Fassung ' + p.version].filter(Boolean).join(' · ')]);
+    if (previous?.planId && previous.planVersion && !options.some(([key]) => key === previous.planId + ':' + previous.planVersion)) {
+      options.unshift([previous.planId + ':' + previous.planVersion,
+        (previous.planTitle || 'Bisheriger Behandlungsplan') + ' · Fassung ' + previous.planVersion + ' · bisher zugeordnet']);
+    }
+    return select('planChoice','Zugehöriger Behandlungsplan',[['','Ohne Zuordnung'],...options],selected,false);
+  };
+  const selectedPlan = plans.find(item => item.id === plan);
+  const initialPlan = d.planId && d.planVersion ? d.planId + ':' + d.planVersion :
+    (selectedPlan ? selectedPlan.id + ':' + selectedPlan.version : '');
   const formFields = (row || patientId ? '' : patientSelect(people,patientId)) +
     input('title','Interner Titel',d.title,'text',true) +
     select('type','Auftragsart',['Kostenvoranschlag anfragen','Herstellung','Reparatur','Änderung'],d.type) +
@@ -6805,26 +6818,57 @@ async function labOrderForm(id,patient,plan) {
     input('labCity','PLZ und Ort des Labors',d.lab?.city) + input('teeth','Zähne nach FDI',d.teeth?.join(' ')) +
     input('material','Materialvorgabe',d.material) + input('shade','Farbangabe',d.shade) +
     select('sector','Digitale Auftragsnummer',[['','Keine digitale Auftragsnummer'],['ZE','Zahnersatz'],['KB','Kieferbruch oder Aufbissbehelf'],['KFO','Kieferorthopädie']],d.sector || '',false) +
-    '<div class="wide" data-lab-plans>' + planOptions(plans,d.planId || plan) + '</div>' +
+    '<div class="wide" data-lab-plans>' + planOptions(plans,initialPlan,d) + '</div>' +
+    '<div class="wide"><p data-lab-plan-status role="status" aria-live="polite"></p>' +
+      '<button class="btn quiet" type="button" data-lab-plan-retry hidden>Behandlungspläne erneut laden</button></div>' +
     area('body','Auftragsbeschreibung für das Labor',d.body);
-  modal(row ? 'Laborauftrag bearbeiten' : 'Laborauftrag anlegen',grid(formFields),'Entwurf speichern',async form => {
-    const saved = await api(row ? '/labor/' + row.id : '/labor',row ? 'PUT' : 'POST',
-      {...serialize(form),...(row ? {version:row.version} : patientId ? {patient:patientId} : {})});
-    success('Laborauftrag gespeichert.');
-    if (row) await render();
-    else go('record/' + saved.id);
+  let patientField;
+  modal(row ? 'Laborauftrag bearbeiten' : 'Laborauftrag anlegen',(person ? patientFormIdentity(person) : '') + grid(formFields),'Entwurf speichern',async form => {
+    context.checkView();
+    const {planChoice,...values} = serialize(form);
+    const [planId,rawVersion] = (planChoice || '').split(':');
+    const planVersion = Number(rawVersion);
+    if (planId && (!Number.isSafeInteger(planVersion) || planVersion < 1)) throw new Error('Wählen Sie eine gültige Planfassung.');
+    if (patientField) patientField.disabled = true;
+    try {
+      const saved = await api(row ? '/labor/' + row.id : '/labor',row ? 'PUT' : 'POST',
+        {...values,planId:planId || '',...(planId ? {planVersion} : {}),
+          ...(row ? {version:row.version} : patientId ? {patient:patientId} : {})});
+      success('Laborauftrag gespeichert.');
+      if (context.onOriginalView(form)) return () => row ? render() : go('record/' + saved.id);
+    } finally { if (patientField) patientField.disabled = false; }
   });
-  const patientField = dialog.querySelector('select[name="patient"]');
-  patientField?.addEventListener('change',async () => {
+  const form = dialog.querySelector('form');
+  patientField = form.querySelector('select[name="patient"]');
+  const holder = form.querySelector('[data-lab-plans]');
+  const message = form.querySelector('[data-lab-plan-status]');
+  const retry = form.querySelector('[data-lab-plan-retry]');
+  const submit = form.querySelector('button[type="submit"]');
+  let planRequest = 0;
+  const loadPlans = async () => {
+    const request = ++planRequest;
     const selected = patientField.value;
-    const holder = dialog.querySelector('[data-lab-plans]');
     holder.innerHTML = planOptions([]);
-    if (!selected) return;
+    message.textContent = '';
+    retry.hidden = true;
+    if (!selected) { submit.disabled = false; return; }
+    holder.querySelector('select').disabled = true;
+    submit.disabled = true;
+    message.textContent = 'Behandlungspläne werden geladen …';
     try {
       const current = await list('plan',selected);
-      if (patientField.isConnected && patientField.value === selected) holder.innerHTML = planOptions(current);
-    } catch (error) { displayError(error); }
-  });
+      if (request !== planRequest || !form.isConnected || patientField.value !== selected) return;
+      holder.innerHTML = planOptions(current);
+      message.textContent = current.length ? 'Behandlungspläne geladen.' : 'Für diese Akte sind keine Behandlungspläne vorhanden.';
+      submit.disabled = false;
+    } catch {
+      if (request !== planRequest || !form.isConnected || patientField.value !== selected) return;
+      message.textContent = 'Behandlungspläne konnten nicht geladen werden. Bitte versuchen Sie es erneut.';
+      retry.hidden = false;
+    }
+  };
+  patientField?.addEventListener('change',loadPlans);
+  retry.addEventListener('click',loadPlans);
 }
 async function labActionForm(id,action) {
   const context = clinicalRecordFormContext();

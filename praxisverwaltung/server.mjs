@@ -6174,6 +6174,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Der Nachweis zum Kassenwechsel und zur neuen Kostenübernahme fehlt.',409);
     }
     const clinicalItems = invoice.data.items.filter(item => !['Labor','Material','Auslage'].includes(item.type));
+    if (!source.partialReview && !source.repairWaiver) {
+      const start = readRecord(source.treatmentStart.id);
+      const crowns = clinicalItems.filter(item => item.type === 'BEMA' && /^20[ABC]$/i.test(item.code) ||
+        item.type === 'GOZ' && /^(?:2200|2210|2220)$/.test(item.code));
+      check(crowns.every(item => item.date >= start.data.date),
+        'Eine Kronenleistung liegt vor dem dokumentierten Behandlungsbeginn. Prüfen Sie den Beginn und die Leistungsdaten.',409);
+    }
     check(!clinicalItems.some(item => item.type === 'GOZ' && item.code === '0030'),
       'Der gesetzlich vorgesehene Heil- und Kostenplan ist kostenfrei. Entfernen Sie GOZ 0030 aus dieser Zahnersatzrechnung.',409);
     check(source.completed <= invoice.data.date && clinicalItems.length,

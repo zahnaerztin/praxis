@@ -67,11 +67,24 @@ test('prothetic start pins note and original approval, and requires explicit ins
   await team(path+'/invoice',bill,400);
   await team(path+'/invoice',{...bill,coverageTransitionConfirmed:true},400);
   const saved=await team(path+'/invoice',{...bill,coverageTransitionConfirmed:true,coverageTransitionReference:'Kassenwechsel bestätigt'});
-  const draft=await team('records/'+saved.id);
+  let draft=await team('records/'+saved.id);
   assert.deepEqual(draft.data.hkpBilling.treatmentStart,{id:start.id,version:start.version});
   assert.equal(draft.data.hkpBilling.coverageTransition.reference,'Kassenwechsel bestätigt');
   await team(startPath+'/'+start.id+'/revoke',{version:start.version,reason:'Test'},409);
-  await team('invoices/'+draft.id+'/action',{version:draft.version,action:'Verwerfen',reason:'Test'});
+  const crown={type:'BEMA',code:'20a',date:'2026-11-30',tooth:'16',description:'Krone',quantity:'1',fee:'500',factor:'1'};
+  for (const [type,code] of [['BEMA','20a'],['BEMA','20b'],['BEMA','20c'],['GOZ','2200'],['GOZ','2210'],['GOZ','2220']]) {
+    const item={...crown,type,code,factor:type==='GOZ'?'2,3':'1'};
+    draft=await team('records/'+draft.id,{...draft.data,version:draft.version,items:[item]},200,'PUT');
+    const rejected=await team('invoices/'+draft.id+'/action',{version:draft.version,action:'Freigeben'},409);
+    assert.match(rejected.error,/Kronenleistung.*vor dem dokumentierten Behandlungsbeginn/);
+  }
+  const diagnostic={type:'GOZ',code:'0010',date:'2026-11-30',tooth:'',description:'Untersuchung',quantity:'1',fee:'',factor:'2,3'};
+  const analog={...diagnostic,type:'GOZ analog',code:'2200',description:'Selbstständige Testleistung'};
+  draft=await team('records/'+draft.id,{...draft.data,version:draft.version,
+    items:[{...crown,date},diagnostic,analog]},200,'PUT');
+  const issued=await team('invoices/'+draft.id+'/action',{version:draft.version,action:'Freigeben'});
+  assert.equal(issued.data.status,'Freigegeben');
+  await team('invoices/'+draft.id+'/action',{version:issued.version,action:'Stornieren',reason:'Fiktiver Test'});
   const revoked=await team(startPath+'/'+start.id+'/revoke',{version:start.version,reason:'Berichtigung'});
   assert.equal(revoked.data.status,'Aufgehoben');
   assert.equal((await team(startPath)).active,null);

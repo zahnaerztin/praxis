@@ -5593,10 +5593,12 @@ function hkpTreatmentStartPanel(plan,starts,overview) {
   const issued = overview.invoice && ['Freigegeben','Bereitgestellt'].includes(overview.invoice.status);
   const content = history.length ? history.map(record => {
     const data = record.data;
-    const label = record.id === active?.id && current ? 'Aktuell' : data.status === 'Aktiv' ? 'Frühere Planfassung' : data.status;
+    const label = record.id === active?.id && current ? (starts.problem ? 'Erneut prüfen' : 'Aktuell') :
+      data.status === 'Aktiv' ? 'Frühere Planfassung' : data.status;
     return '<article class="panel-copy"><h3>' + esc(displayDate(data.date)) + ' · ' + esc(label) + '</h3>' +
       detailList([['Erster prothetischer Schritt für diese Planfassung',data.measure],['Planfassung',String(data.plan.version)],
-        ['Bewilligung zugegangen am',displayDate(data.approvalAvailableOn)],['Nachweis des Zugangs',data.availabilityReference]]) +
+        ['Bewilligung zugegangen am',displayDate(data.approvalAvailableOn)],['Nachweis des Zugangs',data.availabilityReference],
+        ...(data.revocation ? [['Aufgehoben am',displayDate(data.revocation.date)],['Grund der Aufhebung',data.revocation.reason]] : [])]) +
       '<div class="actions">' + button('Behandlungseintrag · Fassung ' + data.treatment.version + ' ansehen',
         'letter-source:' + data.treatment.id + ':' + data.treatment.version,'clock','quiet') +
       button('Bewilligung · Fassung ' + data.payer.approvalVersion + ' ansehen',

@@ -26,6 +26,7 @@ const kinds = {
   hkpform:'Unterschriebene HKP-Patienteninformation',
   hkpstart:'Nachweis des HKP-Behandlungsbeginns',
   kfoplan:'Kieferorthopädischer Behandlungsplan',
+  kfopaper:'KFO-Papierursprung',
   swshistory:'Historischer SWS-Behandlungsverlauf',
 };
 const labels = {
@@ -124,6 +125,7 @@ const additional = {
   ebzKfoEndings:'KFO-Testmitteilungen zu Abschluss und Abbruch',
   ebzKfoResumptions:'KFO-Testmitteilungen zur Wiederaufnahme',
   ebzKfoCourseNotices:'KFO-Testmitteilungen zu Verlauf und Leistungen',
+  ebzKfoPaperNotices:'KFO-Testmitteilungen zu Papierursprüngen',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -595,16 +597,26 @@ function overview(archive,files) {
       'Erläuterung':item.explanation,'Vorherige Mitteilung':item.previous_order_number,
       'Nachweis der Kassenabsprache':item.correction_evidence,'Ursprüngliche Antragsnummer':item.original_order_number,
       'Antragsnummer des Bezugsplans':item.basis_order_number,
-    }) + '<dl><dt>Ursprünglicher KFO-Plan</dt><dd>' + revisionReference(item.original_plan,item.original_version,
+    }) + (item.paper_origin ? '<dl><dt>Dokumentierter Papierursprung</dt><dd>' +
+      revisionReference(item.paper_origin,item.paper_version,'Papierursprung · Fassung ' + item.paper_version) + '</dd></dl></li>' :
+      '<dl><dt>Ursprünglicher KFO-Plan</dt><dd>' + revisionReference(item.original_plan,item.original_version,
       'Erstantrag · Fassung ' + item.original_version) + '</dd><dt>Genehmigter Bezugsplan</dt><dd>' +
-      revisionReference(item.basis_plan,item.basis_version,'Bezugsplan · Fassung ' + item.basis_version) + '</dd></dl></li>').join('') + '</ol>';
+      revisionReference(item.basis_plan,item.basis_version,'Bezugsplan · Fassung ' + item.basis_version) + '</dd></dl></li>')).join('') + '</ol>';
+  }
+  function kfoPaperFields(data) {
+    const {caseId,caseVersion,planEvidence,approvalEvidence,...values} = data;
+    const reference = (item,label) => revisionReference(item?.id,item?.version,label + ' · Fassung ' + item?.version);
+    return valueHtml(values) + '<dl><dt>KFO-Abrechnungsfall</dt><dd>' +
+      revisionReference(caseId,caseVersion,'Abrechnungsfall · Fassung ' + caseVersion) +
+      '</dd><dt>Papierplan</dt><dd>' + reference(planEvidence,'Papierplan') +
+      '</dd><dt>Genehmigungsnachweis</dt><dd>' + reference(approvalEvidence,'Genehmigung') + '</dd></dl>';
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],
     ['healthprofile',healthProfileFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
-    ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],
+    ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],['kfopaper',kfoPaperFields],
     ['swshistory',data => valueHtml({
       'Leistungen aus Altsystem':data.events.filter(event => !event.recordType).map(event => {
         const detail = swsServiceDetails(event.code,event.fields);
@@ -666,6 +678,7 @@ function overview(archive,files) {
         key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) :
         key === 'ebzKfoResumptions' ? kfoResumptionFields(archive[key]) :
         key === 'ebzKfoCourseNotices' ? kfoCourseFields(archive[key]) :
+        key === 'ebzKfoPaperNotices' ? kfoCourseFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +

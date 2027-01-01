@@ -468,7 +468,7 @@ function summary(db) {
     assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
   }
   if (tables.has('ebz_exports') && db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
-    const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices'].filter(table => tables.has(table));
+    const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_paper_notices'].filter(table => tables.has(table));
     const linkedKfoEnding = kfoNoticeTables.length ? "(e.message_type IS 'MIT' AND substr(e.order_number,14,2) IS 'KF' AND (" +
       kfoNoticeTables.map(table => `EXISTS (SELECT 1 FROM ${table} k WHERE k.notice=e.id)`).join(' OR ') + '))' : '0';
     const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
@@ -478,7 +478,8 @@ function summary(db) {
         OR c.kind IS NOT 'gkvcase' OR c.patient IS NOT r.patient OR json_extract(c.data,'$.department') IS NOT 'KFO'
         OR coalesce(json_extract(v.data,'$.plannedStart'),'')<e.simulated_date
         OR coalesce(json_extract(v.data,'$.kigEvidence'),'')=''))
-        OR (r.kind='kfoplan' AND e.message_type IS NOT 'KFO' AND NOT ${linkedKfoEnding}) LIMIT 1`).get();
+        OR (r.kind='kfoplan' AND e.message_type IS NOT 'KFO' AND NOT ${linkedKfoEnding})
+        OR (r.kind='kfopaper' AND NOT ${linkedKfoEnding}) LIMIT 1`).get();
     assert(!invalid,'Ein EBZ-KFO-Testantrag hat einen widersprüchlichen Fall- oder Befundbezug.');
     if (tables.has('ebz_test_replies')) {
       const invalidFollowup = db.prepare(`SELECT r.id FROM records r JOIN revisions v ON v.record=r.id
@@ -656,6 +657,91 @@ function summary(db) {
         JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) && notice.input.explanation === row.explanation &&
         (row.additional_services === null || JSON.stringify(notice.input.services) === JSON.stringify(JSON.parse(row.additional_services)) && notice.input.laborCents === row.labor_cents),
       'Eine KFO-Verlaufsmitteilung hat widersprüchliche XML-, Datums- oder Stammdaten.');
+    }
+  }
+  const paperNoticeTable = tables.has('ebz_kfo_paper_notices');
+  assert(paperNoticeTable || !db.prepare("SELECT 1 FROM records WHERE kind='kfopaper' LIMIT 1").get(),
+    'Die Sicherung enthält KFO-Papiergrundlagen ohne Mitteilungstabelle.');
+  if (paperNoticeTable) {
+    const invalidPaper = db.prepare(`SELECT r.id FROM records r JOIN revisions v ON v.record=r.id
+      LEFT JOIN records c ON c.id=json_extract(v.data,'$.caseId')
+      LEFT JOIN revisions cv ON cv.record=c.id AND cv.version=json_extract(v.data,'$.caseVersion')
+      LEFT JOIN records pf ON pf.id=json_extract(v.data,'$.planEvidence.id')
+      LEFT JOIN revisions pv ON pv.record=pf.id AND pv.version=json_extract(v.data,'$.planEvidence.version')
+      LEFT JOIN attachments pb ON pb.record=pf.id
+      LEFT JOIN records af ON af.id=json_extract(v.data,'$.approvalEvidence.id')
+      LEFT JOIN revisions av ON av.record=af.id AND av.version=json_extract(v.data,'$.approvalEvidence.version')
+      LEFT JOIN attachments ab ON ab.record=af.id
+      WHERE r.kind='kfopaper' AND (c.kind IS NOT 'gkvcase' OR c.patient IS NOT r.patient OR cv.data IS NULL
+        OR json_extract(cv.data,'$.department') IS NOT 'KFO' OR json_extract(cv.data,'$.ik') IS NOT json_extract(v.data,'$.payerId')
+        OR json_extract(cv.data,'$.member') IS NOT json_extract(v.data,'$.member')
+        OR json_extract(v.data,'$.confirmation') IS NOT 1 OR coalesce(json_extract(v.data,'$.status'),'') NOT IN ('Geprüft','Aufgehoben')
+        OR pf.kind IS NOT 'attachment' OR pf.patient IS NOT r.patient OR pv.record IS NULL OR pb.record IS NULL
+        OR af.kind IS NOT 'attachment' OR af.patient IS NOT r.patient OR av.record IS NULL OR ab.record IS NULL) LIMIT 1`).get();
+    assert(!invalidPaper,'Eine KFO-Papiergrundlage hat widersprüchliche Fall- oder Nachweisfassungen.');
+    for (const {data} of db.prepare("SELECT v.data FROM records r JOIN revisions v ON v.record=r.id WHERE r.kind='kfopaper'").iterate()) {
+      const paper = JSON.parse(data), identity = paper.patientIdentity || {};
+      const birth = day(identity.birth,'Geburtsdatum'), issue = day(paper.issueDate,'Papierplan-Ausstellungsdatum');
+      const approval = day(paper.approvalDate,'Papierplan-Genehmigungsdatum'), start = day(paper.treatmentStart,'Ursprünglicher Behandlungsbeginn');
+      assert(identity.first && identity.last && /^[A-Z]\d{9}$/.test(paper.member) && /^(?:10|95)\d{7}$/.test(paper.payerId) &&
+        /^(?:0\d{8}|(?:21|26)\d{7})$/.test(paper.billingNumber) && /^\d{7}(?:91|50)$/.test(paper.dentistNumber) &&
+        birth <= issue && issue <= approval && approval <= start,
+      'Eine KFO-Papiergrundlage hat widersprüchliche Stammdaten oder Datumsangaben.');
+    }
+    const invalid = db.prepare(`SELECT n.notice FROM ebz_kfo_paper_notices n
+      LEFT JOIN ebz_exports e ON e.id=n.notice LEFT JOIN records paper ON paper.id=n.paper_origin
+      LEFT JOIN revisions v ON v.record=paper.id AND v.version=n.paper_version
+      LEFT JOIN records c ON c.id=json_extract(v.data,'$.caseId')
+      LEFT JOIN revisions cv ON cv.record=c.id AND cv.version=json_extract(v.data,'$.caseVersion')
+      LEFT JOIN records planfile ON planfile.id=json_extract(v.data,'$.planEvidence.id')
+      LEFT JOIN revisions planversion ON planversion.record=planfile.id AND planversion.version=json_extract(v.data,'$.planEvidence.version')
+      LEFT JOIN attachments planbytes ON planbytes.record=planfile.id
+      LEFT JOIN records approvalfile ON approvalfile.id=json_extract(v.data,'$.approvalEvidence.id')
+      LEFT JOIN revisions approvalversion ON approvalversion.record=approvalfile.id AND approvalversion.version=json_extract(v.data,'$.approvalEvidence.version')
+      LEFT JOIN attachments approvalbytes ON approvalbytes.record=approvalfile.id
+      LEFT JOIN ebz_kfo_paper_notices p ON p.notice=n.previous_notice
+      LEFT JOIN ebz_exports pe ON pe.id=p.notice LEFT JOIN ebz_test_dispatches d ON d.id=n.previous_dispatch
+      WHERE e.id IS NULL OR e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2) IS NOT 'KF'
+        OR paper.kind IS NOT 'kfopaper' OR e.plan IS NOT paper.id OR e.plan_version IS NOT n.paper_version
+        OR v.data IS NULL OR json_extract(v.data,'$.status') IS NOT 'Geprüft' OR json_extract(v.data,'$.confirmation') IS NOT 1
+        OR c.kind IS NOT 'gkvcase' OR c.patient IS NOT paper.patient OR cv.data IS NULL OR json_extract(cv.data,'$.department') IS NOT 'KFO'
+        OR json_extract(cv.data,'$.ik') IS NOT json_extract(v.data,'$.payerId')
+        OR json_extract(cv.data,'$.member') IS NOT json_extract(v.data,'$.member')
+        OR planfile.kind IS NOT 'attachment' OR planfile.patient IS NOT paper.patient OR planversion.record IS NULL OR planbytes.record IS NULL
+        OR approvalfile.kind IS NOT 'attachment' OR approvalfile.patient IS NOT paper.patient OR approvalversion.record IS NULL OR approvalbytes.record IS NULL
+        OR n.kind NOT IN ('unplanned','additional') OR json_type(n.reasons) IS NOT 'array' OR json_type(n.services) IS NOT 'array'
+        OR (n.kind='unplanned' AND (json_array_length(n.reasons) NOT BETWEEN 1 AND 10 OR json_array_length(n.services)<>0 OR n.labor_cents IS NOT NULL))
+        OR (n.kind='additional' AND (json_array_length(n.reasons)<>0 OR json_array_length(n.services)>30
+          OR (n.labor_cents IS NOT NULL AND n.labor_cents NOT BETWEEN 1 AND 9999999)
+          OR (json_array_length(n.services)=0 AND (n.labor_cents IS NULL OR length(trim(n.explanation))=0))))
+        OR length(n.explanation)>600 OR length(n.correction_evidence)>1000 OR n.event_date>e.simulated_date
+        OR (n.previous_notice IS NULL AND (n.previous_dispatch IS NOT NULL OR n.correction_evidence<>''))
+        OR (n.previous_notice IS NOT NULL AND (p.notice IS NULL OR d.id IS NULL OR d.export IS NOT p.notice
+          OR p.paper_origin IS NOT n.paper_origin OR p.paper_version IS NOT n.paper_version OR p.kind IS NOT n.kind
+          OR p.event_date IS NOT n.event_date OR pe.rowid>=e.rowid OR d.simulated_date<pe.simulated_date
+          OR d.simulated_date>e.simulated_date OR length(trim(n.correction_evidence))=0
+          OR (d.revoked_at IS NOT NULL AND EXISTS (SELECT 1 FROM ebz_test_dispatches child
+            WHERE child.export=n.notice AND child.revoked_at IS NULL)))) LIMIT 1`).get();
+    assert(!invalid,'Eine KFO-Papiermitteilung hat einen widersprüchlichen Papier-, Fall- oder Berichtigungsbezug.');
+    for (const row of db.prepare(`SELECT n.*,e.xml,e.order_number,e.simulated_date,v.data AS paper_data,
+      d.simulated_date AS previous_sent_on FROM ebz_kfo_paper_notices n JOIN ebz_exports e ON e.id=n.notice
+      JOIN revisions v ON v.record=n.paper_origin AND v.version=n.paper_version
+      LEFT JOIN ebz_test_dispatches d ON d.id=n.previous_dispatch`).iterate()) {
+      const notice = readEbzKfoNotice(row.xml), header = readEbzTestExportHeader(row.xml), paper = JSON.parse(row.paper_data);
+      const eventDate = day(row.event_date,'KFO-Ereignisdatum'), originalDate = day(paper.issueDate,'Papierplan-Ausstellungsdatum');
+      const approved = day(paper.approvalDate,'Papierplan-Genehmigungsdatum'), start = day(paper.treatmentStart,'Ursprünglicher Behandlungsbeginn');
+      const identity = paper.patientIdentity || {}, insured = notice.parties.insured, provider = notice.parties.provider;
+      assert(notice.input.kind === row.kind && header.date === row.simulated_date && notice.orderNumber === row.order_number &&
+        notice.originalOrderNumber === '' && notice.originalIssued === originalDate && notice.payerId === paper.payerId &&
+        insured.Krankenversichertennummer === paper.member && insured.Name === identity.last && insured.Vorname === identity.first &&
+        insured.Geburtsdatum === day(identity.birth,'Geburtsdatum').replaceAll('-','') &&
+        provider.Abrechnungsnummer === paper.billingNumber && provider.Zahnarztnummer === paper.dentistNumber &&
+        day(identity.birth,'Geburtsdatum') <= originalDate && originalDate <= approved && approved <= start &&
+        start <= eventDate && eventDate <= notice.input.issueDate &&
+        (!row.previous_sent_on || day(row.previous_sent_on,'KFO-Übergabedatum') <= notice.input.issueDate) &&
+        JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) && notice.input.explanation === row.explanation &&
+        (row.kind !== 'additional' || JSON.stringify(notice.input.services) === JSON.stringify(JSON.parse(row.services)) && notice.input.laborCents === row.labor_cents),
+      'Eine KFO-Papiermitteilung hat widersprüchliche XML-, Datums- oder Stammdaten.');
     }
   }
   if (tables.has('ebz_kfo_resumptions')) {

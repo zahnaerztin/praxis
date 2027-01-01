@@ -145,3 +145,21 @@ test('KFO additional services are readable in the offline patient archive',() =>
   assert.match(text,/123,45 €/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });
+
+test('KFO paper-origin notice links its exact documented historical revision',() => {
+  const timestamp='2027-01-03T10:00:00Z';
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'papier',kind:'kfopaper',versions:[{version:2,timestamp,author:'Praxis',data:{title:'Fiktiver Papierplan',
+      caseId:'fall',caseVersion:1,planEvidence:{id:'nachweis',version:1},approvalEvidence:{id:'nachweis',version:1}}}]},
+    {id:'fall',kind:'gkvcase',versions:[{version:1,timestamp,author:'Praxis',data:{title:'Fiktiver Fall'}}]},
+    {id:'nachweis',kind:'attachment',versions:[{version:1,timestamp,author:'Praxis',data:{title:'Fiktiver Nachweis'}}]},
+  ],ebzKfoPaperNotices:[{kind:'additional',event_date:'2027-01-03',order_number:'fiktiv',reasons:[],
+    services:[{code:'125',quantity:1}],labor_cents:5000,explanation:'Fiktiv',paper_origin:'papier',paper_version:2}]};
+  const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
+  assert.match(text,/KFO-Testmitteilungen zu Papierursprüngen/);
+  assert.match(text,/125 × 1/);
+  assert.match(text,/<a href="#eintrag-papier-fassung-2">Papierursprung · Fassung 2<\/a>/);
+  assert.match(text,/<a href="#eintrag-nachweis-fassung-1">Papierplan · Fassung 1<\/a>/);
+  assert.match(text,/<a href="#eintrag-nachweis-fassung-1">Genehmigung · Fassung 1<\/a>/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});

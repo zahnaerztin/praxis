@@ -111,6 +111,34 @@ test('KFO additional services use canonical BEMA codes and both official schemas
   assert.throws(() => build({input:{...input,...extra,laborCents:0}}),/Laborkosten/);
 });
 
+test('KFO paper-origin notices preserve the original date without inventing a number',async t => {
+  const root=process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const dir=root ? await mkdtemp(join(tmpdir(),'ebz-kfo-paper-')) : null;
+  if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
+  const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
+    for (const kind of ['completion','unplanned','abandonment','resumption','additional']) {
+      const notice = build({origin:{source:'paper',issued:origin.issued,parties},input:{...input,kind,submissionDate,
+        ...(kind === 'unplanned' ? {reasons:['8'],explanation:'Fiktiv'} : kind === 'abandonment' ? {reasons:['1']} :
+          kind === 'additional' ? {services:[{code:'125',quantity:1}]} : {})}});
+      assert.equal(notice.schema,schema);
+      assert.doesNotMatch(notice.xml,/<mit:Antragsnummer_urspruenglicher_Behandlungsplan>/);
+      assert.match(notice.xml,/<mit:Datum_Behandlungsplan>20250103<\/mit:Datum_Behandlungsplan>/);
+      const parsed = readEbzKfoNotice(notice.xml);
+      assert.equal(parsed.originalOrderNumber,'');
+      assert.equal(parsed.originalIssued,origin.issued);
+      assert.equal(parsed.input.kind,kind);
+      if (dir) {
+        const file=join(dir,kind+'-'+schema+'.xml'); await writeFile(file,notice.xml);
+        const result=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
+        assert.ifError(result.error); assert.equal(result.status,0,result.stderr+result.stdout);
+      }
+    }
+  }
+  assert.throws(() => build({origin:{source:'paper',...origin}}),/Stammdaten/);
+  assert.throws(() => build({origin:{issued:origin.issued,parties}}),/Antragsnummer/);
+});
+
 test('KFO notices reject inconsistent dates, missing identity and invalid abandonment reasons',() => {
   assert.throws(() => build({input:{...input,synthetic:false}}),/fiktiver Daten/);
   assert.throws(() => build({input:{...input,eventDate:'2026-09-30'}}),/zeitlich/);

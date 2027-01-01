@@ -71,6 +71,7 @@ kindNames.diagnosis = 'Diagnose';
 kindNames.privatecharge = 'Privatleistung';
 kindNames.swshistory = 'Historischer Verlauf aus Altsystem';
 kindNames.kfoplan = 'KFO-Behandlungsplan';
+kindNames.kfopaper = 'KFO-Papiergrundlage';
 let state = {};
 let routeVersion = 0;
 const isDelegate = () => state.account?.role === 'delegate';
@@ -3399,13 +3400,15 @@ async function gkvCaseView(id) {
   const statuses = d.department === 'PAR' && clinical() ? await list('parstatus',row.patient) : null;
   const [kglApplications,kbrNotifications] = d.department === 'KB' && clinical() ?
     await Promise.all([api('/ebz/kgl/' + id),api('/ebz/kbr/' + id)]) : [null,null];
-  const kfoPlans = d.department === 'KFO' && clinical() ? await api('/kfo/cases/' + id + '/plans') : null;
+  const [kfoPlans,kfoPaper] = d.department === 'KFO' && clinical() ? await Promise.all([
+    api('/kfo/cases/' + id + '/plans'),api('/kfo/cases/' + id + '/paper')]) : [null,null];
   return '<a class="text-link back" href="#gkv/' + d.quarter + '">‹ Kassenabrechnung</a>' +
     pageHead(d.title,row.name + ' · ' + d.department + ' · ' + quarterLabel(d.quarter),
       button('Falldaten bearbeiten','gkv-case-edit:' + id,'edit') + button('Leistung erfassen','gkv-service-new:' + id,'plus','primary') +
       button('Kostenträgervorgang anlegen','payer-new-case:' + row.patient + ':' + id,'plus') +
       (clinical() && !state.recovery ? button('Aus Behandlungseintrag erfassen','gkv-note-picker:' + id,'file') : '') +
       (kfoPlans && !state.recovery ? button('KFO-Plan anlegen','kfo-plan-new:' + id,'plus') : '') +
+      (kfoPaper?.canCreate && !state.recovery ? button('Papiergenehmigung erfassen','kfo-paper-new:' + id,'file') : '') +
       (kglApplications && !state.recovery ? button('KGL-Testantrag erstellen','ebz-kgl:' + id,'file') : '') +
       (kbrNotifications && !state.recovery ? button('Kieferbruch-Testanzeige erstellen','ebz-kbr:' + id,'file') : '') +
       (statuses ? button('UPT-Genehmigung erfassen','upt-approval-case:' + row.patient + ':' + id,'file') : '') +
@@ -3423,6 +3426,10 @@ async function gkvCaseView(id) {
       '<a class="text-link" href="#record/' + esc(plan.id) + '">' + esc(plan.data.title) + '</a>',
       esc(displayDate(plan.data.date)),esc(displayDate(plan.data.plannedStart)),esc(plan.version),
     ]),'Noch kein KFO-Behandlungsplan vorhanden.')) : '') +
+    (kfoPaper ? panel('KFO-Papiergrundlagen',table(['Grundlage','Ursprüngliches Plandatum','Genehmigung','Stand'],kfoPaper.origins.map(paper => [
+      '<a class="text-link" href="#record/' + esc(paper.id) + '">' + esc(paper.data.title) + '</a>',
+      esc(displayDate(paper.data.issueDate)),esc(displayDate(paper.data.approvalDate)),esc(paper.data.status),
+    ]),'Noch keine Papiergrundlage erfasst.')) : '') +
     (kglApplications ? ebzApplications(kglApplications,record.version,'Fallfassung','KGL-Testanträge') : '') +
     (kbrNotifications ? panel('Kieferbruch-Testanzeigen',
       '<p class="panel-copy">Die Kieferbruchbehandlung wird dem zuständigen Kostenträger angezeigt. Prüfen Sie bei einem Unfall den zuständigen Kostenträger.</p>' +
@@ -4411,6 +4418,7 @@ async function ebzDetail(id) {
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
   const kbCase = entry.source_kind === 'gkvcase';
   const kfo = entry.source_kind === 'kfoplan';
+  const kfoPaper = entry.source_kind === 'kfopaper';
   const kbr = kbCase && entry.area === 'KB';
   const latestHkpNotice = hkpExtensions.at(-1);
   const correction = hkpExtension && hkpExtension.notice === latestHkpNotice?.notice &&
@@ -4438,7 +4446,9 @@ async function ebzDetail(id) {
     pageHead(entry.title,(kfoCourse ? (kfoCourse.kind === 'additional' ? 'KFO-Testmitteilung zu zusätzlichen Leistungen' : 'KFO-Testmitteilung zum unplanmäßigen Verlauf') : kfoEnding ? (kfoEnding.kind === 'completion' ? 'KFO-Abschluss-Testmitteilung' : kfoEnding.kind === 'resumption' ? 'KFO-Wiederaufnahme-Testmitteilung' : 'KFO-Abbruch-Testmitteilung') : pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
       extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + parTransferAction + hkpTransferAction +
-      (kfoCourse?.correctionEligible && !state.recovery ? button('Nach Absprache berichtigen',(kfoCourse.kind === 'additional' ? 'kfo-additional:' : 'kfo-course:') + entry.plan + ':' + entry.id,'edit') : '') +
+      (kfoCourse?.correctionEligible && !state.recovery ? button('Nach Absprache berichtigen',
+        (kfoCourse.paperId ? (kfoCourse.kind === 'additional' ? 'kfo-paper-additional:' : 'kfo-paper-course:') :
+          (kfoCourse.kind === 'additional' ? 'kfo-additional:' : 'kfo-course:')) + (kfoCourse.paperId || entry.plan) + ':' + entry.id,'edit') : '') +
       (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
@@ -4455,7 +4465,8 @@ async function ebzDetail(id) {
       [kbr || pmb ? 'Anzeigenummer' : kfoCourse || kfoEnding || cpt || hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[kbCase ? 'Fallfassung' : par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
       ['Logische Version',entry.schema_version],['Testdatum',displayDate(entry.simulated_date)],
       ...(kfoCourse ? [['Art',kfoCourse.kind === 'additional' ? 'Zusätzlich erforderliche Leistungen' : 'Unplanmäßiger Verlauf'],['Ereignisdatum (lokal)',displayDate(kfoCourse.eventDate)],['Stand',kfoCourse.kind === 'additional' && kfoCourse.status === 'Abgelehnt' ? 'Nichtzustimmung' : kfoCourse.status],
-        ['Ursprünglicher Testantrag',kfoCourse.originalOrderNumber],['Zuletzt genehmigter Testantrag',kfoCourse.basisOrderNumber],
+        ...(kfoCourse.paperId ? [['Ursprünglicher Papierplan',displayDate(kfoCourse.issueDate)]] :
+          [['Ursprünglicher Testantrag',kfoCourse.originalOrderNumber],['Zuletzt genehmigter Testantrag',kfoCourse.basisOrderNumber]]),
         ...(kfoCourse.kind === 'additional' ? [['Zusätzliche BEMA-Leistungen',(kfoCourse.services || []).map(item => item.code + ' · Anzahl ' + item.quantity).join(', ')],
           ['Material- und Laborkosten',kfoCourse.laborCents == null ? 'Keine Angabe' : money(kfoCourse.laborCents)]] :
           [['Gründe',(kfoCourse.reasons || []).map(code => kfoCourseReasons.find(item => item[0] === code)?.[1] || code).join(', ')]]),
@@ -4484,14 +4495,15 @@ async function ebzDetail(id) {
         ...(hkpExtension.previous_notice ? [[hkpExtension.processing === '21' ? 'Berichtigte Mitteilungsnummer' :
           'Vorherige technisch abgewiesene Testdatei',hkpExtension.previous_notice_number]] : [])] : []),
     ]) + '<div class="panel-copy actions">' + button(kbCase ? 'Fallfassung bei Erstellung ansehen' : 'Exportierte Fassung ansehen','ebz-plan:' + entry.id,'file') +
-      link(kbCase ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : kfo ? 'Aktuellen KFO-Plan öffnen' : 'Aktuellen HKP öffnen',
+      link(kbCase ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : kfo ? 'Aktuellen KFO-Plan öffnen' : kfoPaper ? 'Papiergrundlage öffnen' : 'Aktuellen HKP öffnen',
         (kbCase ? 'gkvcase/' : 'record/') + entry.plan) +
       (kfoEnding ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoEnding.originalId) +
         (kfoEnding.basisId !== kfoEnding.originalId ? link('Zuletzt genehmigten Testantrag öffnen','ebz/' + kfoEnding.basisId) : '') +
         (kfoEnding.abandonmentId ? link('Abbruch-Testmitteilung öffnen','ebz/' + kfoEnding.abandonmentId) : '') : '') +
-      (kfoCourse ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoCourse.originalId) +
+      (kfoCourse && !kfoCourse.paperId ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoCourse.originalId) +
         (kfoCourse.basisId !== kfoCourse.originalId ? link('Zuletzt genehmigten Testantrag öffnen','ebz/' + kfoCourse.basisId) : '') +
-        (kfoCourse.previousId ? link('Vorherige Testmitteilung öffnen','ebz/' + kfoCourse.previousId) : '') : '') +
+        (kfoCourse.previousId ? link('Vorherige Testmitteilung öffnen','ebz/' + kfoCourse.previousId) : '') :
+        kfoCourse?.previousId ? link('Vorherige Testmitteilung öffnen','ebz/' + kfoCourse.previousId) : '') +
       (amendment ? link('Vorherigen Testantrag und Rückmeldungen öffnen','ebz/' + amendment.original_export) : '') +
       (kbAmendment ? link(kbr ? 'Vorherige Testanzeige öffnen' : 'Vorherigen Testantrag öffnen','ebz/' + kbAmendment.original_export) : '') +
       (parAmendment ? link('Vorherigen genehmigten PAR-Testantrag öffnen','ebz/' + parAmendment.original_export) : '') +
@@ -7749,6 +7761,7 @@ async function recordView(id) {
   }
   if (row.kind === 'gkvcase') return gkvCaseView(id);
   if (row.kind === 'kfoplan') return kfoPlanView(id);
+  if (row.kind === 'kfopaper') return kfoPaperView(id);
   if (row.kind === 'payer') return payerView(id);
   if (row.kind === 'payerdocument') return pageHead(row.data.title,'Nachweis zum internen Kostenträgervorgang.',
     link('Kostenträgervorgang öffnen','record/' + row.data.payerRecord,'file') +
@@ -9610,6 +9623,71 @@ function renderKfoPlan(d) {
     ...kfoOtherFields.filter(([key]) => c.otherFindings?.[key]).map(([key,label]) => ['Sonstiges · ' + label,c.otherFindings[key]]),
     ['Voraussichtliche Quartale',c.quarters],['Gesamtkosten',money(c.totalCents)],['Material- und Laborkosten',c.laborCents == null ? 'Keine Angabe' : money(c.laborCents)]]);
 }
+function renderKfoPaper(d) {
+  return detailList([['Stand',d.status],['Ursprüngliches Plandatum',displayDate(d.issueDate)],
+    ['Genehmigungsdatum',displayDate(d.approvalDate)],['Tatsächlicher Behandlungsbeginn',displayDate(d.treatmentStart)],
+    ['Haupt-IK',d.payerId],['Abrechnungsnummer',d.billingNumber],['Zahnarztnummer',d.dentistNumber],['Versichertenkennung',d.member]]);
+}
+async function kfoPaperView(id) {
+  const {paper,notices = [],eligible} = await api('/kfo/paper/' + id),d = paper.data;
+  const evidence = (label,source) => '<div class="panel-copy">' + esc(label) + ' · Fassung ' + esc(source.version) + ' ' +
+    button('Belegfassung ansehen','letter-source:' + source.id + ':' + source.version,'file') + ' ' + link('Dokument öffnen','record/' + source.id,'file') + '</div>';
+  return '<a class="text-link back" href="#gkvcase/' + esc(d.caseId) + '">‹ KFO-Kassenfall</a>' +
+    pageHead(d.title,'Papier · extern dokumentierte Grundlage · Fassung ' + paper.version,
+      !state.recovery && clinical() ? (eligible ? button('Unplanmäßigen Verlauf als Test mitteilen','kfo-paper-course:' + id,'file') +
+        button('Zusätzliche Leistungen als Test mitteilen','kfo-paper-additional:' + id,'file') : '') +
+        (d.status === 'Geprüft' ? button('Papiergrundlage aufheben','kfo-paper-revoke:' + id,'close') : '') : '') +
+    '<p class="panel-copy">Diese lokal geprüfte Papiergrundlage ist kein neuer elektronischer Erstantrag. Testdateien sind unsigniert und werden nicht übermittelt.</p>' +
+    (d.status === 'Geprüft' && !eligible ? '<p class="panel-copy">Die Grundlage kann derzeit nicht für neue Testmitteilungen verwendet werden. Prüfen Sie Person, Versicherung und Kassenfall gegen die dokumentierten Angaben.</p>' : '') +
+    panel('Papiergrundlage',renderKfoPaper(d) +
+      evidence('Papierplan',d.planEvidence) + evidence('Genehmigungsnachweis',d.approvalEvidence),button('Fassungen ansehen','history:' + id,'clock')) +
+    panel('KFO-Testmitteilungen aus Papiergrundlage',table(['Mitteilung','Art','Ereignisdatum','Stand',''],notices.map(item => [
+      '<a class="text-link" href="#ebz/' + esc(item.id) + '">' + esc(item.orderNumber) + '</a>' +
+        (item.previousOrderNumber ? '<small>Berichtigung nach Absprache zu ' + esc(item.previousOrderNumber) + '</small>' : '') +
+        (item.correctionEvidence ? '<small>Nachweis der Absprache (lokal): ' + esc(item.correctionEvidence) + '</small>' : ''),
+      item.kind === 'additional' ? 'Zusätzliche Leistungen' : 'Unplanmäßiger Verlauf',esc(displayDate(item.eventDate)),
+      esc(item.kind === 'additional' && item.status === 'Abgelehnt' ? 'Nichtzustimmung' : item.status),
+      item.correctionEligible && eligible && !state.recovery ? button('Nach Absprache berichtigen',
+        (item.kind === 'additional' ? 'kfo-paper-additional:' : 'kfo-paper-course:') + id + ':' + item.id,'edit') : '',
+    ]),'Noch keine Testmitteilung aus dieser Papiergrundlage vorhanden.'));
+}
+async function kfoPaperForm(caseId) {
+  const {billingCase,origins,evidence} = await api('/kfo/cases/' + caseId + '/paper');
+  if (!evidence.length) {
+    modal('Papiergenehmigung erfassen','<p>Für die geprüfte Papiergrundlage benötigen Sie die zugehörigen PDFs in der Patientenakte. Übernehmen Sie eingereichte Unterlagen zuerst in die Akte oder legen Sie die PDFs dort ab.</p>' +
+      '<p>' + link('Patientenakte öffnen','patient/' + billingCase.patient + '/files','file') + '</p>');
+    return;
+  }
+  const options = [['','Bitte auswählen'],...evidence.map(item => [item.id + ':' + item.version,
+    item.title + ' · Fassung ' + item.version + (item.date ? ' · ' + displayDate(item.date) : '')])];
+  modal('KFO-Papiergenehmigung erfassen',
+    '<p>Die Angaben beschreiben eine vorhandene Papiergenehmigung. Sie legen keinen neuen elektronischen Erstantrag an. Wählen Sie den Papierplan und den Genehmigungsnachweis aus derselben Patientenakte; falls ein Dokument beides enthält, darf es zweimal gewählt werden.</p>' +
+    (origins.some(item => item.data.status === 'Geprüft') ? '<p>Für diesen Fall ist bereits eine geprüfte Papiergrundlage vorhanden. Prüfen Sie vor der Neuanlage, ob sie den Vorgang bereits abdeckt.</p>' : '') +
+    grid(input('issueDate','Ausstellungsdatum des ursprünglichen Papierplans','','date',true) + input('approvalDate','Genehmigungsdatum','','date',true) +
+      input('treatmentStart','Tatsächlicher Beginn der ursprünglichen Behandlung','','date',true) +
+      input('payerId','Haupt-IK der Krankenkasse',billingCase.data.ik || '','text',true) +
+      input('billingNumber','Abrechnungsnummer der Praxis','','text',true) + input('dentistNumber','Zahnarztnummer','','text',true) +
+      input('member','Krankenversichertennummer (KVNR)',billingCase.data.member || '','text',true) +
+      select('planEvidence','Papierplan · PDF-Fassung',options,'') + select('approvalEvidence','Genehmigungsnachweis · PDF-Fassung',options,'')) +
+    boolField('confirmation','Ich habe die Belege auf dieselbe Person, denselben Kassenfall, dieselbe Praxis, die Genehmigung und den tatsächlichen Behandlungsbeginn geprüft.'),
+    'Papiergrundlage speichern',async form => {
+      const values = serialize(form),reference = value => { const [id,version] = value.split(':'); return {id,version:Number(version)}; };
+      const saved = await api('/kfo/cases/' + caseId + '/paper','POST',{...values,caseVersion:billingCase.version,
+        planEvidence:reference(values.planEvidence),approvalEvidence:reference(values.approvalEvidence),confirmation:form.elements.confirmation.checked});
+      success('Papiergrundlage gespeichert.'); return () => go('record/' + saved.id);
+    },{focusErrors:true});
+  const form = dialog.querySelector('form');
+  form.elements.confirmation.required = true;
+  for (const name of ['issueDate','approvalDate','treatmentStart']) form.elements[name].max = state.today;
+}
+async function kfoPaperRevoke(id) {
+  const {paper} = await api('/kfo/paper/' + id);
+  modal('Papiergrundlage aufheben','<p>Die Dokumentation bleibt als aufgehobene Fassung im Verlauf erhalten. Neue Testmitteilungen aus dieser Grundlage sind danach nicht mehr möglich.</p>' +
+    grid(area('reason','Grund der Aufhebung','')),'Papiergrundlage aufheben',async form => {
+      await api('/kfo/paper/' + id + '/revoke','POST',{version:paper.version,reason:form.elements.reason.value});
+      success('Papiergrundlage aufgehoben.'); return () => render();
+    },{focusErrors:true});
+}
 async function kfoPlanView(id) {
   const {plan,applications,initialBlocked,followupEligible,endingEligible,resumptionEligible,endingNotices = [],courseEligible,courseNotices = []} = await api('/kfo/plans/' + id);
   const d = plan.data;
@@ -9660,8 +9738,44 @@ const kfoCourseReasons = [['1','Schlechte Mundhygiene'],['2','Mangelnde Kooperat
   ['5','Behandlungsapparatur nicht sorgfältig behandelt und Reparatur notwendig'],['6','Längere Unterbrechung aufgrund eines Auslandsaufenthalts'],
   ['7','Längere Unterbrechung aufgrund von Wachstum oder Zahnwechsel'],['8','Längere Unterbrechung aus sonstigem Grund'],
   ['9','Verlust der Behandlungsapparatur'],['10','Sonstiges']];
-async function kfoAdditionalForm(id,previousId = '') {
-  const {courseEligible:eligible,courseNotices = [],courseServices = []} = await api('/kfo/plans/' + id);
+async function kfoCourseContext(id,paperMode) {
+  if (!paperMode) {
+    const data = await api('/kfo/plans/' + id);
+    return {eligible:data.courseEligible,notices:data.courseNotices || [],services:data.courseServices || []};
+  }
+  const data = await api('/kfo/paper/' + id);
+  return {eligible:data.eligible,notices:data.notices || [],services:data.courseServices || [],paper:data.paper,review:data.testReview};
+}
+function kfoPaperParties(review) {
+  const {patient,payer,practice,originalParties = {}} = review;
+  const splitCity = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
+  const [patientPostal,patientCity] = splitCity(patient.city),[practicePostal,practiceCity] = splitCity(practice.city);
+  const street = String(patient.street || '').match(/^(.*)\s+(\d\S*)$/);
+  return '<section class="plan-part"><h3>Fiktive Teststammdaten prüfen</h3><p>Diese Angaben stammen aus der Patientenakte, dem Kassenfall und dem Praxisprofil. Prüfen Sie vor der Testdatei, dass alle Angaben fiktiv sind. Die festen Nummern stammen aus der Papiergrundlage.</p>' +
+    detailList([['Name',[patient.first,patient.last].filter(Boolean).join(' ')],['Geburtsdatum',displayDate(patient.birth)],
+      ['Krankenkasse',payer.name],['Versichertenkennung',payer.member || 'Nicht hinterlegt'],['Praxisstraße',practice.street],['Praxis-E-Mail',practice.email || 'Nicht hinterlegt']]) + grid(
+      input('payerId','Haupt-IK der fiktiven Krankenkasse',payer.ik || '','text',true) +
+      input('billingNumber','Fiktive Abrechnungsnummer',originalParties.billingNumber || '','text',true) +
+      input('dentistNumber','Fiktive Zahnarztnummer',originalParties.dentistNumber || '','text',true) +
+      select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
+      select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') +
+      input('patientStreet','Straße',street?.[1] || patient.street,'text',true) + input('patientHouse','Hausnummer',street?.[2]) +
+      input('patientPostal','Postleitzahl',patientPostal,'text',true) + input('patientCity','Ort',patientCity,'text',true) +
+      input('country','Ländercode DEÜV','D','text',true) + input('cardDate','Karteneinlesedatum','','date') +
+      input('dentistName','Fiktiver Name der Zahnärztin oder des Zahnarztes','','text',true) + input('practicePhone','Telefon','','tel') +
+      input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) + input('practiceCity','Praxisort',practiceCity,'text',true)) +
+      boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.') + '</section>';
+}
+function setupKfoPaperParties(form) {
+  form.elements.patientAgreement.required = true;
+  for (const name of ['payerId','billingNumber','dentistNumber']) form.elements[name].readOnly = true;
+}
+function kfoPaperPartyInput(form) {
+  return Object.fromEntries(['payerId','billingNumber','dentistNumber','insuredType','personGroup','patientStreet','patientHouse',
+    'patientPostal','patientCity','country','cardDate','dentistName','practicePhone','practicePostal','practiceCity'].map(name => [name,form.elements[name].value]));
+}
+async function kfoAdditionalForm(id,previousId = '',paperMode = false) {
+  const {eligible,notices:courseNotices,services:courseServices,paper,review} = await kfoCourseContext(id,paperMode);
   if (!eligible) throw new Error('Für diesen Plan steht keine Testmitteilung zu zusätzlichen Leistungen zur Verfügung.');
   const previous = previousId ? courseNotices.find(item => item.id === previousId && item.kind === 'additional') : null;
   if (previousId && !previous?.correctionEligible) throw new Error('Diese Testmitteilung kann nicht mehr berichtigt werden. Laden Sie die Ansicht erneut.');
@@ -9671,8 +9785,9 @@ async function kfoAdditionalForm(id,previousId = '') {
     '<p class="panel-copy" data-kfo-additional-label aria-live="polite"></p><button type="button" class="btn" data-kfo-additional-remove>Leistung entfernen</button></fieldset>';
   const existing = previous?.services?.length ? previous.services : [{}];
   modal(previous ? 'KFO-Leistungsmitteilung nach Absprache berichtigen' : 'Zusätzliche KFO-Leistungen als Test mitteilen',
-    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. Die Stammdaten stammen aus dem ursprünglichen Testantrag.</p>' +
-    detailList([['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber],
+    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. ' + (paperMode ? 'Die Grundlage ist ein geprüfter Papierfall; es gibt keine ursprüngliche elektronische Antragsnummer.' : 'Die Stammdaten stammen aus dem ursprünglichen Testantrag.') + '</p>' +
+    detailList([...(paperMode ? [['Ursprünglicher Papierplan',displayDate(paper.data.issueDate)],['Papiergenehmigung',displayDate(paper.data.approvalDate)]] :
+      [['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber]]),
       ...(previous ? [['Bisherige Testmitteilung',previous.orderNumber],['Bisherige Testübergabe',displayDate(previous.dispatchDate)]] : [])]) +
     (previous ? '<p>Nach dokumentierter Absprache entsteht eine neue Testmitteilung mit eigener Nummer. Der Bezug zur vorherigen Mitteilung wird nur lokal dokumentiert und nicht in der XML-Datei übertragen.</p>' : '') +
     '<p>Die Mitteilung verändert den genehmigten Plan nicht. Eine Testübergabe oder ausbleibende Antwort bedeutet keine automatische Bewilligung. Beachten Sie eine mögliche Nichtzustimmung der Krankenkasse.</p>' +
@@ -9690,6 +9805,7 @@ async function kfoAdditionalForm(id,previousId = '') {
     grid(input('labor','Gesamte Material- und Laborkosten in Euro (optional)',previous?.laborCents != null ? (previous.laborCents / 100).toFixed(2) : '','number') +
       input('explanation','Erläuterung (optional, ohne Zeilenumbruch)',previous?.explanation || '')) +
     (previous ? grid(area('correctionEvidence','Nachweis der erfolgten Absprache (nur lokal)','')) : '') +
+    (paperMode ? kfoPaperParties(review) : '') +
     boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
     previous ? 'Berichtigte Testmitteilung erstellen' : 'Testmitteilung erstellen',async form => {
       const values = serialize(form);
@@ -9703,7 +9819,8 @@ async function kfoAdditionalForm(id,previousId = '') {
       if (services.some(item => !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99)) throw new Error('Die Anzahl muss je Leistung zwischen 1 und 99 liegen.');
       const correctionEvidence = previous ? form.elements.correctionEvidence.value.trim() : '';
       if (previous && !correctionEvidence) throw new Error('Dokumentieren Sie den Nachweis der erfolgten Absprache.');
-      const saved = await api('/ebz/kfo-course/' + eligible.basisId,'POST',{kind:'additional',basisDecisionId:eligible.basisDecisionId,
+      const saved = await api(paperMode ? '/ebz/kfo-paper/' + id : '/ebz/kfo-course/' + eligible.basisId,'POST',{kind:'additional',
+        ...(paperMode ? {...kfoPaperPartyInput(form),version:paper.version,reviewKey:review.key,patientAgreement:form.elements.patientAgreement.checked} : {basisDecisionId:eligible.basisDecisionId}),
         eventDate:values.eventDate,issueDate:values.issueDate,submissionDate:values.submissionDate,synthetic:form.elements.synthetic.checked,
         services,...(values.labor ? {laborCents:Math.round(Number(values.labor)*100)} : {}),explanation:values.explanation.trim(),
         ...(previous ? {previousId,correctionEvidence} : {})});
@@ -9712,6 +9829,7 @@ async function kfoAdditionalForm(id,previousId = '') {
     },{focusErrors:true});
   const form = dialog.querySelector('form'),list = form.querySelector('[data-kfo-additional-services]'),add = form.querySelector('[data-kfo-additional-add]');
   form.elements.synthetic.required = true;
+  if (paperMode) setupKfoPaperParties(form);
   form.elements.explanation.maxLength = 600;
   form.elements.eventDate.min = eligible.approvedOn; form.elements.eventDate.max = state.today;
   form.elements.labor.min = '0.01'; form.elements.labor.max = '99999.99'; form.elements.labor.step = '0.01';
@@ -9745,14 +9863,15 @@ async function kfoAdditionalForm(id,previousId = '') {
     row.remove(); add.disabled = false; next.focus(); });
   syncMode();
 }
-async function kfoCourseForm(id,previousId = '') {
-  const {courseEligible:eligible,courseNotices = []} = await api('/kfo/plans/' + id);
+async function kfoCourseForm(id,previousId = '',paperMode = false) {
+  const {eligible,notices:courseNotices,paper,review} = await kfoCourseContext(id,paperMode);
   if (!eligible) throw new Error('Für diesen Plan steht keine Testmitteilung zum unplanmäßigen Verlauf zur Verfügung.');
   const previous = previousId ? courseNotices.find(item => item.id === previousId) : null;
   if (previousId && !previous?.correctionEligible) throw new Error('Diese Testmitteilung kann nicht mehr berichtigt werden. Laden Sie die Ansicht erneut.');
   modal(previous ? 'KFO-Testmitteilung nach Absprache berichtigen' : 'Unplanmäßigen KFO-Verlauf als Test mitteilen',
-    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. Angaben zu versicherter Person, Kasse und Praxis werden aus dem ursprünglichen Testantrag übernommen.</p>' +
-    detailList([['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber],
+    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. ' + (paperMode ? 'Die Grundlage ist ein geprüfter Papierfall; es gibt keine ursprüngliche elektronische Antragsnummer.' : 'Angaben zu versicherter Person, Kasse und Praxis werden aus dem ursprünglichen Testantrag übernommen.') + '</p>' +
+    detailList([...(paperMode ? [['Ursprünglicher Papierplan',displayDate(paper.data.issueDate)],['Papiergenehmigung',displayDate(paper.data.approvalDate)]] :
+      [['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber]]),
       ...(previous ? [['Bisherige Testmitteilung',previous.orderNumber],['Bisherige Testübergabe',displayDate(previous.dispatchDate)]] : [])]) +
     (previous ? '<p>Nach dokumentierter Absprache entsteht eine neue Testmitteilung mit eigener Nummer. Der Bezug zur vorherigen Mitteilung wird nur lokal dokumentiert und nicht in der XML-Datei übertragen.</p>' :
       '<p>Eine unabhängige Testmitteilung ist für ein anderes Ereignis möglich. Änderungen zu einem bereits übergebenen Ereignis erfolgen nach Absprache als Berichtigung.</p>') +
@@ -9764,6 +9883,7 @@ async function kfoCourseForm(id,previousId = '') {
       kfoCourseReasons.map(([code,label]) => boolField('courseReason',code + ' · ' + label,previous?.reasons?.includes(code)).replace('name="courseReason"','name="courseReason" value="' + code + '"')).join('') +
       grid(input('explanation','Erläuterung (ohne Zeilenumbruch)',previous?.explanation || '')) + '</fieldset>' +
     (previous ? grid(area('correctionEvidence','Nachweis der erfolgten Absprache (nur lokal)','')) : '') +
+    (paperMode ? kfoPaperParties(review) : '') +
     boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
     previous ? 'Berichtigte Testmitteilung erstellen' : 'Testmitteilung erstellen',async form => {
       const values = serialize(form),reasons = [...form.querySelectorAll('input[name="courseReason"]:checked')].map(field => field.value);
@@ -9771,7 +9891,8 @@ async function kfoCourseForm(id,previousId = '') {
       if (reasons.some(code => ['8','10'].includes(code)) && !values.explanation.trim()) throw new Error('Erläutern Sie Grund 8 oder 10.');
       const correctionEvidence = previous ? form.elements.correctionEvidence.value.trim() : '';
       if (previous && !correctionEvidence) throw new Error('Dokumentieren Sie den Nachweis der erfolgten Absprache.');
-      const saved = await api('/ebz/kfo-course/' + eligible.basisId,'POST',{kind:'unplanned',basisDecisionId:eligible.basisDecisionId,
+      const saved = await api(paperMode ? '/ebz/kfo-paper/' + id : '/ebz/kfo-course/' + eligible.basisId,'POST',{kind:'unplanned',
+        ...(paperMode ? {...kfoPaperPartyInput(form),version:paper.version,reviewKey:review.key,patientAgreement:form.elements.patientAgreement.checked} : {basisDecisionId:eligible.basisDecisionId}),
         eventDate:values.eventDate,issueDate:values.issueDate,submissionDate:values.submissionDate,synthetic:form.elements.synthetic.checked,
         reasons,explanation:values.explanation.trim(),...(previous ? {previousId,correctionEvidence} : {})});
       success('KFO-Testmitteilung erstellt.');
@@ -9779,6 +9900,7 @@ async function kfoCourseForm(id,previousId = '') {
     },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.synthetic.required = true;
+  if (paperMode) setupKfoPaperParties(form);
   form.elements.explanation.maxLength = 600;
   form.elements.eventDate.min = eligible.approvedOn;
   form.elements.eventDate.max = state.today;
@@ -13516,6 +13638,10 @@ async function runAction(action, target) {
       break;
     }
     case 'kfo-plan-new': await kfoPlanForm(a); break;
+    case 'kfo-paper-new': await kfoPaperForm(a); break;
+    case 'kfo-paper-revoke': await kfoPaperRevoke(a); break;
+    case 'kfo-paper-course': await kfoCourseForm(a,b,true); break;
+    case 'kfo-paper-additional': await kfoAdditionalForm(a,b,true); break;
     case 'kfo-plan-edit': await kfoPlanForm('',a); break;
     case 'kfo-followup': await kfoPlanForm('',a,b); break;
     case 'kfo-ending': await kfoEndingForm(a,b); break;
@@ -13616,7 +13742,8 @@ async function runAction(action, target) {
         ['Nachweis',source.proof],['Prüfdatum',source.proofDate ? displayDate(source.proofDate) : ''],
         ['Versichert ab',source.coverageFrom ? displayDate(source.coverageFrom) : ''],
         ['Versichert bis',source.coverageUntil ? displayDate(source.coverageUntil) : ''],['Notiz',source.body],
-      ]) : entry.source_kind === 'parstatus' ? renderPar(source) : entry.source_kind === 'kfoplan' ? renderKfoPlan(source) : renderPlan(source);
+      ]) : entry.source_kind === 'parstatus' ? renderPar(source) : entry.source_kind === 'kfoplan' ? renderKfoPlan(source) :
+        entry.source_kind === 'kfopaper' ? renderKfoPaper(source) : renderPlan(source);
       modal((entry.source_kind === 'gkvcase' ? 'Fallfassung bei Erstellung ' : 'Exportierte Fassung ') + snapshot.version,content);
       break;
     }

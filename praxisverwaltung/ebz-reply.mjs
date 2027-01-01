@@ -480,7 +480,7 @@ export function readEbzKfoNotice(xml) {
   const data = fields(node,namespace,[
     ['Versicherter',1,1,item => item],['Zahnarzt',1,1,item => item],
     scalar('Verarbeitungskennzeichen',value => one(value,['10'],'Verarbeitungskennzeichen')),
-    scalar('Mitteilungsnummer',number),scalar('Antragsnummer_urspruenglicher_Behandlungsplan',number),
+    scalar('Mitteilungsnummer',number),scalar('Antragsnummer_urspruenglicher_Behandlungsplan',number,0),
     scalar('Ausstellungsdatum',value => date(value,'Ausstellungsdatum')),
     scalar('Art_der_Mitteilung',value => one(value,['1','2','3','5','6'],'Art der KFO-Mitteilung')),
     scalar('Datum_Behandlungsplan',value => date(value,'Datum des ursprünglichen Behandlungsplans')),
@@ -519,15 +519,15 @@ export function readEbzKfoNotice(xml) {
     'Die KFO-Gründe sind doppelt oder die Erläuterung fehlt.');
   const parties = readEbzApplicationParties(root,header);
   check(data.Mitteilungsnummer.startsWith(parties.provider.Abrechnungsnummer) &&
-    data.Antragsnummer_urspruenglicher_Behandlungsplan.startsWith(parties.provider.Abrechnungsnummer) &&
+    (!data.Antragsnummer_urspruenglicher_Behandlungsplan || data.Antragsnummer_urspruenglicher_Behandlungsplan.startsWith(parties.provider.Abrechnungsnummer)) &&
     data.Mitteilungsnummer !== data.Antragsnummer_urspruenglicher_Behandlungsplan &&
     data.Mitteilungsnummer.slice(9,13) === data.Ausstellungsdatum.replaceAll('-','').slice(2,6) &&
-    data.Antragsnummer_urspruenglicher_Behandlungsplan.slice(9,13) === data.Datum_Behandlungsplan.replaceAll('-','').slice(2,6),
+    (!data.Antragsnummer_urspruenglicher_Behandlungsplan || data.Antragsnummer_urspruenglicher_Behandlungsplan.slice(9,13) === data.Datum_Behandlungsplan.replaceAll('-','').slice(2,6)),
   'Die KFO-Nummern passen nicht zu Praxis oder Ausstellungsdatum.');
   check(data.Datum_Behandlungsplan <= data.Ausstellungsdatum && data.Ausstellungsdatum <= header.date &&
     (!completion || data.Datum_Behandlungsplan <= data.Datum_Behandlungsabschluss && data.Datum_Behandlungsabschluss <= data.Ausstellungsdatum),
   'Die Daten der KFO-Testmitteilung sind widersprüchlich.');
-  return {orderNumber:data.Mitteilungsnummer,originalOrderNumber:data.Antragsnummer_urspruenglicher_Behandlungsplan,
+  return {orderNumber:data.Mitteilungsnummer,originalOrderNumber:data.Antragsnummer_urspruenglicher_Behandlungsplan || '',
     originalIssued:data.Datum_Behandlungsplan,payerId:header.payerId,parties,
     input:{kind:completion ? 'completion' : abandonment ? 'abandonment' : unplanned ? 'unplanned' : additional ? 'additional' : 'resumption',issueDate:data.Ausstellungsdatum,
       ...(completion ? {eventDate:data.Datum_Behandlungsabschluss} : {}),reasons,

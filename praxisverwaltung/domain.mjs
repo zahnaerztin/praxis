@@ -45,7 +45,7 @@ export function decimal(value, label, min, max) {
   check(parsed >= min && parsed <= max, label + ' liegt außerhalb des zulässigen Bereichs.');
   return parsed;
 }
-export const clinicalKinds = ['note','tooth','parstatus','uptapproval','consent','patientinfo','attachment','incomingdocument','laborder','scan','radiograph','anamnesis','reprocessing','instrumentuse','followup','healthprofile','letter','psi','diagnosis','privatecharge','payerdocument','hkpabort','hkpform','hkpremainder','hkpstart','kfoplan'];
+export const clinicalKinds = ['note','tooth','parstatus','uptapproval','consent','patientinfo','attachment','incomingdocument','laborder','scan','radiograph','anamnesis','reprocessing','instrumentuse','followup','healthprofile','letter','psi','diagnosis','privatecharge','payerdocument','hkpabort','hkpform','hkpremainder','hkpstart','kfoplan','kfopaper'];
 export const recordKinds = [...clinicalKinds,'appointment','calendarblock','invoice','paymentnotice','plan','payer','qm','message','request','gkvcase','gkvservice'];
 export const payerStates = ['Offen','Extern übermittelt','Rückfrage','Genehmigt','Teilgenehmigt','Abgelehnt','Erledigt'];
 export const payerCategories = ['Zahnersatz und HKP','Parodontalbehandlung','KFO und Aufbissschienen','Versicherungsnachweis','Kostenentscheidung','Sonstiger Vorgang'];

@@ -47,12 +47,14 @@ export function buildEbzTestKfoNotice({origin,basis,input,now}) {
   const planDate = day(basis?.issued,'Ausstellungsdatum des Bezugsplans');
   const originalDate = day(origin?.issued,'Ausstellungsdatum des ursprünglichen KFO-Plans');
   check(originalDate <= planDate && planDate <= eventDate && eventDate <= issued,'Bezugsplan, Behandlungsereignis und Testmitteilung müssen zeitlich zusammenpassen.');
-  const orderNumber = ebzValue(origin?.orderNumber,'Ursprüngliche KFO-Antragsnummer',30);
+  const paper = origin?.source === 'paper';
+  const orderNumber = ebzValue(origin?.orderNumber,'Ursprüngliche KFO-Antragsnummer',30,!paper);
   const parties = origin?.parties;
   const {insured,provider,payerId} = parties || {};
-  check(/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/.test(orderNumber) && insured && provider && payerId &&
-    orderNumber.slice(9,13) === ebzDate(originalDate).slice(2,6) &&
-    typeof provider.Abrechnungsnummer === 'string' && provider.Abrechnungsnummer.length === 9 && orderNumber.startsWith(provider.Abrechnungsnummer) &&
+  check((paper ? !orderNumber : /^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/.test(orderNumber) &&
+    orderNumber.slice(9,13) === ebzDate(originalDate).slice(2,6)) && insured && provider && payerId &&
+    typeof provider.Abrechnungsnummer === 'string' && provider.Abrechnungsnummer.length === 9 &&
+    (paper || orderNumber.startsWith(provider.Abrechnungsnummer)) &&
     insured.Name && insured.Vorname && insured.Geburtsdatum && (insured.Krankenversichertennummer || insured.Ersatznummer),
   'Die ursprüngliche KFO-Antragsnummer und ihre Stammdaten sind unvollständig oder widersprüchlich.');
   let content;
@@ -106,7 +108,7 @@ export function buildEbzTestKfoNotice({origin,basis,input,now}) {
   }
   const artifact = buildTestApplication({type:'MIT',areaOverride:'KF',issued,input,parties,now,render:noticeNumber => [
     tag('Verarbeitungskennzeichen','10'),tag('Mitteilungsnummer',noticeNumber),
-    tag('Antragsnummer_urspruenglicher_Behandlungsplan',orderNumber),tag('Ausstellungsdatum',ebzDate(issued)),
+    ...(paper ? [] : [tag('Antragsnummer_urspruenglicher_Behandlungsplan',orderNumber)]),tag('Ausstellungsdatum',ebzDate(issued)),
     tag('Art_der_Mitteilung',kind === 'completion' ? '1' : kind === 'unplanned' ? '2' : kind === 'abandonment' ? '3' : kind === 'additional' ? '6' : '5'),
     tag('Datum_Behandlungsplan',ebzDate(originalDate)),content,
   ]});

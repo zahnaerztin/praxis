@@ -145,7 +145,7 @@ export function prepareHkp(input) {
       alternatives:field(input.alternatives,'Besprochene Alternativen',8000)}};
 }
 
-function applicationParties({patient,practice,input, billing}) {
+export function applicationParties({patient,practice,input, billing}) {
   check(patient.details.insurance === 'Gesetzlich','Der EBZ-Testantrag setzt eine gesetzlich versicherte Testperson voraus.');
   check(input.synthetic === true && input.patientAgreement === true,'Bestätigen Sie den Einsatz fiktiver Daten und die im Test dokumentierte Zustimmung.');
   const dentistId = code(input.dentistNumber,'Zahnarztnummer',/^\d{7}(?:91|50)$/,9);

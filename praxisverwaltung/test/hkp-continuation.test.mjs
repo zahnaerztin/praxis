@@ -95,11 +95,17 @@ test('continuation binds external settlement, exact historical basis, remaining 
   await team(followPath + '/fee-review',{version:revised.version,confirmed:true},409);
   const followDiscussed = await team(followPath + '/action',{version:revised.version,action:'discuss',date,confirmed:true});
   const followAccepted = await team(followPath + '/action',{version:followDiscussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'});
+  const feePath = followPath + '/fee-review';
+  const withoutApproval = await team(feePath);
+  assert.equal(withoutApproval.originProblem,null);
+  assert.deepEqual(withoutApproval.approvals,[]);
+  assert.match(withoutApproval.approvalProblem,/neuer vollständiger Kassenbescheid/);
   const followPayer = await team('records/payer',{patient:patient.id,date,title:'Neuer Bescheid',status:'Offen',body:'Test',category:'Zahnersatz und HKP',plan:successor.id});
   const followApproval = await team('payers/' + followPayer.id + '/events',{...event,version:followPayer.version,subsidy:'119,51'});
-  const feePath = followPath + '/fee-review';
   const feeContext = await team(feePath);
   assert.equal(feeContext.origin.id,draftId);
+  assert.equal(feeContext.approvalProblem,null);
+  assert.deepEqual(feeContext.approvals.map(({id,version}) => ({id,version})),[{id:followPayer.id,version:followApproval.version}]);
   assert.equal(feeContext.origin.items[0].code,'22');
   assert.deepEqual(feeContext.origin.items[0].previousPercentOptions,[50,75]);
   assert.deepEqual(feeContext.origin.items[1].previousPercentOptions,[]);
@@ -130,14 +136,18 @@ test('continuation binds external settlement, exact historical basis, remaining 
   try {
     const updatePdf = auditDb.prepare('UPDATE attachments SET content=? WHERE record=?');
     updatePdf.run(Buffer.from('Beschädigter Beleg'),approvalDocument);
-    const damaged = (await team(feePath)).reviews[0];
-    assert.equal(damaged.current,false);
-    assert.match(damaged.problem,/Prüfsumme/);
+    const damaged = await team(feePath);
+    assert.equal(damaged.reviews[0].current,false);
+    assert.deepEqual(damaged.approvals,[]);
+    assert.match(damaged.approvalProblem,/Prüfsumme/);
+    assert.equal(damaged.reviews[0].problem,damaged.approvalProblem);
     updatePdf.run(pdf.stdout,approvalDocument);
     updatePdf.run(Buffer.from('Beschädigter Nachweis der externen Teilabrechnung'),proof.id);
-    const damagedExternalEvidence = (await team(feePath)).reviews[0];
-    assert.equal(damagedExternalEvidence.current,false);
-    assert.match(damagedExternalEvidence.problem,/Nachweis der externen Teilabrechnung/);
+    const damagedExternalEvidence = await team(feePath);
+    assert.equal(damagedExternalEvidence.reviews[0].current,false);
+    assert.deepEqual(damagedExternalEvidence.approvals,[]);
+    assert.match(damagedExternalEvidence.originProblem,/Nachweis der externen Teilabrechnung/);
+    assert.equal(damagedExternalEvidence.reviews[0].problem,damagedExternalEvidence.originProblem);
     updatePdf.run(pdf.stdout,proof.id);
   } finally { auditDb.close(); }
   assert.equal((await team(feePath)).reviews[0].current,true);

@@ -6878,6 +6878,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     else check(approvalEvent.reference,'Die externe Referenz oder der PDF-Nachweis des neuen Bescheids fehlt.',409);
     return decision;
   }
+  function hkpPayerCases(plan) {
+    return all(`SELECT c.id,c.data FROM current_records c WHERE c.kind='payer' AND c.patient=?
+      AND json_extract(c.data,'$.plan')=? AND json_extract(c.data,'$.category')='Zahnersatz und HKP'
+      ORDER BY c.timestamp DESC,c.id`,plan.patient,plan.id).map(parseRecord);
+  }
   function verifyHkpFeeReviewAmounts(plan,positions) {
     const quantities = new Map();
     const sums = {BEMA:0,GOZ:0};
@@ -6915,15 +6920,35 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const invoice = readRecord(c.invoice.id);
     const snapshot = parseRecord(get('SELECT version,data FROM revisions WHERE record=? AND version=?',c.invoice.id,c.invoice.version));
     check(invoice?.kind === 'invoice' && invoice.patient === plan.patient && snapshot,'Die Teilrechnungsfassung fehlt.',409);
+    let originProblem = null;
+    try { validateHkpContinuation(plan.data,plan.patient); }
+    catch (error) { if (!(error instanceof Problem)) throw error; originProblem = error.message; }
+    const approvalChecks = [];
+    if (plan.data.status === 'Angenommen' && !originProblem) {
+      for (const payer of hkpPayerCases(plan)) {
+        const {planBasis,insurer,hkpDecisionVersion:version} = payer.data;
+        if (planBasis?.version !== plan.version || payerHkpDecisionEvent(payer)?.hkpDecision?.status !== 'Genehmigt') continue;
+        try {
+          const decision = hkpFeeReviewApproval(plan,payer.id,version);
+          approvalChecks.push({id:payer.id,version,insurer,noticeDate:decision.noticeDate,problem:null});
+        } catch (error) {
+          if (!(error instanceof Problem)) throw error;
+          approvalChecks.push({id:payer.id,version,problem:error.message});
+        }
+      }
+    }
+    const approvals = approvalChecks.filter(entry => !entry.problem);
+    const approvalProblem = plan.data.status === 'Angenommen' && !originProblem && !approvals.length ?
+      approvalChecks[0]?.problem || 'Für den Folge-HKP muss zuerst ein neuer vollständiger Kassenbescheid dokumentiert werden.' : null;
     const reviews = hkpFeeReviewRows(plan).map(row => {
       let problem = 'Die angenommene Fassung des Folge-HKP wurde geändert.';
       if (row.data.followup.version === plan.version && plan.data.status === 'Angenommen') {
-        try {
-          hkpFeeReviewApproval(plan,row.data.payer.id,row.data.payer.version);
-          verifyHkpFeeReviewAmounts(plan,row.data.positions);
-          problem = null;
+        const checked = approvalChecks.find(entry => entry.id === row.data.payer.id && entry.version === row.data.payer.version);
+        problem = originProblem || (checked ? checked.problem : 'Der zugeordnete Kassenbescheid wurde inzwischen geändert.');
+        if (!problem) {
+          try { verifyHkpFeeReviewAmounts(plan,row.data.positions); }
+          catch (error) { if (!(error instanceof Problem)) throw error; problem = error.message; }
         }
-        catch (error) { if (!(error instanceof Problem)) throw error; problem = error.message; }
       }
       return {...row,current:problem === null,problem};
     });
@@ -6935,7 +6960,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         metalBaseTryInPercent:previousPercentOptions.find(percent =>
           requiresBemaMetalBaseTryIn(item.code,item.partialBasis,percent)) ?? null};
     });
-    return {origin:{id:invoice.id,version:snapshot.version,number:snapshot.data.number,items},reviews};
+    return {origin:{id:invoice.id,version:snapshot.version,number:snapshot.data.number,items},originProblem,approvals,approvalProblem,reviews};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/fee-review$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -7276,9 +7301,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/payer-decisions$/, staffRoles, ({account,match}) => {
     const plan = hkpInformationPlan(account,match[1]);
-    const cases = all(`SELECT c.id,c.data FROM current_records c WHERE c.kind='payer' AND c.patient=?
-      AND json_extract(c.data,'$.plan')=? AND json_extract(c.data,'$.category')='Zahnersatz und HKP'
-      ORDER BY c.timestamp DESC,c.id`,plan.patient,plan.id).map(parseRecord);
+    const cases = hkpPayerCases(plan);
     const today = localDay();
     const items = cases.map(row => {
       const {planBasis,insurer,status,hkpDecisionVersion} = row.data;

@@ -4949,7 +4949,6 @@ async function psiForm(id,patient) {
       index.closest('[data-psi-index]').hidden = index.disabled;
       const star = form.elements['anomaly-' + id];
       star.disabled = !measured;
-      if (!measured) star.checked = false;
       form.elements['note-' + id].required = code === 'NE' || (!index.disabled && index.value !== indexTooth);
     }
     chart.setState(psiChartState(readPsiForm(form)),chart.selected);
@@ -4964,8 +4963,12 @@ async function psiForm(id,patient) {
   update();
 }
 function readPsiForm(form) {
-  return psiSextants.map(({id}) => ({id,code:form.elements['code-' + id].value,tooth:form.elements['tooth-' + id].value,
-    anomaly:form.elements['anomaly-' + id].checked,note:form.elements['note-' + id].value}));
+  return psiSextants.map(({id}) => {
+    const code = form.elements['code-' + id].value;
+    return {id,code,tooth:form.elements['tooth-' + id].value,
+      anomaly:Boolean(code && !['X','NE'].includes(code) && form.elements['anomaly-' + id].checked),
+      note:form.elements['note-' + id].value};
+  });
 }
 async function psiInformationForm(id) {
   const row = await api('/records/' + id);
@@ -7777,6 +7780,7 @@ async function parForm(id,patient,caseId,sourceId) {
       depth:String(value.depth),margin:value.margin === null ? '' : String(value.margin),bleeding:value.bleeding ? 'Ja' : 'Nein',
     }]),
   )}]));
+  const drafts = new Map(entries);
   const baseline = sourceId ? sourceId + ':' + selectedRecord.version : d.baselineId ? d.baselineId + ':' + d.baselineVersion : '';
   const choices = results.filter(result => result.id !== id).map(result => [
     result.id + ':' + result.version,
@@ -7836,16 +7840,17 @@ async function parForm(id,patient,caseId,sourceId) {
   };
   const saveTooth = () => {
     const {status:toothStatus,note,mobility,furcations,...raw} = positionValues(editor);
-    const sites = {};
-    if (['Zahn','Implantat'].includes(toothStatus)) {
-      for (const [site] of parSites) {
-        const depth = raw[site + '-depth'];
-        const bleeding = raw[site + '-bleeding'];
-        const margin = toothStatus === 'Zahn' ? raw[site + '-margin'] : '';
-        if (depth || bleeding || margin) sites[site] = {depth,bleeding,margin};
-      }
+    const rawSites = {};
+    for (const [site] of parSites) {
+      const depth = raw[site + '-depth'];
+      const bleeding = raw[site + '-bleeding'];
+      const margin = raw[site + '-margin'];
+      if (depth || bleeding || margin) rawSites[site] = {depth,bleeding,margin};
     }
+    drafts.set(selected,{tooth:selected,status:toothStatus,note,sites:rawSites,mobility,furcations});
     const natural = toothStatus === 'Zahn';
+    const sites = ['Zahn','Implantat'].includes(toothStatus) ? Object.fromEntries(Object.entries(rawSites).map(([site,value]) =>
+      [site,{...value,margin:natural ? value.margin : ''}]).filter(([,value]) => value.depth || value.bleeding || value.margin)) : {};
     const tooth = {tooth:selected,status:toothStatus,note,sites,mobility:natural ? mobility : '',furcations:natural ? furcations : ''};
     if (toothStatus !== 'Zahn' || note || mobility || furcations || Object.keys(sites).length) entries.set(selected,tooth);
     else entries.delete(selected);
@@ -7860,7 +7865,7 @@ async function parForm(id,patient,caseId,sourceId) {
     }
   };
   const showTooth = () => {
-    editor.innerHTML = parToothEditor(selected,entries.get(selected),previousEntries().get(selected));
+    editor.innerHTML = parToothEditor(selected,drafts.get(selected),previousEntries().get(selected));
     updateSiteVisibility();
     updateMarkers();
   };
@@ -7905,6 +7910,7 @@ async function parForm(id,patient,caseId,sourceId) {
     if (next) return selectTooth(next.dataset.action.split(':')[1]);
     if (!event.target.closest('[data-action="par-tooth-clear"]')) return;
     entries.delete(selected);
+    drafts.delete(selected);
     showTooth();
     editor.querySelector('h3').focus();
   });

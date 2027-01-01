@@ -6164,25 +6164,44 @@ async function letterDetail(id) {
       esc([event.date && displayDate(event.date),event.channel,event.reference].filter(Boolean).join(' · ') || '–'),
     ]),'Es liegen keine Verlaufseinträge vor.'),button('Versionen anzeigen','history:' + id,'clock'));
 }
-async function startLetter(patient,source) {
-  const [catalog,people] = await Promise.all([api('/correspondence/templates'),patient ? [] : patients()]);
+async function startLetter(patient,source,sourceVersion,originControl) {
+  const context = clinicalRecordFormContext(originControl);
+  let catalog,people;
+  try { [catalog,people] = await Promise.all([api('/correspondence/templates'),patient ? [] : patients()]); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   modal('Praxisbrief anlegen',grid((patient ? '' : patientSelect(people)) +
     select('template','Briefvorlage',[['','Bitte auswählen'],...catalog.templates.map(template => [template.id,template.title])],'')),
     'Briefvorlage öffnen',async form => {
+    context.checkView();
     const data = serialize(form);
-    return () => letterForm(null,patient || data.patient,data.template,source).catch(displayError);
+    return () => letterForm(null,patient || data.patient,data.template,source,sourceVersion);
   });
 }
-async function letterForm(id,patient,templateId,sourceId) {
-  const [row,catalog] = await Promise.all([id ? api('/correspondence/' + id) : null,api('/correspondence/templates')]);
+async function letterForm(id,patient,templateId,sourceId,sourceVersion,context=clinicalRecordFormContext()) {
+  let row,catalog,sources,person;
+  try {
+    [row,catalog] = await Promise.all([id ? api('/correspondence/' + id) : null,api('/correspondence/templates')]);
+    if (!context.canOpen()) return;
+    const owner = row?.patient || patient;
+    const permitted = ['note','tooth','parstatus','radiograph','scan','attachment','healthprofile'];
+    const [entries,identity] = await Promise.all([list(null,owner),api('/patients/' + owner)]);
+    sources = entries.filter(record => permitted.includes(record.kind));
+    person = identity;
+  } catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const d = row?.data || {};
   const patientId = row?.patient || patient;
   const template = catalog.templates.find(option => option.id === (d.template || templateId));
-  const permitted = ['note','tooth','parstatus','radiograph','scan','attachment','healthprofile'];
-  const sources = (await list(null,patientId)).filter(record => permitted.includes(record.kind));
   const connected = new Map((d.sources || []).map(source => [source.id,source]));
   const retained = new Set((d.sources || []).map(source => source.id + ':' + source.version));
   const initialSource = sources.find(source => source.id === sourceId);
+  const selectedVersion = Number(sourceVersion);
+  if (sourceId && (!Number.isSafeInteger(selectedVersion) || selectedVersion < 1 || initialSource?.version !== selectedVersion)) {
+    modal('Bezugsfassung geändert',patientFormIdentity(person) + '<p>Der angezeigte Bezugseintrag wurde geändert oder ist nicht mehr verfügbar. Öffnen und prüfen Sie den aktuellen Eintrag, bevor Sie einen Brief anlegen.</p>' +
+      '<p><a class="text-link" href="' + href('record/' + sourceId) + '" data-action="close">Aktuellen Bezugseintrag öffnen</a></p>');
+    return;
+  }
   if (initialSource) connected.set(initialSource.id,{version:initialSource.version,title:initialSource.data.title});
   const fields = grid(input('title','Betreff',d.title || template.subject,'text',true) +
     input('name','Empfangende Praxis oder Person',d.recipient?.name,'text',true) +
@@ -6195,7 +6214,9 @@ async function letterForm(id,patient,templateId,sourceId) {
       return '<label class="check-field"><input type="checkbox" name="source" value="' + esc(source.id + ':' + (saved?.version || source.version)) +
         '"' + (saved ? ' checked' : '') + '>' + esc((saved?.title || source.data.title) + ' · Fassung ' + (saved?.version || source.version)) + '</label>';
     }).join('') + '<p data-letter-source-status role="status" aria-live="polite"></p></details>' : '';
-  modal(template.title,'<details class="qm-review"><summary>Hinweise zur Vorlage</summary><ul>' + template.guidance.map(item =>
+  modal(template.title,patientFormIdentity(person) + (initialSource ? '<p>Bezug beim Start: ' + esc(initialSource.data.title) + ' · Fassung ' + selectedVersion +
+    '. <a class="text-link" href="' + href('record/' + sourceId) + '" target="_blank" rel="noopener noreferrer">Aktuellen Bezugseintrag in neuem Tab öffnen</a></p>' : '') +
+    '<details class="qm-review"><summary>Hinweise zur Vorlage</summary><ul>' + template.guidance.map(item =>
     '<li>' + esc(item) + '</li>').join('') + '</ul></details>' + fields + references,'Entwurf speichern',async form => {
     const values = serialize(form);
     const payload = {patient:patientId,template:template.id,title:values.title,version:row?.version,
@@ -6205,9 +6226,18 @@ async function letterForm(id,patient,templateId,sourceId) {
         const [id,version] = value.split(':');
         return {id,version:Number(version)};
       })};
-    const result = await api('/correspondence' + (id ? '/' + id : ''),id ? 'PUT' : 'POST',payload);
+    context.checkView();
+    if (!id && initialSource && payload.sources.some(source => source.id === initialSource.id && source.version === selectedVersion))
+      payload.initialSource = {id:initialSource.id,version:selectedVersion};
+    let result;
+    try { result = await api('/correspondence' + (id ? '/' + id : ''),id ? 'PUT' : 'POST',payload); }
+    catch (error) {
+      if (error.code === 'letter_initial_source_changed')
+        error.message = 'Der Bezugseintrag wurde geändert. Öffnen und prüfen Sie die aktuelle Fassung über den Link im Formular.';
+      throw error;
+    }
     success('Entwurf gespeichert.');
-    return () => id ? render() : go('letter/' + result.id);
+    if (context.onOriginalView(form)) return () => id ? render() : go('letter/' + result.id);
   });
   const form = dialog.querySelector('form');
   const sourceStatus = form.querySelector('[data-letter-source-status]');
@@ -7506,7 +7536,7 @@ async function parView(row) {
     pageHead(d.title,d.type + ' · Fassung ' + row.version,
       button('Weitere Untersuchung erfassen','par-follow:' + row.id + ':' + row.version,'plus','primary') +
       (state.recovery ? '' : button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id + '::' + row.version,'clock')) +
-      (state.recovery ? '' : button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + row.id,'file') + diagnosisStart(row)) +
+      (state.recovery ? '' : button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + row.id + ':' + row.version,'file') + diagnosisStart(row)) +
       link('Im Verlauf vergleichen','par-trend/' + row.patient + '/' + row.id + (d.baselineId ? '/bound-' + row.version : ''),'file') +
       (d.type === 'Erstbefund' && !state.recovery && !parInitialBlocked ? button('PAR-Testantrag erstellen','ebz:' + row.id,'file') : '') +
       (d.type === 'Erstbefund' && !state.recovery && !pmbInitialBlocked ? button('PMB-Testanzeige erstellen','ebz-pmb:' + row.id,'file') : '') +
@@ -8891,7 +8921,7 @@ async function recordView(id) {
   if (!isPortal() && kind !== 'attachment' && (!d.visit || d.visit.stage === 'planned')) actions += button('Bearbeiten','edit:' + id,'edit');
   if (kind === 'appointment' && !isPortal()) actions += link('Besuchsliste öffnen','visits/' + d.date,'people');
   if (kind === 'appointment' && d.websiteRequest && !isPortal()) actions += link('Patientenakte öffnen','patient/' + row.patient,'people');
-  if (kind === 'note' && clinical() && !state.recovery) actions += button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + id,'file') +
+  if (kind === 'note' && clinical() && !state.recovery) actions += button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + id + ':' + row.version,'file') +
     button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + id + '::' + row.version,'clock') + diagnosisStart(row);
   if (isPortal() && kind === 'appointment' && d.canCancel) actions += button('Termin absagen','appointment-cancel:' + id,'close');
   if (kind === 'appointment' && d.rescheduleRequest) actions += link('Anfrage zur Verschiebung öffnen','record/' + d.rescheduleRequest,'calendar');
@@ -14866,7 +14896,7 @@ async function runAction(action, target) {
       modal('PSI · Fassung ' + b,historyContent(snapshot.data));
       break;
     }
-    case 'letter-start': await startLetter(a,b); break;
+    case 'letter-start': await startLetter(a,b,c,target); break;
     case 'letter-edit': await letterForm(a); break;
     case 'letter-action': await letterAction(a,b); break;
     case 'letter-source': await openRecordHistory(a,b,true); break;

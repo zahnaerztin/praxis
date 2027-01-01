@@ -5712,10 +5712,23 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('POST', /^\/api\/correspondence$/, clinicalRoles, async ({req,account,token}) => {
     const input = await requestBody(req);
     const patient = readPatient(field(input.patient,'Patientenakte',36,true)).id;
+    function checkInitialSource() {
+      if (!Object.hasOwn(input,'initialSource')) return;
+      const source = input.initialSource;
+      const valid = source && typeof source === 'object' && !Array.isArray(source) &&
+        typeof source.id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(source.id) &&
+        Number.isSafeInteger(source.version) && source.version > 0 && Array.isArray(input.sources) &&
+        input.sources.some(item => item?.id === source.id && item.version === source.version);
+      const row = valid ? readRecord(source.id) : null;
+      check(row?.patient === patient && letterSourceKinds.includes(row.kind) && row.version === source.version,
+        'Der Ausgangseintrag wurde geändert oder ist nicht mehr verfügbar. Öffnen Sie den Praxisbrief erneut.',409,'letter_initial_source_changed');
+    }
+    checkInitialSource();
     const reviews = await prepareLetterRadiographs(patient,input.sources || []);
     return transaction(db,() => {
       check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const person = readPatient(patient);
+      checkInitialSource();
       return saveRecord('letter',patient,{...normalizeLetter(input,person,[],reviews),status:'Entwurf',
         date:localDay(),event:{type:'Entwurf angelegt'}},account.id);
     });

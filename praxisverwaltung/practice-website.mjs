@@ -1,6 +1,7 @@
 import { check,day,field,one } from './domain.mjs';
 
 export const websiteDays = ['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'];
+export const hasFirstVisit = data => Boolean(data.firstVisit || data.firstVisitDetails || data.firstVisitChecklist?.length);
 
 export function normalizeWebsite(input,required=false) {
   check(Array.isArray(input.hours) && input.hours.length === websiteDays.length,'Erfassen Sie die Sprechzeiten für alle Wochentage.');
@@ -23,6 +24,11 @@ export function normalizeWebsite(input,required=false) {
   }).sort((a,b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
   check(specialHours.every((entry,index) => index === 0 || specialHours[index-1].to < entry.from),
     'Zeiträume mit besonderen Sprechzeiten dürfen sich nicht überschneiden.');
+  const firstVisitChecklist = input.firstVisitChecklist ?? [];
+  check(Array.isArray(firstVisitChecklist) && firstVisitChecklist.length <= 12,
+    'Erfassen Sie höchstens zwölf Punkte für die Checkliste zum Erstbesuch.');
+  check(input.firstVisitDetails == null || typeof input.firstVisitDetails === 'string',
+    'Die Hinweise zum Erstbesuch müssen als Text vorliegen.');
   return {
     name:field(input.name,'Praxisname',100,required),
     headline:field(input.headline,'Überschrift der Startseite',120,required),
@@ -35,6 +41,8 @@ export function normalizeWebsite(input,required=false) {
     access:field(input.access,'Anfahrt und Zugang',1200),
     callbackEnabled:input.callbackEnabled === true,
     firstVisit:field(input.firstVisit,'Erster Besuch',1200),
+    firstVisitDetails:field(input.firstVisitDetails,'Hinweise zum Erstbesuch',2400),
+    firstVisitChecklist:firstVisitChecklist.map((item,index) => field(item,'Checklistenpunkt ' + (index + 1),180,true)),
     notice:field(input.notice,'Aktueller Hinweis',350),
     services:input.services.map(service => ({
       title:field(service?.title,'Bezeichnung der Leistung',90,required),
@@ -51,7 +59,14 @@ export const demoWebsite = {
   street:'Musterweg 1',city:'10115 Berlin',phone:'030 000000',email:'',
   hours:['08:00–13:00, 14:00–17:00','10:00–18:00','08:00–13:00','10:00–18:00','08:00–13:00','Geschlossen','Geschlossen'],
   access:'Bitte fragen Sie bei der Terminvereinbarung nach dem für Sie passenden Zugang.',
-  firstVisit:'Bringen Sie bitte Ihre Versichertenkarte und, falls vorhanden, Ihre Medikamentenliste und relevante Unterlagen mit. Planen Sie beim ersten Termin etwas Zeit für das Kennenlernen ein.',
+  firstVisit:'Beim ersten Termin besprechen wir Ihr Anliegen und nehmen uns Zeit für Ihre Fragen. Unsere Checkliste hilft Ihnen dabei, die passenden Unterlagen mitzubringen.',
+  firstVisitDetails:'Wenn Sie Fragen zur Anfahrt haben oder beim Besuch Unterstützung brauchen, können Sie das bereits bei der Terminvereinbarung ansprechen.\n\nFalls Sie bereits ein persönliches Portalkonto haben, können Sie dort vor dem Termin Ihre Anamnese vorbereiten. Alternativ besprechen Sie die Angaben bei Ihrem Besuch mit dem Praxisteam.',
+  firstVisitChecklist:[
+    'Gesundheitskarte, wenn Sie gesetzlich versichert sind, oder einen anderen vorhandenen Versicherungsnachweis',
+    'Aktueller Medikamentenplan oder eine Liste Ihrer Medikamente, falls vorhanden',
+    'Vorhandene für den Termin wichtige Befunde, Röntgenbilder oder Überweisungen',
+    'Fragen oder Anliegen, die Sie beim ersten Gespräch klären möchten',
+  ],
   notice:'',
   callbackEnabled:true,
   services:[
@@ -79,16 +94,29 @@ export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false
     page === 'datenschutz' ? ['Datenschutz',data.privacy] : null;
   const name = escape(data.name);
   const viewLabel = preview ? 'Interne Vorschau · Entwurfsfassung' : demo ? 'Demo · Fiktive Praxis' : '';
-  const phone = demo ? escape(data.phone) : '<a href="tel:' + escape(data.phone.replace(/[^+0-9]/g,'')) + '">' + escape(data.phone) + '</a>';
+  const phone = !data.phone ? '' : demo ? escape(data.phone) : '<a href="tel:' + escape(data.phone.replace(/[^+0-9]/g,'')) + '">' + escape(data.phone) + '</a>';
   const address = escape(data.street) + '<br>' + escape(data.city);
   const hero = demo ? '<figure class="hero-image"><img src="/praxis-demo.jpg" alt="" width="1448" height="1086" fetchpriority="high"></figure>' :
     '<aside class="hero-address"><span>Hier finden Sie uns</span><strong>' + address + '</strong><span>Telefon ' + phone + '</span></aside>';
   const services = data.services.length ? '<section id="leistungen" class="services"><h2>Unsere Leistungen</h2><div class="service-grid">' +
     data.services.map(service => '<article><h3>' + escape(service.title) + '</h3>' + copy(service.description) + '</article>').join('') +
     '</div></section>' : '';
-  const visit = data.firstVisit ? '<section id="erstbesuch" class="visit"><h2>Ihr erster Besuch</h2>' + copy(data.firstVisit) + '</section>' : '';
+  const visitAvailable = hasFirstVisit(data);
+  const visitLink = visitAvailable ? '<a href="' + base + '/erstbesuch">Informationen zum ersten Besuch</a>' : '';
+  const visit = visitAvailable ? '<section id="erstbesuch" class="visit"><h2>Ihr erster Besuch</h2>' +
+    (data.firstVisit ? copy(data.firstVisit) : '') + '<p class="visit-more">' + visitLink + '</p></section>' : '';
   const callbackLink = data.callbackEnabled && !preview ?
     '<a class="primary" href="' + base + '/rueckruf">Rückruf für einen Termin anfragen</a>' : '';
+  const firstVisitPage = '<article class="first-visit"><header class="first-visit-intro"><h1>Ihr erster Besuch</h1>' +
+    (data.firstVisit ? copy(data.firstVisit) : '') + '</header>' +
+    (data.firstVisitDetails ? '<section class="first-visit-section"><h2>Vorbereitung auf Ihren Termin</h2>' + copy(data.firstVisitDetails) + '</section>' : '') +
+    (data.firstVisitChecklist?.length ? '<section class="first-visit-section"><h2>Für Ihren Termin</h2><ul class="first-visit-checklist">' +
+      data.firstVisitChecklist.map(item => '<li><label><input type="checkbox"> <span>' + escape(item) + '</span></label></li>').join('') + '</ul></section>' : '') +
+    ((data.street || data.city || data.phone || data.access) ? '<section class="first-visit-contact"><h2>Kontakt und Anfahrt</h2>' +
+      ((data.street || data.city || data.phone) ? '<address>' +
+        [escape(data.street),escape(data.city),phone ? 'Telefon ' + phone : ''].filter(Boolean).join('<br>') + '</address>' : '') +
+      (data.access ? copy(data.access) : '') + '</section>' : '') +
+    '<div class="hero-actions first-visit-actions">' + callbackLink + '<a href="/#overview">Zum Patientenportal</a></div></article>';
   const contact = '<section id="kontakt" class="contact"><div><h2>Kontakt und Anfahrt</h2><address>' + address + '<br>Telefon ' + phone +
     (data.email && !demo ? '<br><a href="mailto:' + encodeURIComponent(data.email).replace('%40','@') + '">' + escape(data.email) + '</a>' : '') + '</address>' +
     (data.access ? copy(data.access) : '') +
@@ -120,13 +148,15 @@ export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false
       '<button class="primary" type="submit">Rückruf anfragen</button></form>') + '</section>';
   return '<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
     (preview || demo ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="description" content="' + escape(data.introduction.slice(0,160)) + '">') +
-    '<title>' + (documentPage ? documentPage[0] + ' · ' : page === 'rueckruf' ? 'Rückruf · ' : '') + name + '</title><link rel="stylesheet" href="/praxis-website.css"></head><body>' +
+    '<title>' + (documentPage ? documentPage[0] + ' · ' : page === 'rueckruf' ? 'Rückruf · ' : page === 'erstbesuch' ? 'Erster Besuch · ' : '') + name + '</title><link rel="stylesheet" href="/praxis-website.css"></head><body' +
+    (page === 'erstbesuch' ? ' class="first-visit-page"' : '') + '>' +
     '<a class="skip" href="#inhalt">Zum Inhalt</a>' + (viewLabel ? '<div class="view-label">' + viewLabel + '</div>' : '') +
     '<header class="site-header"><div class="wrap"><a class="brand" href="' + base + '">' + name + '</a><nav aria-label="Hauptnavigation">' +
-    (services ? '<a href="' + base + '#leistungen">Leistungen</a>' : '') + '<a href="' + base + '#kontakt">Kontakt</a>' +
+    (services ? '<a href="' + base + '#leistungen">Leistungen</a>' : '') + (visitAvailable ? '<a href="' + base + '/erstbesuch"' +
+      (page === 'erstbesuch' ? ' aria-current="page"' : '') + '>Erster Besuch</a>' : '') + '<a href="' + base + '#kontakt">Kontakt</a>' +
     '<a href="/#overview">Patientenportal</a></nav></div></header>' +
     '<main class="wrap" id="inhalt">' + (documentPage ? '<article class="legal"><h1>' + documentPage[0] + '</h1>' + copy(documentPage[1]) + '</article>' :
-      page === 'rueckruf' ? callback : home) +
+      page === 'rueckruf' ? callback : page === 'erstbesuch' ? firstVisitPage : home) +
     '</main><footer><div class="wrap"><span>' + name + '</span><nav aria-label="Rechtliches"><a href="' + base + '/impressum">Impressum</a>' +
     '<a href="' + base + '/datenschutz">Datenschutz</a></nav></div></footer></body></html>';
 }

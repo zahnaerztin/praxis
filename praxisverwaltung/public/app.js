@@ -8236,6 +8236,8 @@ async function practiceWebsiteSettings() {
   const canChange = !state.recovery;
   const pending = draftVersion > 0 && draftVersion !== published?.version;
   const specialHours = draft.specialHours || [];
+  const firstVisitChecklist = draft.firstVisitChecklist || [];
+  const hasFirstVisit = Boolean(draft.firstVisit || draft.firstVisitDetails || firstVisitChecklist.length);
   return '<a class="text-link back" href="#settings">‹ Einstellungen</a>' +
     pageHead('Praxiswebsite','Öffentliche Informationen für Patientinnen und Patienten.',websiteLink('/praxis/vorschau','Entwurf ansehen')) +
     panel('Veröffentlichung',detailList([
@@ -8250,6 +8252,13 @@ async function practiceWebsiteSettings() {
       ['Leistungen',draft.services.length ? draft.services.map(service => service.title).filter(Boolean).join(', ') : ''],
       ['Impressum',draft.imprint ? 'Erfasst' : 'Offen'],['Datenschutzerklärung',draft.privacy ? 'Erfasst' : 'Offen']]),
     canChange ? button('Entwurf bearbeiten','website-edit','edit','primary') : '') +
+    panel('Erster Besuch',detailList([
+      ['Kurzer Hinweis',draft.firstVisit],
+      ['Weitere Informationen',draft.firstVisitDetails ? 'Erfasst' : 'Nicht erfasst'],
+      ['Punkte auf der Checkliste',String(firstVisitChecklist.length)],
+    ]) + '<div class="panel-copy actions">' +
+      (hasFirstVisit ? websiteLink('/praxis/vorschau/erstbesuch','Vorschau öffnen') : '') +
+      (canChange ? button('Hinweise und Checkliste bearbeiten','website-first-visit:' + version,'edit') : '') + '</div>') +
     panel('Besondere Sprechzeiten',table(['Zeitraum','Hinweis','Stand im Entwurf',''],specialHours.map((row,index) => [
       esc(displayDate(row.from) + (row.to === row.from ? '' : ' – ' + displayDate(row.to))),
       '<strong>' + esc(row.title) + '</strong><small>' + esc(row.kind === 'closed' ? 'Geschlossen' : row.hours) + '</small>',
@@ -8259,6 +8268,30 @@ async function practiceWebsiteSettings() {
           button('Entfernen','website-hours:' + version + ':' + index + ':remove','close') : '') + '</div>',
     ]),'Es sind keine besonderen Sprechzeiten im Entwurf erfasst.'),
     canChange && specialHours.length < 20 ? button('Sonderzeit hinzufügen','website-hours:' + version,'calendar','primary') : '');
+}
+async function firstVisitWebsiteForm(version) {
+  const {version:current,draft} = await api('/practice-website');
+  if (Number(version) !== current) throw new Error('Der Website-Entwurf wurde geändert. Öffnen Sie die Seite erneut.');
+  modal('Erster Besuch auf der Praxiswebsite',
+    '<p class="panel-copy">Die Hinweise erscheinen nach der Veröffentlichung auf der Praxiswebsite. ' +
+      'Die Checkliste kann ausgedruckt werden.</p>' +
+    area('firstVisit','Kurzer Hinweis auf der Startseite',draft.firstVisit || '',false) +
+    area('firstVisitDetails','Weitere Hinweise zum ersten Besuch',draft.firstVisitDetails || '',false) +
+    '<p class="panel-copy">Erfassen Sie höchstens zwölf Checklistenpunkte mit jeweils höchstens 180 Zeichen. ' +
+      'Schreiben Sie jeden Punkt in eine eigene Zeile.</p>' +
+    area('firstVisitChecklist','Checkliste für den ersten Besuch',(draft.firstVisitChecklist || []).join('\n'),false),
+    'Im Entwurf speichern',async form => {
+      const {firstVisit,firstVisitDetails,firstVisitChecklist} = serialize(form);
+      const checklist = firstVisitChecklist.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+      if (checklist.length > 12) throw new Error('Erfassen Sie höchstens zwölf Checklistenpunkte.');
+      if (checklist.some(item => item.length > 180)) throw new Error('Ein Checklistenpunkt darf höchstens 180 Zeichen lang sein.');
+      await api('/practice-website','PUT',{...draft,version:current,firstVisit,firstVisitDetails,firstVisitChecklist:checklist});
+      success('Hinweise zum ersten Besuch im Entwurf gespeichert.');
+      await render();
+    });
+  const form = dialog.querySelector('form');
+  form.elements.firstVisit.maxLength = 1200;
+  form.elements.firstVisitDetails.maxLength = 2400;
 }
 async function specialWebsiteHoursForm(version,selected,operation) {
   const {version:current,draft} = await api('/practice-website');
@@ -8305,9 +8338,9 @@ async function editPracticeWebsite() {
   modal('Website-Entwurf bearbeiten',
     '<h3>Startseite</h3>' + grid(input('name','Praxisname',d.name) + input('headline','Überschrift',d.headline) +
       area('introduction','Einleitung',d.introduction,false) + area('notice','Aktueller Hinweis',d.notice,false)) +
-    '<h3>Kontakt und erster Besuch</h3>' + grid(input('street','Straße und Hausnummer',d.street) + input('city','Postleitzahl und Ort',d.city) +
+    '<h3>Kontakt</h3>' + grid(input('street','Straße und Hausnummer',d.street) + input('city','Postleitzahl und Ort',d.city) +
       input('phone','Telefon',d.phone,'tel') + input('email','Öffentliche E-Mail-Adresse',d.email,'email') +
-      area('access','Anfahrt und Zugang',d.access,false) + area('firstVisit','Hinweise zum ersten Besuch',d.firstVisit,false)) +
+      area('access','Anfahrt und Zugang',d.access,false)) +
     boolField('callbackEnabled','Rückrufformular zur Terminvereinbarung anbieten',Boolean(d.callbackEnabled)) +
     '<h3>Sprechzeiten</h3><p>Tragen Sie Zeiten ein, zum Beispiel 08:00–13:00, 14:00–17:00. Leere Tage erscheinen als geschlossen.</p>' +
     grid(websiteDays.map((day,index) => input('day' + index,day,d.hours[index])).join('')) +
@@ -8321,6 +8354,7 @@ async function editPracticeWebsite() {
       const services = Array.from({length:6},(_,index) => ({title:values['title' + index],description:values['description' + index]}))
         .filter(service => service.title.trim() || service.description.trim());
       await api('/practice-website','PUT',{...values,version,hours,services,specialHours:d.specialHours || [],
+        firstVisit:d.firstVisit || '',firstVisitDetails:d.firstVisitDetails || '',firstVisitChecklist:d.firstVisitChecklist || [],
         callbackEnabled:form.elements.callbackEnabled.checked});
       success('Website-Entwurf gespeichert.');
       await render();
@@ -9020,6 +9054,7 @@ async function runAction(action, target) {
       break;
     }
     case 'website-edit': await editPracticeWebsite(); break;
+    case 'website-first-visit': await firstVisitWebsiteForm(a); break;
     case 'website-hours': await specialWebsiteHoursForm(a,b,c); break;
     case 'website-callback': await websiteCallbackForm(a,b); break;
     case 'website-publish': practiceWebsitePublication('publish',a); break;

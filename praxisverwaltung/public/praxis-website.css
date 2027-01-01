@@ -52,6 +52,16 @@ nav a { font-size: .92rem; }
 .service-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .8rem; margin-top: 1.4rem; }
 .service-grid article { background: #fffef9; border: 1px solid var(--line); padding: clamp(1rem, 2.6vw, 1.75rem); border-radius: .35rem; }
 .visit .copy, .legal .copy { max-width: 67ch; }
+.visit-more { margin-top: 1.15rem; }
+.first-visit { max-width: 56rem; padding-block: clamp(2.6rem, 7vw, 6.2rem); }
+.first-visit-intro .copy { max-width: 67ch; margin-top: 1.25rem; font-size: 1.08rem; }
+.first-visit-section, .first-visit-contact { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1.75rem; }
+.first-visit-section .copy, .first-visit-contact .copy { max-width: 67ch; }
+.first-visit-checklist { list-style: none; display: grid; gap: .75rem; padding: 0; margin: 1.2rem 0 0; }
+.first-visit-checklist label { display: grid; grid-template-columns: 1.2rem minmax(0, 1fr); gap: .75rem; overflow-wrap: anywhere; cursor: pointer; }
+.first-visit-checklist input { width: 1.15rem; height: 1.15rem; margin: .25rem 0 0; accent-color: var(--green); }
+.first-visit-checklist input:focus-visible { outline: 3px solid #a34a08; outline-offset: 3px; }
+.first-visit-contact address { line-height: 1.65; }
 .contact { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2rem clamp(2rem, 8vw, 7rem); }
 address { overflow-wrap: anywhere; margin-top: .9rem; font-style: normal; }
 .directions { display: inline-block; margin-top: .8rem; }
@@ -72,4 +82,19 @@ footer { background: var(--soft); padding-block: 1.45rem; border-top: 1px solid 
   .hero, .contact { grid-template-columns: 1fr; }
   .hero-image img { aspect-ratio: 16 / 9; }
   .site-header nav { gap: .45rem 1rem; }
+}
+
+@media print {
+  .first-visit-page { background: white; color: black; font: 11pt/1.45 Georgia, serif; }
+  .first-visit-page .site-header nav, .first-visit-page footer, .first-visit-page .skip, .first-visit-actions { display: none; }
+  .first-visit-page .site-header { border: 0; }
+  .first-visit-page .site-header .wrap { padding: 0 0 1.5rem; }
+  .first-visit-page .view-label { color: black; background: white; padding: 0 0 1rem; text-align: left; }
+  .first-visit-page .wrap { width: 100%; max-width: none; }
+  .first-visit { max-width: none; padding: 0; }
+  .first-visit h1 { font-size: 24pt; }
+  .first-visit h2 { font-size: 16pt; }
+  .first-visit .copy { color: black; }
+  .first-visit-section, .first-visit-contact { break-inside: avoid; border-color: #777; }
+  .first-visit-checklist li { break-inside: avoid; }
 }

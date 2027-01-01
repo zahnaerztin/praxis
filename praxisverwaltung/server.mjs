@@ -56,7 +56,7 @@ import { createMfa } from './mfa.mjs';
 import { draftLabOrder,applyLabOrderAction } from './lab-order.mjs';
 import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invoice.mjs';
 import { practiceTemplates } from './practice-templates.mjs';
-import { demoWebsite,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
+import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
 import { archiveDocuments,archiveStream,caseCopyOverview } from './patient-archive.mjs';
@@ -6198,15 +6198,18 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     res.writeHead(status,{'Content-Type':'text/html; charset=utf-8'});
     res.end(renderPracticeWebsite(data,{...options,today:options.today || localDay()}));
   }
-  route('GET', /^\/praxis\/vorschau(?:\/(impressum|datenschutz))?\/?$/, ['admin'], ({res,match,url}) => {
+  route('GET', /^\/praxis\/vorschau(?:\/(impressum|datenschutz|erstbesuch))?\/?$/, ['admin'], ({res,match,url}) => {
     const dates = url.searchParams.getAll('datum');
     check(dates.length <= 1,'Geben Sie das Vorschaudatum nur einmal an.');
     const today = dates[0] ? day(dates[0],'Vorschaudatum') : localDay();
-    sendWebsite(res,readWebsite().draft,{page:match[1],base:'/praxis/vorschau',preview:true,demo,today});
+    const {draft} = readWebsite();
+    check(match[1] !== 'erstbesuch' || hasFirstVisit(draft),'Für den Erstbesuch sind keine Hinweise hinterlegt.',404);
+    sendWebsite(res,draft,{page:match[1],base:'/praxis/vorschau',preview:true,demo,today});
   });
-  route('GET', /^\/praxis(?:\/(impressum|datenschutz))?\/?$/, null, ({res,match}) => {
+  route('GET', /^\/praxis(?:\/(impressum|datenschutz|erstbesuch))?\/?$/, null, ({res,match}) => {
     const {published} = readWebsite();
     check(published && !recovery,'Die Praxiswebsite ist derzeit nicht veröffentlicht.',404);
+    check(match[1] !== 'erstbesuch' || hasFirstVisit(published.data),'Für den Erstbesuch sind keine Hinweise hinterlegt.',404);
     sendWebsite(res,callbackOriginAllowed ? published.data : {...published.data,callbackEnabled:false},{page:match[1],demo});
   });
   const callbackRetention = 30 * 24 * 60 * 60 * 1000;

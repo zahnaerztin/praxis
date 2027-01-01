@@ -5950,6 +5950,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Das Abbruchdatum liegt außerhalb des dokumentierten Zeitraums.',409);
     }
     const clinicalItems = invoice.data.items.filter(item => !['Labor','Material','Auslage'].includes(item.type));
+    check(!clinicalItems.some(item => item.type === 'GOZ' && item.code === '0030'),
+      'Der gesetzlich vorgesehene Heil- und Kostenplan ist kostenfrei. Entfernen Sie GOZ 0030 aus dieser Zahnersatzrechnung.',409);
     check(source.completed <= invoice.data.date && clinicalItems.length,
     'Erfassen Sie die tatsächlich erbrachten Gebührenpositionen und ein Rechnungsdatum ab Behandlungsabschluss.',409);
     check(clinicalItems.every(item => item.date <= source.completed),
@@ -6085,7 +6087,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         ...billing,completed,reference,noticeDate:decision.noticeDate,noticeReference:approvalEvent.reference || '',
         ...(decision.approvalVersion ? {payerSupplement:{
           date:event.action === 'hkpExtension' ? decision.extension.date :
-            event.action === 'hkpCoverageEnd' ? decision.coverageEnd.date : decision.increase.date,
+            ['hkpCoverageEnd','hkpCoverageEndCorrection'].includes(event.action) ? decision.coverageEnd.date : decision.increase.date,
           reference:event.reference || '',approvalVersion:decision.approvalVersion,
         }} : {}),
         hardshipEligible:decision.hardshipApproved === true && plan.data.hkp.care === 'Regelversorgung',

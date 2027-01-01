@@ -3310,6 +3310,7 @@ const payerActions = {
   partial:'Teilgenehmigung dokumentieren',deny:'Ablehnung dokumentieren',contact:'Kontakt vermerken',
   hkpExtension:'Bewilligte HKP-Fristverlängerung erfassen',hkpIncrease:'Erhöhten HKP-Festzuschuss erfassen',
   hkpCoverageEnd:'Ende des bisherigen Leistungsanspruchs erfassen',
+  hkpCoverageEndCorrection:'Letzten Leistungstag berichtigen',
   deadline:'Wiedervorlage ändern',close:'Vorgang abschließen',reopen:'Vorgang wieder eröffnen',correct:'Letzten Verlaufseintrag berichtigen',
 };
 const payerTypes = ['Zahnersatz und HKP','Parodontalbehandlung','KFO und Aufbissschienen','Versicherungsnachweis','Kostenentscheidung','Sonstiger Vorgang'];
@@ -3385,8 +3386,12 @@ async function payerView(id) {
           ' · Kassenrückmeldung vom ' + esc(displayDate(event.hkpDecision.extension.date)) + '</small>' : '') +
         (event.action === 'hkpIncrease' ? '<small>Kassenrückmeldung vom ' + esc(displayDate(event.hkpDecision.increase.date)) +
           ' · bisher ' + esc(money(event.hkpDecision.increase.previousSubsidy)) + '</small>' : '') +
-        (event.action === 'hkpCoverageEnd' ? '<small>Kassenmitteilung vom ' + esc(displayDate(event.hkpDecision.coverageEnd.date)) +
+        (['hkpCoverageEnd','hkpCoverageEndCorrection'].includes(event.action) ? '<small>Kassenmitteilung vom ' + esc(displayDate(event.hkpDecision.coverageEnd.date)) +
           ' · letzter Leistungstag ' + esc(displayDate(event.hkpDecision.coverageEnd.validUntil)) + '</small>' : '') +
+        (event.action === 'hkpCoverageEndCorrection' && event.hkpDecision.coverageEnd.correction ?
+          '<small>' + esc(event.hkpDecision.coverageEnd.correction.reason) + ' · zuvor letzter Leistungstag ' +
+          esc(displayDate(event.hkpDecision.coverageEnd.correction.previousValidUntil)) + ' · berichtigte Entscheidung Fassung ' +
+          esc(event.hkpDecision.coverageEnd.correction.correctedDecisionVersion) + '</small>' : '') +
         (event.corrects ? '<small>Berichtigung zu Fassung ' + esc(event.corrects) + '</small>' : '') +
       ([event.channel,event.reference].some(Boolean) ? '<small>' + esc([event.channel,event.reference].filter(Boolean).join(' · ')) + '</small>' : '') +
         (event.validUntil ? '<small>Gültig bis ' + esc(displayDate(event.validUntil)) + '</small>' : '') +
@@ -8940,8 +8945,9 @@ async function payerForm(row,patientId,planId,caseId) {
   });
 }
 async function payerEventForm(id) {
-  const {row,options,channels,hkpBasis} = await api('/payers/' + id);
+  const {row,options,channels,hkpBasis,events} = await api('/payers/' + id);
   const d = row.data;
+  const coverage = events.find(event => event.version === d.hkpDecisionVersion)?.hkpDecision?.coverageEnd;
   modal('Verlauf ergänzen',grid(
     select('action','Aktion',options.map(action => [action,payerActions[action]])) +
     input('date','Vorgangsdatum',state.today,'date',true) +
@@ -8953,6 +8959,11 @@ async function payerEventForm(id) {
         ' ist vergangen. Wählen Sie bei Bedarf ein neues Datum. Ein leeres Feld entfernt die Wiedervorlage.</p>' : '') + '</div>' +
     '<div data-payer-decision>' + input('validUntil','Gültig bis laut Bescheid','','date') + '</div>' +
     '<p class="wide" data-payer-coverage-end>Geben Sie den letzten Tag des bisherigen Leistungsanspruchs einschließlich an. Diese Dokumentation bestätigt keine Kostenübernahme durch eine neue Krankenkasse. Die Abrechnung muss gesondert geprüft werden.</p>' +
+    '<div class="wide" data-payer-coverage-correction>' + grid(select('coverageCorrectionReason','Grund der Berichtigung',
+      [['','Bitte auswählen'],['Erfassungsfehler','Erfassungsfehler'],['Spätere Kassenmitteilung','Spätere Mitteilung der bisherigen Krankenkasse']],'',false)) +
+      (coverage ? '<p>Bisheriger letzter Leistungstag: ' + esc(displayDate(coverage.validUntil)) +
+        ' · Kassenmitteilung vom ' + esc(displayDate(coverage.date)) + '.</p>' : '') +
+      '<p>Bei einem Erfassungsfehler bleibt das Datum der bisherigen Kassenmitteilung bestehen. Bei einer späteren Mitteilung geben Sie deren Datum und Nachweis an. Das bisherige Ende bleibt im Verlauf erhalten.</p></div>' +
     (hkpBasis ? '<div class="wide" data-payer-hkp>' + grid(input('noticeDate','Datum des Bescheids oder der Kassenrückmeldung',state.today,'date',true) +
       '<div data-payer-extension>' + input('requestedOn','Übermittelt am','','date',true) + '</div>' +
       '<div data-payer-subsidy>' + input('subsidy','Festzuschuss laut Bescheid in Euro','','text',true) + '</div>' +
@@ -8976,7 +8987,8 @@ async function payerEventForm(id) {
     const decision = ['approve','partial','deny'].includes(action);
     const extension = action === 'hkpExtension';
     const increase = action === 'hkpIncrease';
-    const coverageEnd = action === 'hkpCoverageEnd';
+    const coverageCorrection = action === 'hkpCoverageEndCorrection';
+    const coverageEnd = action === 'hkpCoverageEnd' || coverageCorrection;
     const hkpDecision = decision || extension || increase || coverageEnd;
     const proof = hkpDecision || ['sent','query'].includes(action);
     form.elements.due.min = form.elements.date.value;
@@ -8984,7 +8996,10 @@ async function payerEventForm(id) {
     setFormGroup(form.querySelector('[data-payer-deadline]'),proof || action === 'deadline');
     setFormGroup(form.querySelector('[data-payer-decision]'),decision || extension || coverageEnd);
     form.elements.validUntil.required = extension || coverageEnd;
+    form.elements.validUntil.parentElement.firstChild.nodeValue = coverageEnd ? 'Letzter Leistungstag einschließlich' : 'Gültig bis laut Bescheid';
     form.querySelector('[data-payer-coverage-end]').hidden = !coverageEnd;
+    setFormGroup(form.querySelector('[data-payer-coverage-correction]'),coverageCorrection);
+    form.elements.coverageCorrectionReason.required = coverageCorrection;
     if (hkpBasis) {
       setFormGroup(form.querySelector('[data-payer-hkp]'),hkpDecision);
       setFormGroup(form.querySelector('[data-payer-extension]'),extension);
@@ -8993,12 +9008,17 @@ async function payerEventForm(id) {
       setFormGroup(form.querySelector('[data-payer-hardship]'),action === 'approve' || increase);
       form.elements.hkpConfirmed.required = hkpDecision;
       form.elements.conditions.required = action === 'partial';
+      form.elements.noticeDate.max = coverageCorrection ? form.elements.date.value : '';
     }
     form.querySelector('[data-payer-proof]').hidden = !proof;
     form.querySelector('[data-payer-correction]').hidden = action !== 'correct';
   };
   form.elements.action.addEventListener('change',sync);
   form.elements.date.addEventListener('change',sync);
+  form.elements.coverageCorrectionReason.addEventListener('change',() => {
+    if (form.elements.action.value !== 'hkpCoverageEndCorrection' || !form.elements.noticeDate) return;
+    form.elements.noticeDate.value = form.elements.coverageCorrectionReason.value === 'Erfassungsfehler' && coverage ? coverage.date : state.today;
+  });
   sync();
 }
 async function consentDecisionForm(id) {

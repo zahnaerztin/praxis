@@ -534,7 +534,7 @@ function summary(db) {
   const invalidHkpSupplement = db.prepare(`SELECT v.record FROM revisions v JOIN records r ON r.id=v.record
     LEFT JOIN revisions prev ON prev.record=v.record AND prev.version=json_extract(v.data,'$.event.previousDecisionVersion')
     LEFT JOIN revisions origin ON origin.record=v.record AND origin.version=json_extract(v.data,'$.event.hkpDecision.approvalVersion')
-    WHERE r.kind='payer' AND json_extract(v.data,'$.event.action') IN ('hkpExtension','hkpIncrease','hkpCoverageEnd') AND (
+    WHERE r.kind='payer' AND json_extract(v.data,'$.event.action') IN ('hkpExtension','hkpIncrease','hkpCoverageEnd','hkpCoverageEndCorrection') AND (
       prev.version IS NULL OR origin.version IS NULL OR prev.version>=v.version OR origin.version>prev.version OR
       json_extract(v.data,'$.event.recordedVersion') IS NOT v.version OR
       json_extract(origin.data,'$.event.action') IS NOT 'approve' OR
@@ -555,6 +555,25 @@ function summary(db) {
         coalesce(json_extract(v.data,'$.event.hkpDecision.coverageEnd.date'),'') > json_extract(v.data,'$.event.date') OR
         coalesce(json_extract(v.data,'$.event.hkpDecision.coverageEnd.validUntil'),'') < json_extract(origin.data,'$.event.hkpDecision.noticeDate') OR
         json_extract(v.data,'$.event.validUntil') IS NOT json_extract(v.data,'$.event.hkpDecision.coverageEnd.validUntil') OR
+        (coalesce(json_extract(v.data,'$.event.reference'),'')='' AND json_extract(v.data,'$.event.document.id') IS NULL))) OR
+      (json_extract(v.data,'$.event.action')='hkpCoverageEndCorrection' AND (
+        json_extract(prev.data,'$.event.hkpDecision.coverageEnd.validUntil') IS NULL OR
+        json_extract(v.data,'$.event.hkpDecision.coverageEnd.previousDecisionVersion') IS NOT prev.version OR
+        json_extract(v.data,'$.event.hkpDecision.coverageEnd.correction.correctedDecisionVersion') IS NOT prev.version OR
+        json_extract(v.data,'$.event.hkpDecision.coverageEnd.correction.previousValidUntil') IS NOT json_extract(prev.data,'$.event.hkpDecision.coverageEnd.validUntil') OR
+        coalesce(json_extract(v.data,'$.event.hkpDecision.coverageEnd.correction.reason'),'') NOT IN ('Erfassungsfehler','Spätere Kassenmitteilung') OR
+        json_extract(v.data,'$.event.hkpDecision.coverageEnd.validUntil') IS json_extract(prev.data,'$.event.hkpDecision.coverageEnd.validUntil') OR
+        json_extract(v.data,'$.event.validUntil') IS NOT json_extract(v.data,'$.event.hkpDecision.coverageEnd.validUntil') OR
+        coalesce(json_extract(v.data,'$.event.hkpDecision.coverageEnd.validUntil'),'') < json_extract(origin.data,'$.event.hkpDecision.noticeDate') OR
+        coalesce(json_extract(v.data,'$.event.hkpDecision.coverageEnd.date'),'') < json_extract(origin.data,'$.event.hkpDecision.noticeDate') OR
+        coalesce(json_extract(v.data,'$.event.hkpDecision.coverageEnd.date'),'') > json_extract(v.data,'$.event.date') OR
+        (json_extract(v.data,'$.event.hkpDecision.coverageEnd.correction.reason')='Erfassungsfehler' AND
+          json_extract(v.data,'$.event.hkpDecision.coverageEnd.date') IS NOT json_extract(prev.data,'$.event.hkpDecision.coverageEnd.date')) OR
+        (json_extract(v.data,'$.event.hkpDecision.coverageEnd.correction.reason')='Spätere Kassenmitteilung' AND
+          (json_extract(v.data,'$.event.hkpDecision.coverageEnd.date') < json_extract(prev.data,'$.event.hkpDecision.coverageEnd.date') OR
+           json_extract(v.data,'$.event.hkpDecision.coverageEnd.date') < coalesce(json_extract(prev.data,'$.event.hkpDecision.increase.date'),'') OR
+           json_extract(v.data,'$.event.hkpDecision.coverageEnd.date') < coalesce(json_extract(prev.data,'$.event.hkpDecision.extension.date'),''))) OR
+        json_remove(json_extract(v.data,'$.event.hkpDecision'),'$.coverageEnd') IS NOT json_remove(json_extract(prev.data,'$.event.hkpDecision'),'$.coverageEnd') OR
         (coalesce(json_extract(v.data,'$.event.reference'),'')='' AND json_extract(v.data,'$.event.document.id') IS NULL))))
     LIMIT 1`).get();
   assert(!invalidHkpSupplement,'Mindestens eine HKP-Fortschreibung passt nicht zu ihrer vorherigen Entscheidung und ursprünglichen Bewilligung.');

@@ -11,7 +11,7 @@ import {unzipSync} from 'fflate';
 import {createApp} from '../server.mjs';
 import {pdfPython} from '../invoice-pdf.mjs';
 
-test('HKP coverage end is evidence based, chronological and reversible',async t => {
+async function approvedHkp(t) {
   const issued = '2026-06-30';
   const today = '2027-01-03';
   t.mock.timers.enable({apis:['Date'],now:new Date(today + 'T09:00:00Z')});
@@ -58,9 +58,14 @@ test('HKP coverage end is evidence based, chronological and reversible',async t 
   const pdf = spawnSync(pdfPython(),['-I','-B','-c',
     'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72, 700, "Synthetic approval"); p.save()']);
   assert.equal(pdf.status,0,pdf.stderr.toString());
-  const approval = await event(payer.version,'approve',{date:issued,noticeDate:issued,subsidy:'400',
+  const approval = await event(payer.version,'approve',{date:issued,noticeDate:issued,validUntil:'2027-03-01',subsidy:'400',
     document:{title:'Fiktiver Originalbescheid',filename:'bescheid.pdf',content:pdf.stdout.toString('base64')}});
   assert.equal((await call(payerPath)).options.includes('hkpCoverageEnd'),true);
+  return {issued,today,directory,database,call,patient,payer,payerPath,planPath,event,approval,pdf,accepted};
+}
+
+test('HKP coverage end is evidence based, chronological and reversible',async t => {
+  const {today,directory,database,call,patient,payer,payerPath,planPath,event,approval,pdf} = await approvedHkp(t);
   const details = {date:today,noticeDate:'2027-01-02',validUntil:'2027-01-31'};
   await event(approval.version,'hkpCoverageEnd',{...details,hkpConfirmed:false},400);
   await event(approval.version,'hkpCoverageEnd',{...details,reference:''},400);
@@ -105,6 +110,67 @@ test('HKP coverage end is evidence based, chronological and reversible',async t 
   damaged.exec('DROP TRIGGER revision_no_update');
   damaged.prepare(`UPDATE revisions SET data=json_set(data,'$.event.hkpDecision.coverageEnd.previousDecisionVersion',999)
     WHERE record=? AND version=?`).run(payer.id,ended.version);
+  damaged.close();
+  await assert.rejects(inspectDatabase(backup),/HKP-Fortschreibung/);
+});
+
+test('coverage end correction preserves subsequent events and validates evidence',async t => {
+  const {issued,today,directory,database,call,patient,payer,payerPath,planPath,event,approval,pdf,accepted} = await approvedHkp(t);
+  const details = {date:today,noticeDate:'2027-01-02',validUntil:'2026-12-30'};
+  await event(approval.version,'hkpCoverageEnd',{...details,hkpConfirmed:false},400);
+  await event(approval.version,'hkpCoverageEnd',{...details,reference:''},400);
+  await event(approval.version,'hkpCoverageEnd',{...details,validUntil:'2026-06-29'},400);
+  await event(approval.version,'hkpCoverageEnd',{...details,noticeDate:'2027-01-04'},400);
+  const ended = await event(approval.version,'hkpCoverageEnd',{...details,
+    document:{title:'Fiktive Mitteilung zum Anspruchsende',filename:'mitteilung.pdf',content:pdf.stdout.toString('base64')}});
+  const overview = (await call(planPath + '/payer-decisions')).items[0].decision;
+  assert.deepEqual(overview.coverageEnd,{date:'2027-01-02',validUntil:'2026-12-30',previousDecisionVersion:approval.version});
+  assert.equal(overview.approvalVersion,approval.version);
+  assert.equal(overview.subsidy,40000);
+  const endedOptions = (await call(payerPath)).options;
+  assert.equal(endedOptions.includes('hkpCoverageEnd'),false);
+  assert.equal(endedOptions.includes('reopen'),false);
+  await event(ended.version,'reopen',{date:today},409);
+  assert.deepEqual(await call(payerPath + '/evidence/' + approval.version),pdf.stdout);
+  const contact=await event(ended.version,'contact',{date:today});
+  const fields={date:today,noticeDate:'2027-01-02',validUntil:'2027-01-01',coverageCorrectionReason:'Erfassungsfehler'};
+  assert.equal((await call(payerPath)).options.includes('hkpCoverageEndCorrection'),true);
+  await event(contact.version,'hkpCoverageEndCorrection',{...fields,reference:''},400);
+  await event(contact.version,'hkpCoverageEndCorrection',{...fields,hkpConfirmed:false},400);
+  await event(contact.version,'hkpCoverageEndCorrection',{...fields,validUntil:'2026-12-30'},400);
+  await event(contact.version,'hkpCoverageEndCorrection',{...fields,noticeDate:'2027-01-03'},400);
+  const corrected=await event(contact.version,'hkpCoverageEndCorrection',fields);
+  let decision=(await call(planPath+'/payer-decisions')).items[0].decision;
+  assert.deepEqual(decision.coverageEnd.correction,{reason:'Erfassungsfehler',correctedDecisionVersion:ended.version,previousValidUntil:'2026-12-30'});
+  assert.equal(decision.coverageEnd.validUntil,'2027-01-01');
+  assert.equal(decision.subsidy,40000);
+  const raised=await event(corrected.version,'hkpIncrease',{date:today,noticeDate:today,subsidy:'450'});
+  await event(raised.version,'hkpCoverageEndCorrection',{...fields,noticeDate:'2027-01-02',validUntil:'2027-01-02',coverageCorrectionReason:'Spätere Kassenmitteilung'},400);
+  const revised=await event(raised.version,'hkpCoverageEndCorrection',{...fields,noticeDate:today,validUntil:'2027-01-02',coverageCorrectionReason:'Spätere Kassenmitteilung'});
+  decision=(await call(planPath+'/payer-decisions')).items[0].decision;
+  assert.equal(decision.subsidy,45000);
+  assert.equal(decision.coverageEnd.correction.correctedDecisionVersion,raised.version);
+  assert.equal(decision.coverageEnd.correction.previousValidUntil,'2027-01-01');
+  assert.ok(revised.version>raised.version);
+  const invoiceBasis={version:accepted.version,payer:payer.id,payerVersion:revised.version,
+    reference:'Fiktive Eingliederung',confirmed:true};
+  await call(planPath+'/invoice',{...invoiceBasis,completed:today},409);
+  const invoice=await call(planPath+'/invoice',{...invoiceBasis,completed:'2027-01-02'});
+  const invoiceData=(await call('records/'+invoice.id)).data.hkpBilling;
+  assert.equal(invoiceData.noticeDate,issued);
+  assert.equal(invoiceData.payerSupplement.date,today);
+  assert.equal(invoiceData.payerVersion,revised.version);
+  assert.deepEqual(await call(payerPath+'/evidence/'+approval.version),pdf.stdout);
+  const caseFiles = unzipSync(await call('patients/' + patient.id + '/archive'));
+  const archivedHtml = Buffer.from(caseFiles['Akte.html']).toString('utf8');
+  assert.match(archivedHtml,/Zuvor erfasster letzter Leistungstag<\/dt><dd>01\.01\.2027/);
+  assert.match(archivedHtml,/Art der Berichtigung<\/dt><dd>Spätere Kassenmitteilung/);
+  const backup=join(directory,'correction-backup.sqlite');
+  await saveBackup(database,backup);
+  await inspectDatabase(backup);
+  const damaged=new DatabaseSync(backup);
+  damaged.exec('DROP TRIGGER revision_no_update');
+  damaged.prepare(`UPDATE revisions SET data=json_set(data,'$.event.hkpDecision.coverageEnd.correction.correctedDecisionVersion',999) WHERE record=? AND version=?`).run(payer.id,revised.version);
   damaged.close();
   await assert.rejects(inspectDatabase(backup),/HKP-Fortschreibung/);
 });

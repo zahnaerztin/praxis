@@ -1335,7 +1335,13 @@ test('HKP invoices use actual costs and the verified decision for both payment p
   await action(blank,'Freigeben',409);
   const excess = await actual(blank,[{...bema,quantity:'2'},goz]);
   await action(excess,'Freigeben',409);
-  const reviewed = await actual(excess,[bema,halfUnit,goz]);
+  const planFee = {...invoice.items[0],code:'0030',description:'Erstellung HKP Zahnersatz'};
+  const prohibited = await actual(excess,[bema,planFee]);
+  const rejected = await action(prohibited,'Freigeben',409);
+  assert.match(rejected.error,/Heil- und Kostenplan.*kostenfrei/);
+  const privateDraft = await team('records/invoice',{...invoice,patient:own.id,items:[planFee]});
+  assert.equal((await action(privateDraft,'Freigeben')).data.status,'Freigegeben');
+  const reviewed = await actual(prohibited,[bema,halfUnit,goz,{...planFee,type:'GOZ analog',description:'Selbstständige Testleistung'}]);
   assert.equal(reviewed.data.hkpBilling.gross,reviewed.data.items.reduce((sum,item) => sum + item.amount,0));
   assert.equal(reviewed.data.amount,reviewed.data.hkpBilling.gross - 40000);
   const issued = await action(reviewed,'Freigeben');

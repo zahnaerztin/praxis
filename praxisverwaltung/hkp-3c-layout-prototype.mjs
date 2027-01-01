@@ -1,0 +1,30 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { check } from './domain.mjs';
+import { pdfPython } from './invoice-pdf.mjs';
+
+const script = fileURLToPath(new URL('./hkp-3c-layout-prototype.py',import.meta.url));
+
+// Internal geometry review only: page 1, never a contractual form.
+export function renderHkp3cLayoutPrototype({internalReview,plan,patient,practice,issue}) {
+  const h = plan?.hkp;
+  check(internalReview === true,'Das Layout-Prüfexemplar ist ausschließlich für die interne Prüfung bestimmt.',422);
+  check(h?.care === 'Regelversorgung' && patient?.details && practice && issue,
+    'Für das Layout-Prüfexemplar werden Regelversorgung und Stammdaten benötigt.',422);
+  check(Array.isArray(h.teeth) && Array.isArray(h.remarkCodes) && h.teeth.length <= 32,
+    'Ungültige Angaben für das Zahnschema.',422);
+  const teeth = h.teeth.map(row => row?.tooth);
+  check(new Set(teeth).size === teeth.length && teeth.every(tooth => /^[1-4][1-8]$/.test(tooth)),
+    'Das Zahnschema enthält ungültige oder doppelte Zahnnummern.',422);
+  check([h.hBema,h.hGoz,h.materials,plan.amount,plan.subsidy].every(value => Number.isSafeInteger(value) && value >= 0) &&
+    h.hGoz === 0 && plan.amount === h.hBema + h.materials && plan.subsidy <= plan.amount,
+    'Die Kosten für das 3c-Prüfexemplar sind unvollständig oder widersprüchlich.',422);
+  check(issue.rate == null || [60,70,75,100].includes(issue.rate),'Der Festzuschusssatz ist ungültig.',422);
+  const result = spawnSync(pdfPython(),['-I','-B',script],{input:JSON.stringify({plan,patient,practice,issue}),
+    maxBuffer:4 * 1024 * 1024,timeout:10000,windowsHide:true,env:{...process.env,SOURCE_DATE_EPOCH:'0'}});
+  const reason = result.stderr?.toString('utf8').trim();
+  check(result.status !== 2,reason || 'Die Angaben passen nicht in das Layout.',422);
+  check(result.status === 0 && result.stdout?.subarray(0,5).toString() === '%PDF-',
+    'Das Layout-Prüfexemplar konnte nicht erzeugt werden.',503);
+  return result.stdout;
+}

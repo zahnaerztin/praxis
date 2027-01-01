@@ -5732,11 +5732,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const issue = {
       date:localDay(),orderNumber:field(input.orderNumber,'Antragsnummer',30),
       clinician:field(input.clinician,'Zahnärztin oder Zahnarzt',180,true),
-      rate:hkp.subsidyBasis?.rate ?? null,
+      rate:hkp.subsidyBasis?.rate ?? (input.rate ? Number(one(input.rate,['60','70','75','100'],'Geprüfter Festzuschusssatz')) : null),
+      comparisonSubsidy:form === '3d' && input.comparisonSubsidy != null && input.comparisonSubsidy !== '' ?
+        decimal(input.comparisonSubsidy,'Geprüfter Kassenanteil für die Regelversorgung',0,9999999) : null,
     };
-    const pdf = renderHkpPatientForm({form,plan:basis.data,patient,practice,issue});
-    audit(account.id,'hkp.patient_form.preview',plan.id + ':' + basis.version);
-    sendPdfDownload(res,'HKP-Formularvorschau-' + form + '.pdf',pdf);
+    const layout = one(input.layout || 'overview',['overview','layout'],'Art der Formularvorschau');
+    const pdf = renderHkpPatientForm({form,plan:basis.data,patient,practice,issue,layout});
+    audit(account.id,'hkp.patient_form.preview',plan.id + ':' + basis.version + ':' + layout);
+    sendPdfDownload(res,'HKP-Formularvorschau-' + form + (layout === 'layout' ? '-Layoutpruefung' : '') + '.pdf',pdf);
   });
   const hkpEuro = new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'});
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/patient-information$/, clinicalRoles, async ({req,account,match}) => {

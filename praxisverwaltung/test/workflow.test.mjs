@@ -1003,6 +1003,16 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   assert.match(previewText.stdout,/KEIN AMTLICHER VORDRUCK/);
   assert.match(previewText.stdout,/450,00/);
   assert.match(previewText.stdout,/400,00/);
+  const layout = await team(previewPath,{...previewValues,version:ready.version,layout:'layout',rate:'70',comparisonSubsidy:'315,25'});
+  const layoutText = spawnSync(pdfPython(),['-I','-B','-c',
+    'import io,sys; from pypdf import PdfReader; reader=PdfReader(io.BytesIO(sys.stdin.buffer.read())); assert len(reader.pages)==1; sys.stdout.buffer.write(reader.pages[0].extract_text().encode("utf-8"))'],
+  {input:layout,encoding:'utf8'});
+  assert.equal(layoutText.status,0,layoutText.stderr);
+  assert.match(layoutText.stdout,/Feldprobe Seite 2/);
+  assert.match(layoutText.stdout,/Erwarteter Kassenanteil für die Regelversorgung\s+315\s+EUR/);
+  assert.match(layoutText.stdout,/70 %/);
+  await team(previewPath,{...previewValues,version:ready.version,layout:'layout',rate:'65'},400);
+  await portal(previewPath,{...previewValues,version:ready.version,layout:'layout'},403);
   const infoPath = path + '/patient-information';
   const values = {clinician:'Dr. Beispiel',confirmed:true,explanation:{
     treatment:'Fiktive Erläuterung zur Keramikkrone.',alternatives:'Besprochene Alternativen.',

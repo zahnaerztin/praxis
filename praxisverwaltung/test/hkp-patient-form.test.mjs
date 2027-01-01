@@ -68,12 +68,54 @@ test('comparison uses uncapped table estimate and caps it at the regular referen
   input.plan.hkp.regularReferenceAmount = 39838;
   input.plan.hkp.subsidyBasis = {amount:23903};
   let text = extracted(renderHkpPatientForm(input)).join('\n');
-  assert.match(text,/Rechnerischer Festzuschuss zum Vergleich: 239,03 EUR/);
-  assert.match(text,/Rechnerischer Eigenanteil bei Regelversorgung: 159,35 EUR/);
+  assert.match(text,/Rechnerischer Festzuschuss zum Vergleich\s+239,03 EUR\s+239 EUR/);
+  assert.match(text,/Rechnerischer Eigenanteil bei Regelversorgung\s+159,35 EUR\s+159 EUR/);
   input.plan.hkp.regularReferenceAmount = 20000;
   text = extracted(renderHkpPatientForm(input)).join('\n');
-  assert.match(text,/Rechnerischer Festzuschuss zum Vergleich: 200,00 EUR/);
-  assert.match(text,/Rechnerischer Eigenanteil bei Regelversorgung: 0,00 EUR/);
+  assert.match(text,/Rechnerischer Festzuschuss zum Vergleich\s+200,00 EUR\s+200 EUR/);
+  assert.match(text,/Rechnerischer Eigenanteil bei Regelversorgung\s+0,00 EUR\s+0 EUR/);
+});
+
+test('3d shows half-up rounding without deriving a comparison from a capped plan',() => {
+  const input = base();
+  input.plan.hkp.goz[0].amount = input.plan.hkp.hGoz = 30050;
+  input.plan.hkp.regularReferenceAmount = 80000;
+  input.plan.amount = input.plan.subsidy = 70050;
+  const preliminary = extracted(renderHkpPatientForm(input)).join('\n');
+  assert.match(preliminary,/300,50 EUR\s+301 EUR/);
+  assert.match(preliminary,/Rechnerischer Festzuschuss zum Vergleich\s+Nicht erfasst\s+Nicht erfasst/);
+  assert.match(preliminary,/Ein ungedeckelter Kassenanteil für den Vergleich fehlt/);
+  input.issue.comparisonSubsidy = 75049;
+  const checked = extracted(renderHkpPatientForm(input)).join('\n');
+  assert.match(checked,/Rechnerischer Festzuschuss zum Vergleich\s+750,49 EUR\s+750 EUR/);
+  assert.match(checked,/Geprüfter Vergleichsbetrag/);
+  input.issue.comparisonSubsidy = 80001;
+  assert.throws(() => renderHkpPatientForm(input),/100-%-Vergleichswert/);
+  input.issue.comparisonSubsidy = 80000;
+  input.plan.hkp.subsidyBasis = {amount:75049};
+  assert.throws(() => renderHkpPatientForm(input),/bereits ein Festzuschuss aus der Tabelle/);
+});
+
+test('3d page-2 proof is A4 and distinguishes costs, comparison and signature field',() => {
+  const input = {...base(),layout:'layout'};
+  input.plan.hkp.labLocation = 'München & Berlin';
+  const pdf = renderHkpPatientForm(input);
+  const pages = extracted(pdf);
+  assert.equal(pages.length,1);
+  assert.match(pages[0],/PRÜFEXEMPLAR · KEIN AMTLICHER VORDRUCK/);
+  assert.match(pages[0],/Mia Hoffmann · HKP vom 31\.12\.2026/);
+  assert.match(pages[0],/IV\. Voraussichtliche Kosten/);
+  assert.match(pages[0],/V\. Vergleich mit der Regelversorgung/);
+  assert.match(pages[0],/VI\. Erklärung der versicherten Person/);
+  assert.match(pages[0],/Herstellungsort laut Planung: München & Berlin/);
+  assert.match(pages[0],/Feld für Datum und Unterschrift im amtlichen Vordruck/);
+  assert.match(pages[0],/Vergleichswert der Regelversorgung \(100 %\)\s+398\s+EUR/);
+  const dimensions = spawnSync(pdfPython(),['-I','-c',
+    'import io,sys,json; from pypdf import PdfReader; b=PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages[0].mediabox; print(json.dumps([round(float(b.width)),round(float(b.height))]))'],{input:pdf});
+  assert.equal(dimensions.status,0,dimensions.stderr.toString());
+  assert.deepEqual(JSON.parse(dimensions.stdout),[595,842]);
+  input.plan.hkp.labLocation = 'Test 😀';
+  assert.throws(() => renderHkpPatientForm(input),/PDF-Schrift/);
 });
 
 test('long patient-facing text and many positions are retained across pages',() => {

@@ -35,9 +35,11 @@ def p(value, style=BODY):
     return Paragraph(clean(value), style)
 
 
-def euro(cents):
+def euro(cents, whole=False):
     if cents is None:
         return 'Nicht erfasst'
+    if whole:
+        return f'{(cents + 50) // 100:,}'.replace(',', '.') + ' EUR'
     return f'{cents // 100:,}'.replace(',', '.') + f',{cents % 100:02d} EUR'
 
 
@@ -99,23 +101,31 @@ def build(data):
     story.append(table([['BEMA', 'Anzahl']] + [[x['number'], x['count']] for x in h['bema']], [WIDTH - 70, 70], 1))
     if form == '3d':
         story.append(p('GOZ-Leistungen', HEAD))
-        story.append(table([['Zahn / Gebiet', 'GOZ', 'Leistungsbeschreibung', 'Anzahl', 'Betrag']] +
-                           [[', '.join(x['regions']), x['number'], x['title'], x['count'], euro(x['amount'])] for x in h['goz']],
-                           [70, 53, WIDTH - 223, 45, 55], 1))
+        story.append(table([['Zahn / Gebiet', 'GOZ', 'Leistungsbeschreibung', 'Anzahl', 'Planbetrag', 'Volle Euro']] +
+                           [[', '.join(x['regions']), x['number'], x['title'], x['count'], euro(x['amount']), euro(x['amount'], True)]
+                            for x in h['goz']], [65, 38, WIDTH - 255, 36, 61, 55], 1))
     story.append(p('Voraussichtliche Kosten', HEAD))
-    for label, amount in [('BEMA-Honorar', h['hBema']), ('GOZ-Honorar', h['hGoz']), ('Material und Labor', h['materials']),
-                          ('Gesamtkosten', plan['amount']), ('Geschätzter Festzuschuss', plan['subsidy']),
-                          ('Voraussichtlicher Eigenanteil', plan['amount'] - plan['subsidy'])]:
-        story.append(p(label + ': ' + euro(amount)))
+    cost_rows = [('BEMA-Honorar', h['hBema']), ('GOZ-Honorar', h['hGoz']), ('Material und Labor', h['materials']),
+                 ('Gesamtkosten', plan['amount']), ('Geschätzter Festzuschuss', plan['subsidy']),
+                 ('Voraussichtlicher Eigenanteil', plan['amount'] - plan['subsidy'])]
+    if form == '3d':
+        story.append(table([['Kostenposition', 'Planbetrag', 'Volle Euro']] +
+                           [[label, euro(amount), euro(amount, True)] for label, amount in cost_rows], [WIDTH - 160, 80, 80], 1))
+        story.append(p('Die Ganz-EUR-Spalte zeigt jeden Wert aus der Centberechnung einzeln kaufmännisch gerundet. '
+                       'Aus gerundeten Einzelwerten können sich Rundungsdifferenzen ergeben.', SMALL))
+    else:
+        story.extend(p(label + ': ' + euro(amount)) for label, amount in cost_rows)
     rate = issue.get('rate')
     story.append(p('Festzuschuss-Satz: ' + (str(rate) + ' %' if rate is not None else 'Nicht erfasst')))
     if form == '3d':
-        comparison = h['regularReferenceAmount']
-        estimate = (h.get('subsidyBasis') or {}).get('amount')
-        funding = min(comparison, estimate if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate >= 0 else plan['subsidy'])
-        story += [p('Vergleichswert Regelversorgung (100 %): ' + euro(comparison)),
-                  p('Rechnerischer Festzuschuss zum Vergleich: ' + euro(funding)),
-                  p('Rechnerischer Eigenanteil bei Regelversorgung: ' + euro(comparison - funding))]
+        comparison = data['comparison']
+        story.append(p('Vergleich mit der Regelversorgung', HEAD))
+        comparison_rows = [('Vergleichswert Regelversorgung (100 %)', comparison['cost']),
+                           ('Rechnerischer Festzuschuss zum Vergleich', comparison['subsidy']),
+                           ('Rechnerischer Eigenanteil bei Regelversorgung', comparison['share'])]
+        story.append(table([['Vergleichsposition', 'Centbetrag', 'Volle Euro']] +
+                           [[label, euro(amount), euro(amount, True)] for label, amount in comparison_rows], [WIDTH - 160, 80, 80], 1))
+        story.append(p(comparison['basis'], SMALL))
     extra = h.get('additionalDetails') or {}
     story += [p('Weitere Angaben', HEAD), p('Kennzeichen: ' + (', '.join(extra.get('codes', [])) or 'Keine erfasst')),
               p('Alter Oberkiefer: ' + str(missing(extra.get('upperAge')))),

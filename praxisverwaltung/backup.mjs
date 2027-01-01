@@ -857,6 +857,19 @@ function summary(db) {
     assert(Buffer.from(content.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(content).digest('hex') === digest,
       'Ein geprüfter Vordruck 3e ist beschädigt.');
   }
+  const hkpInformationOriginals = db.prepare(`WITH originals AS (
+      SELECT DISTINCT r.patient,json_extract(v.data,'$.copy') AS copy,json_extract(v.data,'$.hkpCopyEvidence.id') AS file,
+        json_extract(v.data,'$.hkpCopyEvidence.version') AS version,json_extract(v.data,'$.hkpCopyEvidence.digest') AS digest
+      FROM revisions v JOIN records r ON r.id=v.record
+      WHERE r.kind='patientinfo' AND json_type(v.data,'$.hkpCopyEvidence')='object'
+    ) SELECT o.patient,o.copy,o.digest,f.id,f.patient AS filePatient,f.kind AS fileKind,s.record AS fileVersion,a.content
+    FROM originals o LEFT JOIN records f ON f.id=o.file
+    LEFT JOIN revisions s ON s.record=f.id AND s.version=o.version LEFT JOIN attachments a ON a.record=f.id`);
+  for (const {patient,filePatient,fileKind,fileVersion,content,digest,copy,id} of hkpInformationOriginals.iterate()) {
+    assert(fileKind === 'attachment' && patient === filePatient && fileVersion && copy === id && content &&
+      createHash('sha256').update(content).digest('hex') === digest,
+      'Ein Originalformular zu einer HKP-Besprechungsunterlage fehlt oder ist beschädigt.');
+  }
   const invalidHkpAbort = db.prepare(`SELECT r.id FROM records r JOIN revisions a ON a.record=r.id
     LEFT JOIN records p ON p.id=json_extract(a.data,'$.plan.id')
     LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(a.data,'$.plan.version')

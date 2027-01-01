@@ -1841,6 +1841,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       citeHkpAttachment(signedFile.id,signedFile.digest,[...entry.versions.map(({version}) => ({record:entry.id,version})),
         {record:plan.id,version:plan.version},{record:plan.id,version:acceptedVersion}]);
     }
+    for (const entry of data.entries.filter(entry => entry.kind === 'patientinfo')) {
+      for (const {version,data:revision} of entry.versions) {
+        if (!revision.hkpCopyEvidence) continue;
+        const {id,digest} = revision.hkpCopyEvidence;
+        const source = revision.hkpSource;
+        citeHkpAttachment(id,digest,[{record:entry.id,version},{record:source.id,version:source.version}]);
+      }
+    }
     for (const entry of data.entries.filter(entry => entry.kind === 'plan')) {
       for (const revision of entry.versions) {
         const continuation = revision.data.hkp?.continuation;
@@ -1863,6 +1871,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           const version = original.version;
           citation.references.set(entry.id + ':' + version,{record:entry.id,version});
           files.push({...original,digest:citation.digest,references:[...citation.references.values()]});
+          hkpAttachments.delete(entry.id);
         } else files.push(original);
       }
       const current = entry.versions.at(-1)?.data;
@@ -1934,6 +1943,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         files.push({...file(folder + '/Bescheinigung-' + entry.id + '.xml',label,reference.record,table,'xml','id=?',[entry.id],true),...reference});
       }
     }
+    check(hkpAttachments.size === 0,'Eine verknüpfte HKP-Originaldatei fehlt in der Akte.',503);
     return files;
   }
   let activeArchiveDownloads = 0;
@@ -4268,6 +4278,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           check(isCurrentHkpInformation(row),'Erstellen Sie eine Besprechungsunterlage zur aktuellen besprochenen Planfassung.',409);
           check(get('SELECT 1 FROM patientinfo_handouts WHERE record=? AND version=?',row.id,row.version),
             'Die Besprechungsunterlage muss vor der Veröffentlichung als PDF festgeschrieben sein.',409);
+          if (row.data.hkpCopyEvidence) verifyHkpOriginalPdf(row.patient,row.data.hkpCopyEvidence);
         }
         if (row.data.psiSource) {
           const source = readRecord(row.data.psiSource.id);
@@ -5372,9 +5383,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Diese Fassung ist nicht mehr verfügbar. Öffnen Sie die Unterlage erneut.',409);
     const snapshot = patientInfoRevision(row,version);
     check(snapshot.data.copy,'Zu dieser Fassung gehört kein PDF.',404);
-    const file = patientAttachment(row.patient,snapshot.data.copy);
-    audit(account.id,'patientinfo.copy.download',row.id + ':' + version);
-    sendAttachment(res,file);
+    const proof = snapshot.data.hkpCopyEvidence;
+    if (proof) {
+      check(snapshot.data.copy === proof.id,'Die archivierte HKP-Formularfassung stimmt nicht mit dem Nachweis überein.',503);
+      const {file,bytes} = verifyHkpOriginalPdf(row.patient,proof,503);
+      audit(account.id,'patientinfo.copy.download',row.id + ':' + version);
+      sendPdfDownload(res,file.data.filename,bytes);
+    } else {
+      const file = patientAttachment(row.patient,snapshot.data.copy);
+      audit(account.id,'patientinfo.copy.download',row.id + ':' + version);
+      sendAttachment(res,file);
+    }
   });
 
   function invoiceRecord(account,id) {
@@ -5928,11 +5947,31 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return {id:file.id,version:file.version,digest:sha(bytes),pages};
     } finally { activeDocumentChecks--; }
   }
-  function verifyHkpOriginalPdf(patient,checked) {
-    const file = patientAttachment(patient,checked.id);
-    const bytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
-    check(file.version === checked.version && bytes && sha(bytes) === checked.digest,
-      'Die PDF-Datei wurde zwischenzeitlich geändert.',409);
+  function verifyHkpOriginalPdf(patient,checked,status=409) {
+    const file = readRecord(checked.id);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',checked.id)?.content;
+    check(file?.kind === 'attachment' && file.patient === patient && file.version === checked.version && bytes && sha(bytes) === checked.digest,
+      status === 503 ? 'Das archivierte HKP-Originalformular stimmt nicht mit dem Nachweis überein.' :
+        'Die PDF-Datei wurde zwischenzeitlich geändert.',status);
+    return {file,bytes};
+  }
+  function verifyHkpFormAssignment(plan,basis,proof) {
+    const assigned = all(`SELECT DISTINCT file,digest FROM (
+      SELECT json_extract(v.data,'$.signedFile.id') AS file,json_extract(v.data,'$.signedFile.digest') AS digest,
+        json_extract(v.data,'$.plan.id') AS plan,json_extract(v.data,'$.plan.version') AS version
+      FROM records r JOIN revisions v ON v.record=r.id WHERE r.patient=? AND r.kind='hkpform'
+      UNION ALL
+      SELECT json_extract(v.data,'$.copy'),json_extract(v.data,'$.hkpCopyEvidence.digest'),
+        json_extract(v.data,'$.hkpSource.id'),json_extract(v.data,'$.hkpSource.version')
+      FROM records r JOIN revisions v ON v.record=r.id WHERE r.patient=? AND r.kind='patientinfo'
+    ) WHERE file<>'' AND plan IS NOT NULL AND (plan<>? OR version<>?)`,plan.patient,plan.patient,plan.id,basis.version);
+    const sameFile = assigned.some(({file,digest}) => {
+      if (file === proof.id || digest === proof.digest) return true;
+      if (digest) return false;
+      const content = get('SELECT content FROM attachments WHERE record=?',file)?.content;
+      return content && sha(content) === proof.digest;
+    });
+    check(!sameFile,'Dieses PDF gehört bereits zu einer anderen besprochenen HKP-Fassung.',409);
   }
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/form-evidence$/, clinicalRoles, ({account,match}) => {
     const plan = hkpInformationPlan(account,match[1]);
@@ -5956,11 +5995,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const history = hkpFormEvidenceRows(plan);
       check(!history.some(row => row.data.acceptedVersion === plan.version && row.data.status === 'Dokumentiert'),
         'Für diese Fassung ist bereits ein unterschriebenes Formular dokumentiert.',409);
-      check(!get(`SELECT 1 FROM current_records WHERE kind='hkpform' AND patient=?
-        AND (json_extract(data,'$.signedFile.id')=? OR json_extract(data,'$.signedFile.digest')=?)
-        AND (json_extract(data,'$.plan.id')<>? OR json_extract(data,'$.plan.version')<>?) LIMIT 1`,
-      plan.patient,attachment,signedFile.digest,plan.id,basis.version),'Diese Datei ist bereits mit einer anderen HKP-Fassung verbunden.',409);
       verifyHkpOriginalPdf(plan.patient,signedFile);
+      verifyHkpFormAssignment(plan,basis,signedFile);
       const evidence = saveRecord('hkpform',plan.patient,{title:'Unterschriebene Patienteninformation · Formular ' + form,
         status:'Dokumentiert',date,signer,representative,form,plan:{id:plan.id,version:basis.version},acceptedVersion:plan.version,
         signedFile},account.id);
@@ -5996,10 +6032,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/form-evidence\/([0-9a-f-]+)\/pdf$/, clinicalRoles, ({res,account,match}) => {
     const evidence = hkpFormEvidence(hkpInformationPlan(account,match[1]),match[2]);
-    const file = patientAttachment(evidence.patient,evidence.data.signedFile.id);
-    const bytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
-    check(file.version === evidence.data.signedFile.version && bytes && sha(bytes) === evidence.data.signedFile.digest,
-      'Die gespeicherte Fassung des Formulars stimmt nicht mit dem Nachweis überein.',503);
+    const {file,bytes} = verifyHkpOriginalPdf(evidence.patient,evidence.data.signedFile,503);
     audit(account.id,'hkp.form-evidence.download',evidence.id);
     sendPdfDownload(res,file.data.filename,bytes);
   });
@@ -6801,9 +6834,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
       const basis = hkpDiscussionBasis(plan);
       check(basis,'Für die Besprechungsunterlage wird eine aktuell besprochene Planfassung benötigt.',409);
-      if (checkedCopy) verifyHkpOriginalPdf(plan.patient,checkedCopy);
+      if (checkedCopy) {
+        verifyHkpOriginalPdf(plan.patient,checkedCopy);
+        verifyHkpFormAssignment(plan,basis,checkedCopy);
+      }
       const previous = hkpInformationRows(plan).find(row => row.data.hkpSource.version === basis.version);
-      if (previous && JSON.stringify(previous.data.hkpSupplement) === JSON.stringify(hkpSupplement) && previous.data.copy === copy) return previous;
+      if (checkedCopy && previous?.data.hkpCopyEvidence?.id === copy) verifyHkpOriginalPdf(plan.patient,previous.data.hkpCopyEvidence);
+      if (previous && JSON.stringify(previous.data.hkpSupplement) === JSON.stringify(hkpSupplement) && previous.data.copy === copy &&
+        (!checkedCopy || previous.data.hkpCopyEvidence)) return previous;
       check(!previous || input.informationVersion === previous.version,
         'Die Besprechungsunterlage wurde zwischenzeitlich geändert.',409);
       const {amount,subsidy,hkp,date} = basis.data;
@@ -6830,6 +6868,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       preparePatientInfo(data,plan.patient,previous);
       const saved = saveRecord('patientinfo',plan.patient,{
         ...data,hkpSource:{id:plan.id,version:basis.version,title:basis.data.title,form},hkpSupplement,
+        ...(checkedCopy ? {hkpCopyEvidence:checkedCopy} : {}),
         ...(previous ? {correction:field(input.reason,'Grund der Berichtigung',1000,true)} : {}),
       },account.id,previous);
       persistPatientHandout(saved,account);

@@ -4,6 +4,7 @@ import {createServer} from 'node:net';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {unzipSync} from 'fflate';
 import {saveBackup} from '../backup.mjs';
@@ -43,10 +44,13 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
   const people = await call('patients');
   const patient = people.find(person => person.name === 'Mia Hoffmann');
   const other = people.find(person => person.name === 'Jonas Klein');
-  const generated = spawnSync(pdfPython(),['-I','-B','-c',
-    'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72,700,"Synthetic form"); p.save()']);
-  assert.equal(generated.status,0,generated.stderr.toString());
-  const pdf = generated.stdout;
+  function formPdf(label) {
+    const generated = spawnSync(pdfPython(),['-I','-B','-c',
+      'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72,700,sys.argv[1]); p.save()',label]);
+    assert.equal(generated.status,0,generated.stderr.toString());
+    return generated.stdout;
+  }
+  const pdf = formPdf('Synthetic form');
   const upload = (person,content=pdf) => call('records/attachment',{patient:person.id,title:'Fiktives unterschriebenes Formular',
     filename:'nachweis.pdf',content:content.toString('base64')});
   const [file,foreign,damaged] = await Promise.all([upload(patient),upload(other),
@@ -91,6 +95,28 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
   assert.equal(first.data.acceptedVersion,accepted.version);
   assert.equal(first.data.signedFile.version,file.version);
   assert.equal(first.data.signedFile.pages,1);
+  const informationPath = 'hkp/' + plan.id + '/patient-information';
+  const informationInput = {version:accepted.version,clinician:'Test',confirmed:true,copyReviewed:true,
+    explanation:{treatment:'Fiktive Versorgung',alternatives:'Fiktive Alternativen',risks:'Fiktive Risiken',aftercare:'Fiktive Nachsorge'}};
+  const firstHandout = await call(informationPath,{...informationInput,copy:file.id});
+  assert.deepEqual(firstHandout.data.hkpCopyEvidence,first.data.signedFile);
+  const legacy = new DatabaseSync(database);
+  try {
+    legacy.exec('DROP TRIGGER revision_no_update');
+    legacy.prepare("UPDATE revisions SET data=json_remove(data,'$.hkpCopyEvidence') WHERE record=? AND version=?")
+      .run(firstHandout.id,firstHandout.version);
+    legacy.exec("CREATE TRIGGER revision_no_update BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'revision is append-only'); END");
+  } finally { legacy.close(); }
+  await call(informationPath,{...informationInput,copy:file.id},409);
+  const handout = await call(informationPath,{...informationInput,copy:file.id,informationVersion:firstHandout.version,
+    reason:'Vorhandenes Original erneut geprüft'});
+  assert.equal(handout.version,firstHandout.version+1);
+  assert.deepEqual(handout.data.hkpCopyEvidence,first.data.signedFile);
+  assert.equal((await call(informationPath,{...informationInput,copy:file.id})).version,handout.version);
+  const otherBytes = formPdf('Alternative synthetic form');
+  const supplementFile = await upload(patient,otherBytes);
+  const handoutCorrection = await call(informationPath,{...informationInput,copy:supplementFile.id,
+    informationVersion:handout.version,reason:'Originalformular berichtigt'});
   assert.equal((await call('records/' + plan.id)).version,accepted.version);
   await call('records/' + first.id,{version:first.version},409,team,'PUT');
   await call(evidencePath,signedInput,409);
@@ -114,9 +140,13 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
   const againDiscussed = await call(action,{version:revised.version,action:'discuss',date,confirmed:true});
   const againAccepted = await call(action,{version:againDiscussed.version,action:'accept',date,confirmed:true,reference:'Neue Zustimmung'});
   const thirdCopy = await upload(patient);
+  const duplicateSupplement = await upload(patient,otherBytes);
   await call(evidencePath,{...signedInput,version:againAccepted.version},409);
   await call(evidencePath,{...signedInput,attachment:duplicate.id,version:againAccepted.version},409);
   await call(evidencePath,{...signedInput,attachment:thirdCopy.id,version:againAccepted.version},409);
+  await call(evidencePath,{...signedInput,attachment:duplicateSupplement.id,version:againAccepted.version},409);
+  await call(informationPath,{...informationInput,copy:thirdCopy.id,version:againAccepted.version},409);
+  await call(informationPath,{...informationInput,copy:duplicateSupplement.id,version:againAccepted.version},409);
   await call(evidencePath + '/' + corrected.id,{...handoff,version:corrected.version},409);
   const otherPlan = await call('records/plan',{...planInput,patient:other.id});
   const otherAction = 'hkp/' + otherPlan.id + '/action';
@@ -134,5 +164,20 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
   assert.ok(original.references.some(reference => reference.record === plan.id && reference.version === accepted.version));
   assert.deepEqual(original.references.filter(reference => reference.record === first.id).map(reference => reference.version),
     [first.version,handed.version,revoked.version]);
+  assert.ok(original.references.some(reference => reference.record === handout.id && reference.version === handout.version));
+  const correctedCopy = manifest.files.find(item => item.record === supplementFile.id);
+  assert.ok(correctedCopy.references.some(reference => reference.record === handout.id && reference.version === handoutCorrection.version));
+  const copyPath = 'education/' + handout.id + '/copy/' + handoutCorrection.version;
+  assert.deepEqual(await call(copyPath),otherBytes);
+  const tamper = new DatabaseSync(database);
+  try {
+    const replace = tamper.prepare('UPDATE attachments SET content=? WHERE record=?');
+    const changed = Buffer.from(otherBytes);
+    changed[changed.length - 1] ^= 1;
+    replace.run(changed,supplementFile.id);
+    await call(copyPath,undefined,503);
+    await assert.rejects(saveBackup(database,join(directory,'damaged-backup.sqlite')),/Originalformular zu einer HKP-Besprechungsunterlage/);
+    replace.run(otherBytes,supplementFile.id);
+  } finally { tamper.close(); }
   await saveBackup(database,join(directory,'backup.sqlite'));
 });

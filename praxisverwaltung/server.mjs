@@ -18,6 +18,7 @@ import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
 import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzKbApplication,readEbzParApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
+import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { bemaCatalog,gkvCase,gkvService,coverageIssues,duplicateKey,quarterId,quarterOf,
   isPsiService,psiQuarterConflict,nextPsiQuarter } from './bema.mjs';
 import { gkvSubmissionActions,gkvSubmissionState } from './gkv-submission-history.mjs';
@@ -1645,6 +1646,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const ebzParInputs = all(`SELECT i.export,i.ait FROM ebz_par_inputs i JOIN ebz_exports e ON e.id=i.export
       JOIN records r ON r.id=e.plan WHERE r.patient=? ORDER BY e.created,e.id`,patient.id)
       .map(row => ({...row,ait:JSON.parse(row.ait)}));
+    const cptOrigins = all(cptOriginLinks + ` JOIN ebz_exports e ON e.id=c.notice JOIN records r ON r.id=e.plan
+      WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
     const eebDocuments = all(`SELECT e.id,e.imported_at,e.data,a.name AS imported_by FROM eeb_test_documents e
       JOIN accounts a ON a.id=e.actor WHERE e.patient=? ORDER BY e.imported_at,e.id`,patient.id)
       .map(row => ({...parseRecord(row),download:'/api/eeb/tests/' + row.id + '/download'}));
@@ -1712,7 +1715,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       JOIN accounts a ON a.id=p.actor LEFT JOIN accounts w ON w.id=p.withdrawn_by
       WHERE r.patient=? ORDER BY p.requested_at,p.id`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
-      ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,
+      ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -5118,7 +5121,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Zugehöriger Testbefund nicht gefunden.',404);
     audit(account.id,'ebz.test-applications.read',row.id);
     const parState = row.kind === 'parstatus' && row.data.type === 'Erstbefund' ? parTestState(row.id) : null;
-    return all(`SELECT e.id,e.plan_version,e.order_number,e.simulated_date,
+    return all(`SELECT e.id,e.plan_version,e.order_number,e.simulated_date,e.message_type,
       (SELECT h.original_export FROM ebz_hkp_extensions h WHERE h.notice=e.id) AS original_hkp_export,
       (SELECT r.message FROM ebz_test_replies r WHERE r.export=e.id AND r.kind='ANW'
         ORDER BY json_extract(r.message,'$.date') DESC,json_extract(r.message,'$.time') DESC,r.imported_at DESC,r.id DESC LIMIT 1) AS response,
@@ -8084,7 +8087,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   const ebzSummary = `SELECT e.id,e.plan,e.plan_version,e.order_number,e.schema_version,e.created,e.simulated_date,r.kind AS source_kind,
       EXISTS (SELECT 1 FROM ebz_hkp_extensions h WHERE h.notice=e.id) AS hkp_extension,
-      substr(e.order_number,14,2) AS area,
+      substr(e.order_number,14,2) AS area,e.message_type,
       p.name AS patient, json_extract(v.data,'$.title') AS title,
       (SELECT count(*) FROM ebz_test_replies t WHERE t.export=e.id) AS reply_count,
       (SELECT count(*) FROM ebz_test_dispatches d WHERE d.export=e.id AND d.revoked_at IS NULL) AS dispatch_count
@@ -8237,7 +8240,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         AND (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id AND d.revoked_at IS NULL)
           OR EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id)) LIMIT 1`,caseId,excludedId,area);
   }
-  function ebzCaseTestHistory(caseId,area,excludedId = '') {
+  function ebzCaseTestHistory(caseId,messageType,excludedId = '') {
     return all(`SELECT e.id,e.simulated_date,d.id AS dispatch,d.simulated_date AS dispatch_date,
       (EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id AND r.kind='FEH'
         AND json_extract(r.message,'$.dispatchId')=d.id)
@@ -8246,11 +8249,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM ebz_exports e LEFT JOIN ebz_test_dispatches d ON d.id=(
         SELECT id FROM ebz_test_dispatches WHERE export=e.id AND revoked_at IS NULL
         ORDER BY simulated_date DESC,rowid DESC LIMIT 1)
-      WHERE e.plan=? AND substr(e.order_number,14,2)=? AND e.id<>? ORDER BY e.rowid DESC`,caseId,area,excludedId)
+      WHERE e.plan=? AND e.message_type=? AND e.id<>? ORDER BY e.rowid DESC`,caseId,messageType,excludedId)
       .map(entry => ({...entry,answer:latestTestAnswer(entry.id)}));
   }
   function ebzKbPredecessor(caseId,area,excludedId = '') {
-    for (const {answer,...entry} of ebzCaseTestHistory(caseId,area,excludedId)) {
+    for (const {answer,...entry} of ebzCaseTestHistory(caseId,area === 'KG' ? 'KGL' : 'KBR',excludedId)) {
       if (area === 'KG') {
         if (answer?.outcome === 'Genehmigt') return {...entry,approval:answer.id,effective:answer.decided};
         if (answer?.outcome === 'Genehmigung beendet' || answer?.outcome === 'Fehlende Versicherung' ||
@@ -8487,10 +8490,122 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       JOIN ebz_test_replies r ON r.export=m.amendment AND r.kind='ANW'
       WHERE e.plan=? AND json_extract(r.message,'$.outcome')='Genehmigt' LIMIT 1`,source));
   }
+  const cptOriginLinks = `SELECT c.*,o.order_number AS original_order_number
+    FROM ebz_cpt_origins c LEFT JOIN ebz_exports o ON o.id=c.original_export`;
+  function cptAssessment(account,id) {
+    const source = recordAccess(account,id);
+    check(source.kind === 'parstatus' && source.data.type === 'Befundevaluation',
+      'Wählen Sie die Befundevaluation nach der antiinfektiösen Therapie.',404);
+    let node = source;
+    while (node.data.baselineId) {
+      const {baselineId,baselineVersion} = node.data;
+      node = parseRecord(get(`SELECT r.id,r.kind,r.patient,v.version,v.data FROM records r JOIN revisions v ON v.record=r.id
+        WHERE r.id=? AND v.version=?`,baselineId,baselineVersion));
+      check(node?.kind === 'parstatus' && node.patient === source.patient,
+        'Zur Befundevaluation fehlt ein zugehöriger Vergleichsbefund.',409);
+      if (node.data.type === 'Erstbefund') return {source,baseline:node};
+    }
+    throw new Problem(409,'Ordnen Sie der Befundevaluation einen Vergleichsbefund aus derselben PAR-Behandlungsstrecke zu.');
+  }
+  function cptParBasis(baseline) {
+    for (const {id,answer} of ebzCaseTestHistory(baseline,'PAR')) {
+      if (answer?.outcome === 'Genehmigt') return {id,approval:answer.id,effective:answer.decided};
+      if (answer?.outcome === 'Genehmigung beendet' || answer?.outcome === 'Fehlende Versicherung') return null;
+    }
+    return null;
+  }
+  function cptPaperBlocked(baseline) {
+    return ebzCaseTestHistory(baseline,'PAR').some(entry => entry.answer || (entry.dispatch && !entry.technical_rejection));
+  }
+  function cptArtifactContent(xml) {
+    return xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')
+      .replace(/<mit:Mitteilungsnummer>[^<]+<\/mit:Mitteilungsnummer>/,'');
+  }
+  route('GET', /^\/api\/ebz\/cpt\/([0-9a-f-]+)\/origins$/, clinicalRoles, ({account,match}) => {
+    const {source,baseline} = cptAssessment(account,match[1]);
+    const basis = cptParBasis(baseline.id);
+    const paperBlocked = cptPaperBlocked(baseline.id);
+    const applications = [];
+    if (basis) {
+      const entry = get('SELECT order_number,plan_version,xml FROM ebz_exports WHERE id=?',basis.id);
+      const snapshot = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',baseline.id,entry.plan_version));
+      applications.push({exportId:basis.id,record:baseline.id,version:entry.plan_version,orderNumber:entry.order_number,
+        title:snapshot.data.title,grade:snapshot.data.grade,issued:readEbzTestExportHeader(entry.xml).issued,approvedDate:basis.effective});
+    }
+    const paper = paperBlocked ? [] : [{id:baseline.id,version:baseline.version,title:baseline.data.title,
+      grade:baseline.data.grade,date:baseline.data.date}];
+    audit(account.id,'ebz.cpt.origins.read',source.id);
+    return {applications,paper,paperBlocked};
+  });
+  route('POST', /^\/api\/ebz\/cpt\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.aitCompleted === true && input.assessmentConfirmed === true,
+      'Bestätigen Sie den Abschluss der AIT und die dokumentierte Entscheidung zur CPT nach der BEV a.');
+    check(input.referral !== '1' || input.referralDocuments === true,
+      'Bestätigen Sie die schriftliche Überweisung und die zugehörigen Befunde.');
+    const eventDate = day(input.eventDate,'Datum der CPT oder Überweisung');
+    const issueDate = day(input.issueDate,'Ausstellungsdatum der CPT-Testmitteilung');
+    const originType = one(input.originType,['electronic','paper'],'Art des ursprünglichen PAR-Plans');
+    const originId = field(input.originId,'Ursprünglicher PAR-Plan',36,true);
+    return transaction(db,() => {
+      const {source,baseline} = cptAssessment(account,match[1]);
+      check(source.version === input.version,'Der Befundstand hat sich geändert. Öffnen Sie die Akte erneut.',409);
+      check(eventDate >= source.data.date,'Die CPT oder Überweisung liegt vor der zugehörigen Befundevaluation.',422);
+      const practice = profile();
+      const patient = readPatient(source.patient);
+      let original;
+      let evidence = null;
+      let approval = null;
+      let originalVersion = baseline.version;
+      let originalExport = null;
+      if (originType === 'electronic') {
+        const entry = get("SELECT plan_version,xml FROM ebz_exports WHERE id=? AND plan=? AND message_type='PAR'",originId,baseline.id);
+        check(entry,'Wählen Sie einen PAR-Testantrag aus der Behandlungsstrecke dieser Befundevaluation.',404);
+        const basis = cptParBasis(baseline.id);
+        check(basis?.id === originId,'Wählen Sie den zuletzt wirksam genehmigten PAR-Testantrag.',409);
+        original = readEbzParApplication(entry.xml);
+        check(basis.effective <= eventDate && basis.effective <= issueDate,
+          'Die CPT oder die Testmitteilung liegt vor der Genehmigung des Bezugsplans.',422);
+        check(String(practice.street || '').trim() === original.parties.provider.Strasse_und_Hausnummer,
+          'Die Praxisanschrift stimmt nicht mit dem genehmigten PAR-Testantrag überein.',409);
+        originalVersion = entry.plan_version;
+        originalExport = originId;
+        approval = basis.approval;
+      } else {
+        check(originId === baseline.id,'Wählen Sie den zugehörigen PAR-Erstbefund als Papieraltfall.',404);
+        check(input.originVersion === baseline.version,'Wählen Sie die zugeordnete Fassung des PAR-Erstbefunds.',409);
+        check(!cptPaperBlocked(baseline.id),'Zu diesem Erstbefund gibt es einen elektronischen PAR-Testvorgang.',409);
+        const issued = day(input.paperIssueDate,'Ausstellungsdatum des ursprünglichen Papierplans');
+        check(issued >= baseline.data.date && issued <= source.data.date,
+          'Das Ausstellungsdatum des Papierplans muss zwischen Erstbefund und Befundevaluation liegen.',422);
+        evidence = field(input.paperEvidence,'Nachweis des genehmigten fiktiven Papieraltfalls',1500,true);
+        original = {issued,orderNumber:'',parties:null};
+      }
+      const artifact = buildEbzTestCpt({source,patient,practice,input,original});
+      const content = cptArtifactContent(artifact.xml);
+      const notices = all(`SELECT e.id,e.plan_version,e.order_number,e.schema_version,e.xml,c.paper_evidence,c.approval_reply
+        FROM ebz_cpt_origins c JOIN ebz_exports e ON e.id=c.notice
+        WHERE e.plan=? AND c.event_date=? AND c.referral=? ORDER BY e.rowid DESC`,source.id,eventDate,Number(input.referral));
+      const history = ebzCaseTestHistory(source.id,'MIT');
+      const failed = new Set(history.filter(entry => entry.technical_rejection && !entry.answer).map(entry => entry.id));
+      const same = notices.find(entry => entry.plan_version === source.version && entry.paper_evidence === evidence &&
+        entry.approval_reply === approval && !failed.has(entry.id) && cptArtifactContent(entry.xml) === content);
+      if (same) return {id:same.id,orderNumber:same.order_number,schema:same.schema_version,existing:true};
+      check(!notices.some(notice => history.some(entry => entry.id === notice.id &&
+        (entry.answer || (entry.dispatch && !entry.technical_rejection)))),
+      'Zu diesem Termin wurde bereits eine CPT-Testmitteilung übergeben. Prüfen Sie deren Nachweis und Rückmeldungen.',409);
+      const id = saveEbzArtifact(source,account,artifact);
+      run(`INSERT INTO ebz_cpt_origins
+        (notice,original_record,original_version,original_export,approval_reply,original_issued,paper_evidence,event_date,referral)
+        VALUES (?,?,?,?,?,?,?,?,?)`,id,baseline.id,originalVersion,originalExport,approval,original.issued,evidence,eventDate,Number(input.referral));
+      audit(account.id,'ebz.cpt.create',id);
+      return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
+    });
+  });
   function parTestState(source,excludedId = '') {
     const failed = new Set();
     let retryDate = '';
-    for (const {id,answer,dispatch,technical_rejection,simulated_date} of ebzCaseTestHistory(source,'PA',excludedId)) {
+    for (const {id,answer,dispatch,technical_rejection,simulated_date} of ebzCaseTestHistory(source,'PAR',excludedId)) {
       if (answer?.outcome === 'Genehmigt') return {blocked:true,basis:{id,approval:answer.id,effective:answer.decided},failed,retryDate};
       if (answer?.outcome === 'Abgelehnt' || (!answer && technical_rejection)) {
         failed.add(id);
@@ -8521,7 +8636,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(source.kind === 'parstatus' && source.data.type === 'Erstbefund','PAR-Erstbefund nicht gefunden.',404);
       check(source.version === input.version,'Der Befundstand hat sich geändert. Öffnen Sie die Akte erneut.',409);
       const previous = get(`SELECT xml,plan_version FROM ebz_exports
-        WHERE id=? AND plan=? AND substr(order_number,14,2)='PA'`,originalId,source.id);
+        WHERE id=? AND plan=? AND message_type='PAR'`,originalId,source.id);
       check(previous,'Der Bezugsdatensatz gehört nicht zu diesem PAR-Erstbefund.',404);
       const original = readEbzParApplication(previous.xml);
       const practice = profile();
@@ -8556,7 +8671,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const id = field(input.originId,'Ursprünglicher PAR-Befund oder Testantrag',36,true);
     if (mode === 'electronic') {
       const exported = get(`SELECT e.* FROM ebz_exports e JOIN records r ON r.id=e.plan
-        WHERE e.id=? AND r.patient=? AND r.kind='parstatus' AND substr(e.order_number,14,2)='PA'`,id,source.patient);
+        WHERE e.id=? AND r.patient=? AND r.kind='parstatus' AND e.message_type='PAR'`,id,source.patient);
       check(exported,'Wählen Sie einen PAR-Testantrag derselben Akte.',404);
       return parTestOrigin(exported);
     }
@@ -8576,7 +8691,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const source = recordAccess(account,match[1]);
     check(source.kind === 'parstatus' && source.data.type === 'UPT','UPT-Erhebung nicht gefunden.',404);
     const applications = all(`SELECT e.* FROM ebz_exports e JOIN records r ON r.id=e.plan
-      WHERE r.patient=? AND r.kind='parstatus' AND substr(e.order_number,14,2)='PA' ORDER BY e.simulated_date DESC,e.rowid DESC`,source.patient)
+      WHERE r.patient=? AND r.kind='parstatus' AND e.message_type='PAR' ORDER BY e.simulated_date DESC,e.rowid DESC`,source.patient)
       .filter(entry => latestTestAnswer(entry.id)?.outcome === 'Genehmigt');
     const paper = all(`SELECT id,version,data FROM current_records WHERE patient=? AND kind='parstatus'
       AND json_extract(data,'$.type')='Erstbefund' ORDER BY json_extract(data,'$.date') DESC,id`,source.patient)
@@ -8605,7 +8720,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const kbBasis = kbCase ? ebzKbPredecessor(entry.plan,entry.area) : null;
     const kbAmendmentDate = kbBasis?.id === entry.id ? kbBasis.effective : null;
     const kbInput = kbCase ? readEbzKbApplication(get('SELECT xml FROM ebz_exports WHERE id=?',entry.id).xml).input : null;
-    const parCase = entry.area === 'PA';
+    const parCase = entry.message_type === 'PAR';
     const parAmendment = parCase ? get(ebzParAmendmentLinks + ' WHERE m.amendment=?',entry.id) || null : null;
     const parBasis = parCase ? parTestState(entry.plan).basis : null;
     const parAmendmentDate = parBasis?.id === entry.id ? parBasis.effective : null;
@@ -8620,12 +8735,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const canExtendHkp = Boolean(hkpAnswer) && currentHkp?.version === entry.plan_version && currentHkp.data.status === 'Angenommen';
     const origin = get(`SELECT u.*,e.order_number AS original_order_number
       FROM ebz_upt_origin u LEFT JOIN ebz_exports e ON e.id=u.original_export WHERE u.extension=?`,entry.id);
-    const originSnapshot = origin ? parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',
-      origin.original_record,origin.original_version)) : null;
+    const cptOrigin = entry.message_type === 'MIT' && entry.area === 'PA' ?
+      get(cptOriginLinks + ' WHERE c.notice=?',entry.id) : null;
+    const sourceOrigin = cptOrigin || origin;
+    const originSnapshot = sourceOrigin ? parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',
+      sourceOrigin.original_record,sourceOrigin.original_version)) : null;
     audit(account.id,'ebz.history.read',entry.id);
     return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,
       kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
+      cptOrigin:cptOrigin || null,
       hkpApprovalDate:canExtendHkp ? hkpAnswer.decided : null,
       hkpExpiryDate:canExtendHkp ? hkpApprovalEnd({noticeDate:hkpAnswer.decided}) : null,origin:origin || null,originSnapshot};
   });
@@ -8636,7 +8755,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const date = day(input.date,'Simuliertes Versanddatum');
     const reference = field(input.reference,'Nachweis aus der Testumgebung',1000,true);
     return transaction(db, () => {
-      const request = get('SELECT id,plan,xml,simulated_date,substr(order_number,14,2) AS area FROM ebz_exports WHERE id=?',match[1]);
+      const request = get('SELECT id,plan,xml,simulated_date,message_type,substr(order_number,14,2) AS area FROM ebz_exports WHERE id=?',match[1]);
       check(request,'EBZ-Testantrag nicht gefunden.',404);
       check(!withdrawnTherapyExport(request.id),'Dieser Testexport wurde intern zurückgestellt.',409);
       check(date >= request.simulated_date,'Der dokumentierte Testversand liegt vor dem Testantrag.');
@@ -8661,8 +8780,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
             'Für diese Antragsart wurde bereits eine andere Testdatei übergeben oder beantwortet.',409);
         }
       }
-      if (request.area === 'PA') {
-        const current = ebzCaseTestHistory(request.plan,'PA').find(entry => entry.id === request.id);
+      if (request.message_type === 'PAR') {
+        const current = ebzCaseTestHistory(request.plan,'PAR').find(entry => entry.id === request.id);
         check(!current.answer && !current.dispatch,
           'Für diese Testdatei wurde bereits eine Übergabe oder Rückmeldung dokumentiert. Erstellen Sie bei einer Korrektur einen neuen Testdatensatz.',409);
         const linked = get(ebzParAmendmentLinks + ' WHERE m.amendment=?',request.id);
@@ -8677,6 +8796,23 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           check(!blocked,'Für diesen Befund läuft bereits ein PAR-Testvorgang oder es ist eine Bezugsgrundlage für einen Änderungstest dokumentiert.',409);
         }
         check(date >= retryDate,'Die neue PAR-Testübergabe liegt vor einer bereits dokumentierten Rückmeldung.',422);
+      }
+      if (request.message_type === 'MIT' && request.area === 'PA') {
+        const cpt = get(cptOriginLinks + ' WHERE c.notice=?',request.id);
+        check(cpt,'Zu dieser CPT-Testmitteilung fehlt der dokumentierte PAR-Bezug.',409);
+        if (cpt.original_export) {
+          const basis = cptParBasis(cpt.original_record);
+          check(basis?.id === cpt.original_export && basis.approval === cpt.approval_reply,
+            'Der verknüpfte PAR-Testantrag ist derzeit keine wirksame Bezugsgrundlage für diese Testübergabe.',409);
+        } else {
+          check(!cptPaperBlocked(cpt.original_record),
+            'Zu diesem Erstbefund gibt es inzwischen einen elektronischen PAR-Testvorgang.',409);
+        }
+        const related = new Set(all(`SELECT c.notice FROM ebz_cpt_origins c JOIN ebz_exports e ON e.id=c.notice
+          WHERE e.plan=? AND c.event_date=? AND c.referral=?`,request.plan,cpt.event_date,cpt.referral).map(row => row.notice));
+        check(!ebzCaseTestHistory(request.plan,'MIT').some(entry => related.has(entry.id) &&
+          (entry.answer || (entry.dispatch && (entry.id === request.id || !entry.technical_rejection)))),
+        'Zu diesem Termin wurde bereits eine CPT-Testmitteilung übergeben. Erstellen Sie nach einem technischen Fehler eine korrigierte Testdatei.',409);
       }
       const id = randomUUID();
       run(`INSERT INTO ebz_test_dispatches (id,export,message_id,simulated_date,reference,actor,recorded_at)
@@ -8767,6 +8903,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const {request,dispatch} = resolveEbzTestReply(message);
       check(!withdrawnTherapyExport(request.id),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       const originalHeader = readEbzTestExportHeader(request.xml);
+      if (message.type === 'ANW' && originalHeader.type === 'MIT' && message.orderNumber?.slice(13,15) === 'PA') {
+        check(message.code === '10' && message.decision === '2',
+          'Zur CPT-Testmitteilung ist als fachliche Rückmeldung nur fehlender Versicherungsschutz vorgesehen.',422);
+      }
       if (originalHeader.payerId !== message.payerId) {
         check(message.type === 'FEH' && dispatch && message.errors.some(error => error.code === '1Z005'),
           'Die Krankenkassenkennung der Rückmeldung weicht vom Testantrag ab.',422);
@@ -8856,7 +8996,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const ait = parAitSelection(input.ait);
         const existing = all(`SELECT e.id,e.order_number,e.schema_version,e.xml,i.ait FROM ebz_exports e
           LEFT JOIN ebz_par_inputs i ON i.export=e.id
-          WHERE e.plan=? AND e.plan_version=? AND substr(e.order_number,14,2)='PA'
+          WHERE e.plan=? AND e.plan_version=? AND e.message_type='PAR'
             AND NOT EXISTS (SELECT 1 FROM ebz_par_amendments m WHERE m.amendment=e.id) ORDER BY e.rowid DESC`,source.id,source.version)
           .find(entry => !failed.has(entry.id) && parArtifactContent(entry.xml) === content &&
             (entry.ait ?? parAitSelection(readEbzParApplication(entry.xml).input.ait)) === ait);

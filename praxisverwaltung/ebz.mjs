@@ -181,7 +181,7 @@ function applicationParties({patient,practice,input, billing}) {
   return {insured,provider};
 }
 
-export function buildTestApplication({type,issued,patient,practice,input,parties,now = new Date(),render}) {
+export function buildTestApplication({type,issued,patient,practice,input,parties,areaOverride,now = new Date(),render}) {
   const fields = Object.fromEntries(berlinClock.formatToParts(now).map(({type,value}) => [type,value]));
   const today = [fields.year,fields.month,fields.day].join('-');
   const submissionDate = day(input.submissionDate || today,'Erstellungsdatum');
@@ -192,7 +192,8 @@ export function buildTestApplication({type,issued,patient,practice,input,parties
   const payerId = code(parties?.payerId || input.payerId,'Haupt-IK der Krankenkasse',newSchema ? /^(?:10|95)\d{7}$/ : /^10\d{7}$/,9);
   const billing = code(parties?.provider.Abrechnungsnummer || input.billingNumber,'Abrechnungsnummer',/^(?:0\d{8}|(?:21|26)\d{7})$/,9);
   const {insured,provider} = parties || applicationParties({patient,practice,input,billing});
-  const area = {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG',KBR:'KB'}[type];
+  check(!areaOverride || type === 'MIT' && ['PA','ZE'].includes(areaOverride),'Der Leistungsbereich der EBZ-Mitteilung ist ungültig.');
+  const area = areaOverride || {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG',KBR:'KB'}[type];
   const orderNumber = billing + formatDate(issued).slice(2,6) + area + randomBytes(8).toString('hex').slice(0,15);
   const stamp = [fields.hour,fields.minute,fields.second].join(':');
   const namespaces = type === 'PAR' ? {

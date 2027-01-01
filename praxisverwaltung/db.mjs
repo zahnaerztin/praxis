@@ -418,6 +418,17 @@ export function openDatabase(path) {
       export TEXT PRIMARY KEY REFERENCES ebz_exports(id),
       ait TEXT NOT NULL CHECK(json_valid(ait) AND json_type(ait)='array')
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS ebz_cpt_origins (
+      notice TEXT PRIMARY KEY REFERENCES ebz_exports(id),
+      original_record TEXT NOT NULL, original_version INTEGER NOT NULL,
+      original_export TEXT REFERENCES ebz_exports(id),
+      approval_reply TEXT REFERENCES ebz_test_replies(id),
+      original_issued TEXT NOT NULL, paper_evidence TEXT,
+      event_date TEXT NOT NULL, referral INTEGER NOT NULL CHECK(referral IN(0,1)),
+      FOREIGN KEY(original_record,original_version) REFERENCES revisions(record,version),
+      CHECK((original_export IS NOT NULL AND approval_reply IS NOT NULL AND paper_evidence IS NULL) OR
+        (original_export IS NULL AND approval_reply IS NULL AND length(coalesce(paper_evidence,''))>0))
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_groups (
       id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id), actor TEXT NOT NULL REFERENCES accounts(id),
       created TEXT NOT NULL, submission_date TEXT NOT NULL, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 2 AND 4),
@@ -787,6 +798,12 @@ export function openDatabase(path) {
     CREATE TRIGGER IF NOT EXISTS invoice_replacement_no_delete BEFORE DELETE ON invoice_replacements
       BEGIN SELECT RAISE(ABORT,'invoice link is append-only'); END;
   `);
+  if (!db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
+    db.exec(`ALTER TABLE ebz_exports ADD COLUMN message_type TEXT GENERATED ALWAYS AS
+      (CASE WHEN instr(xml,' nachrichtentyp="')>0
+        THEN substr(xml,instr(xml,' nachrichtentyp="')+length(' nachrichtentyp="'),3) END) VIRTUAL;`);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS ebz_exports_plan_type ON ebz_exports(plan,message_type)');
   if (!db.prepare('PRAGMA table_info(visit_anamnesis_requests)').all().some(column => column.name === 'linked_appointment_version')) {
     transaction(db,() => {
       db.exec(`CREATE TABLE visit_anamnesis_requests_new (
@@ -868,7 +885,7 @@ export function openDatabase(path) {
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Ungültige Aktenkopie nach Schemaänderung.');
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
-    'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
+    'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_cpt_origins','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ebz_hkp_therapy_withdrawals','ebz_hkp_therapy_successors',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',
     'case_copy_requests','case_copy_events','case_copy_files','case_copy_receipts']) {

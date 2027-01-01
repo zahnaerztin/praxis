@@ -260,6 +260,27 @@ function summary(db) {
       LIMIT 1`).get();
     assert(!invalid,'Eine AIT-Zuordnung in einer EBZ-PAR-Testdatei ist widersprüchlich.');
   }
+  if (tables.has('ebz_cpt_origins')) {
+    const invalid = db.prepare(`SELECT c.notice FROM ebz_cpt_origins c
+      JOIN ebz_exports e ON e.id=c.notice JOIN records s ON s.id=e.plan
+      JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
+      JOIN records b ON b.id=c.original_record
+      JOIN revisions p ON p.record=c.original_record AND p.version=c.original_version
+      LEFT JOIN ebz_exports o ON o.id=c.original_export LEFT JOIN ebz_test_replies r ON r.id=c.approval_reply
+      WHERE e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2)<>'PA'
+        OR s.kind<>'parstatus' OR b.kind<>'parstatus' OR s.patient IS NOT b.patient
+        OR json_extract(v.data,'$.type') IS NOT 'Befundevaluation'
+        OR json_extract(p.data,'$.type') IS NOT 'Erstbefund'
+        OR c.event_date<json_extract(v.data,'$.date')
+        OR (c.original_export IS NOT NULL AND (o.message_type IS NOT 'PAR' OR o.plan IS NOT b.id
+          OR o.plan_version IS NOT c.original_version OR r.export IS NOT o.id OR r.kind IS NOT 'ANW'
+          OR json_extract(r.message,'$.outcome') IS NOT 'Genehmigt'
+          OR json_extract(r.message,'$.decided')>min(e.simulated_date,c.event_date)))
+        OR (c.original_export IS NULL AND (c.original_issued<json_extract(p.data,'$.date')
+          OR c.original_issued>json_extract(v.data,'$.date')))
+      LIMIT 1`).get();
+    assert(!invalid,'Eine EBZ-CPT-Testmitteilung hat einen widersprüchlichen PAR-Bezug.');
+  }
   if (tables.has('ebz_hkp_therapy_groups')) {
     const invalid = db.prepare(`SELECT g.id FROM ebz_hkp_therapy_groups g
       LEFT JOIN ebz_hkp_therapy_members m ON m.group_id=g.id

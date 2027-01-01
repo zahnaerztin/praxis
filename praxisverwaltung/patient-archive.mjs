@@ -5,6 +5,7 @@ import { check } from './domain.mjs';
 import { diagnosisSourceDate } from './diagnosis.mjs';
 import { swsServiceDetails } from './sws-patient-import.mjs';
 import { swsParMeasurement } from './sws-par.mjs';
+import { swsProstheticFields } from './public/sws-prosthetic.mjs';
 import { swsInvoiceDetails } from './sws-invoices.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
@@ -645,6 +646,12 @@ function overview(archive,files) {
         'Quellzeile':event.line,'Planreferenz im Altsystem':event.planReference,'Anlagedatum':event.date,
         'Originalfelder des Planstamms':event.fields,'Zugehörige Originalzeilen':event.parRecords.map(swsArchiveParRecord),
       })),
+      'Zahnersatzpläne aus Altsystem':data.events.filter(event => event.recordType === 'Z001').map(event => {
+        const row = ({line,recordType,fields}) => ({'Quellzeile':line,'Satzart':recordType,
+          ...Object.fromEntries(swsProstheticFields(recordType,fields).filter(([,value]) => value)),
+          'Originalfelder':fields});
+        return {...row(event),'Zugehörige Originalzeilen':event.prostheticRecords.map(row)};
+      }),
       'Rechnungszeilen aus Altsystem':data.events.filter(event => event.recordType === 'R001').map(event => {
         const detail = swsInvoiceDetails(event.fields);
         const amount = value => value && detail.currency ? value + (detail.currency === 'EUR' ? ' Cent' : ' Pfennig') : value;

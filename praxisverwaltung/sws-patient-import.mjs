@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { check } from './domain.mjs';
 
 export const swsSourceLimit = 128 * 1024 * 1024;
+export const swsProstheticPlanLimit = 250;
+export const swsProstheticRecordLimit = 2500;
 export const swsParRecordLimit = 2500;
 export const swsParPerPlanLimit = 250;
 export const swsServiceSupplementLimit = 64;
@@ -56,10 +58,15 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'Z001') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    check(fields[0]?.trim(),'Ein Zahnersatzplan enthält keine Planidentifikation.');
+    return {recordType,date:'',planReference:fields[0],fields};
+  }
   if (recordType === 'R001') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     const invoiceDate = date(fields[1] || '');
@@ -100,6 +107,28 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   check(serviceDate && fields[5],'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
+}
+export function readSwsProstheticRecord(raw,{encoding,separator,escape}) {
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['Z003','Z004','Z100'].includes(recordType) &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische Zahnersatzplansatz ist ungültig.');
+  return {recordType,fields:swsFields(swsPayload(raw,separator),separator,escape,encoding,false)};
+}
+export function validateSwsProstheticRecords(records) {
+  check(Array.isArray(records) && records.length > 0 && records.length <= swsProstheticPlanLimit,
+    'Ein Zahnersatzplan benötigt zwischen 1 und 250 Zusatzsätze.');
+  let hasApplication=false, hasFinal=false;
+  for (const record of records) {
+    check(record && ['Z003','Z100','Z004'].includes(record.recordType) && !hasFinal,
+      'Ein Zahnersatzplansatz steht an einer unzulässigen Position.');
+    check(record.recordType !== 'Z003' || !hasApplication,'Ein nachträglicher Befund steht hinter den EBZ-Antragssätzen.');
+    check(record.recordType !== 'Z004' || hasApplication,'Die Abrechnungsdaten stehen vor den EBZ-Antragssätzen.');
+    if (record.recordType === 'Z100') hasApplication=true;
+    if (record.recordType === 'Z004') hasFinal=true;
+  }
+  check(hasApplication,'Ein Zahnersatzplan benötigt mindestens einen EBZ-Antragssatz.');
 }
 export function readSwsInvoicePlan(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
@@ -147,6 +176,14 @@ export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   return {recordType,fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.recordType === 'Z001') {
+    const canonicalFields = fields => {
+      const result = fields.slice();
+      while (result.at(-1) === '') result.pop();
+      return result;
+    };
+    return ['Z001',canonicalFields(event.fields),event.prostheticRecords.map(({recordType,fields}) => [recordType,canonicalFields(fields)]),occurrence];
+  }
   if (event.recordType === 'R001') {
     const canonicalFields = fields => {
       const result = fields.slice();
@@ -217,10 +254,20 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let parPlanCount=0, declaredParPlanCount=null;
   let invoiceScope=false, invoiceSelected=false, invoiceGroup=null;
   let invoiceCount=0, declaredInvoiceCount=null, exportDate='';
+  let prostheticScope=false, prostheticSelected=false, prostheticGroup=null, prostheticRecordCount=0;
+  let prostheticCount=0, declaredProstheticCount=null;
   let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
   const unique=new Set(['X000','X001','X002','X003','X004','X005','X006','X015']);
+
+  function finishProsthetic() {
+    if (prostheticScope) {
+      check(prostheticGroup,'Ein Zahnersatzblock enthält keinen Plansatz.');
+      validateSwsProstheticRecords(prostheticGroup.records);
+    }
+    prostheticScope=false; prostheticSelected=false; prostheticGroup=null;
+  }
 
   function record(raw) {
     line++;
@@ -237,6 +284,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     // Split on byte values before decoding: in DIN 66003, for example,
     // the default escape byte also represents the letter Ö in data.
     if (encoding) decode(raw.subarray(4),encoding);
+    if (historyMatch && (code[0]!=='Z' || code==='Z000')) finishProsthetic();
     if (code[0]!=='L') {
       historySelected=false;
       historyScope=false;
@@ -254,7 +302,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (!['R001','R002'].includes(code)) invoiceGroup=null;
     if (code[0]!=='S' && code[0]!=='X') current=null;
     if (!['L001','L003','L004','L005','L007'].includes(code)) serviceGroup=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code[0] === 'P' || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code[0] === 'P' || code[0] === 'Z' || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -292,8 +340,42 @@ function createSwsParser(name, billingNumber, historyMatch) {
         declaredParPlanCount=Number(f[12]);
         check(/^\d{1,15}$/.test(f[9] || '') && Number.isSafeInteger(Number(f[9])), 'Der Rechnungszähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
         declaredInvoiceCount=Number(f[9]);
+        check(/^\d{1,15}$/.test(f[10] || '') && Number.isSafeInteger(Number(f[10])), 'Der Zahnersatzplanzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+        declaredProstheticCount=Number(f[10]);
       }
       ended=true; current=null;
+    } else if (code==='Z000') {
+      check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Zahnersatzplandaten.');
+      const f=fields();
+      check(f.length===1 && f[0], 'Eine Patientenidentifikation für Zahnersatzplandaten fehlt oder ist mehrdeutig.');
+      const sourceId=sourcePatientKey(f[0],keyFormat);
+      prostheticScope=true;
+      const matches=historyMatch(stamp,sourceId);
+      check(typeof matches === 'boolean', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
+      if (matches) {
+        check(matchedSourceId === null || matchedSourceId === sourceId, 'Der Behandlungsverlauf darf nur für eine Patientenidentifikation ausgewählt werden.');
+        matchedSourceId=sourceId;
+        prostheticSelected=true;
+      }
+    } else if (code==='Z001') {
+      check(prostheticScope && !prostheticGroup,'Ein Zahnersatzplansatz steht außerhalb seines Patientenblocks oder ist mehrfach vorhanden.');
+      prostheticCount++;
+      prostheticGroup={event:null,records:[]};
+      if (prostheticSelected) {
+        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.',413);
+        prostheticGroup.event={line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64'),prostheticRecords:[]};
+        history.push(prostheticGroup.event);
+      }
+    } else if (code[0]==='Z') {
+      check(prostheticScope && prostheticGroup && ['Z003','Z100','Z004'].includes(code),
+        'Ein Zahnersatzplansatz steht außerhalb seines Plans oder ist unbekannt.');
+      check(prostheticGroup.records.length < swsProstheticPlanLimit,'Ein Zahnersatzplan enthält mehr als 250 Zusatzsätze.',413);
+      prostheticGroup.records.push({recordType:code});
+      if (prostheticSelected) {
+        check(prostheticRecordCount < swsProstheticRecordLimit,'Der Behandlungsverlauf enthält mehr als 2.500 Zahnersatzplan-Zusatzsätze.',413);
+        prostheticGroup.event.prostheticRecords.push({...readSwsProstheticRecord(raw,{encoding,separator,escape}),line,raw:Buffer.from(raw).toString('base64')});
+        prostheticRecordCount++;
+      }
     } else if (code==='R000') {
       invoiceScope=false; invoiceSelected=false; invoiceGroup=null;
       check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Rechnungsdaten.');
@@ -428,6 +510,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
   }
 
   function finish() {
+    if (historyMatch) finishProsthetic();
     check(['X000','X003','X004','X005'].every(code => seen.has(code)), 'Erforderliche SWS-Parameter fehlen.');
     check(declaredPatientCount === null || declaredPatientCount === patientCount,
       'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');
@@ -439,6 +522,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       'Der PAR-Planzähler im SWS-Abschlusssatz stimmt nicht mit den PAR-Plänen überein.');
     check(declaredInvoiceCount === null || declaredInvoiceCount === invoiceCount,
       'Der Rechnungszähler im SWS-Abschlusssatz stimmt nicht mit den Rechnungssätzen überein.');
+    check(declaredProstheticCount === null || declaredProstheticCount === prostheticCount,
+      'Der Zahnersatzplanzähler im SWS-Abschlusssatz stimmt nicht mit den Zahnersatzplänen überein.');
     const filename = typeof name === 'string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
     check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
     check(Number(filename[1]) === stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');

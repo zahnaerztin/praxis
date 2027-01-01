@@ -1,6 +1,7 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsParRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
-  swsParPerPlanLimit,swsParRecordLimit,swsServiceSupplementLimit,swsServiceSupplementTotalLimit} from './sws-patient-import.mjs';
+import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsParRecord,readSwsProstheticRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+  swsParPerPlanLimit,swsParRecordLimit,swsProstheticPlanLimit,swsProstheticRecordLimit,swsServiceSupplementLimit,
+  swsServiceSupplementTotalLimit,validateSwsProstheticRecords} from './sws-patient-import.mjs';
 import {existsSync} from 'node:fs';
 import {chmod,link,lstat,mkdir,mkdtemp,open,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
@@ -113,16 +114,19 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
       if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
         const {archive,expectedArchive} = report;
-        const v3 = report.format === 'praxiszimmer.migration.review.v3';
-        const archiveKeys = v3 ? ['batches','ebzFiles','labFiles','receivables','totals'] : ['batches','ebzFiles','receivables','totals'];
-        const totalKeys = ['batches','services','findings','psi','par','invoiceRows','ebzFiles','linkedReceivables','linkedOpening',...(v3 ? ['labFiles'] : [])];
-        assert((v3 || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
+        const includesProsthetic = report.format === 'praxiszimmer.migration.review.v4';
+        const includesLabFiles = includesProsthetic || report.format === 'praxiszimmer.migration.review.v3';
+        const archiveKeys = ['batches','ebzFiles','receivables','totals',...(includesLabFiles ? ['labFiles'] : [])];
+        const totalKeys = ['batches','services','findings','psi','par','invoiceRows','ebzFiles','linkedReceivables','linkedOpening',
+          ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : [])];
+        const compareKeys = ['invoiceRows','ebzFiles',...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : [])];
+        assert((includesLabFiles || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
           !Array.isArray(archive) && Object.keys(archive).length === archiveKeys.length &&
           archiveKeys.every(key => Object.hasOwn(archive,key)) && archive.totals && typeof archive.totals === 'object' &&
           !Array.isArray(archive.totals) && Object.keys(archive.totals).length === totalKeys.length &&
           totalKeys.every(key => Object.hasOwn(archive.totals,key)) && expectedArchive && typeof expectedArchive === 'object' &&
           !Array.isArray(expectedArchive) && Object.entries(expectedArchive).every(([key,value]) =>
-            (v3 ? ['invoiceRows','ebzFiles','labFiles'] : ['invoiceRows','ebzFiles']).includes(key) && Number.isSafeInteger(value) && value >= 0),invalid);
+            compareKeys.includes(key) && Number.isSafeInteger(value) && value >= 0),invalid);
         verifySwsMigrationArchive(db,archive,report.period,invalid);
         const openings = new Map(report.events.filter(event => event.action === 'legacy_invoice.import').map(event => [event.target,event.opening]));
         assert(archive.receivables.every(item => openings.get(item.id) === item.opening),invalid);
@@ -161,13 +165,14 @@ function summary(db) {
       const data = JSON.parse(raw);
       assert(versions === 1 && data && /^[a-f0-9]{64}$/.test(data.fileDigest) && data.format && typeof data.hasClosingCounts === 'boolean' &&
         Array.isArray(data.events) && data.events.length === data.count && data.count > 0 && data.count <= 2500 &&
-        data.from === data.events[0]?.date && data.to === data.events.at(-1)?.date && data.date === data.to,invalid);
+        data.from === (data.events.find(event => event?.date)?.date || '') && data.to === data.events.at(-1)?.date && data.date === data.to,invalid);
       const indexed = index.all(id);
       const fingerprints = new Set(indexed.map(row => row.fingerprint));
       assert(indexed.length === data.count && indexed.every(row => row.patient === patient),invalid);
       const sourceLines = new Set();
       let supplementCount = 0;
       let parRecordCount = 0;
+      let prostheticRecordCount = 0;
       let priorDate = '';
       for (const event of data.events) {
         assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
@@ -196,12 +201,21 @@ function summary(db) {
           projected.parRecords = event.parRecords.map((extra,index) =>
             verifySourceRow(extra,event.line + index + 1,sourceLines,data.format,readSwsParRecord));
         } else assert(event.parRecords === undefined,invalid);
+        if (projected.recordType === 'Z001') {
+          assert(Array.isArray(event.prostheticRecords) && event.prostheticRecords.length <= swsProstheticPlanLimit,invalid);
+          prostheticRecordCount += event.prostheticRecords.length;
+          assert(prostheticRecordCount <= swsProstheticRecordLimit,invalid);
+          projected.prostheticRecords = event.prostheticRecords.map((extra,index) =>
+            verifySourceRow(extra,event.line + index + 1,sourceLines,data.format,readSwsProstheticRecord));
+          try { validateSwsProstheticRecords(projected.prostheticRecords); }
+          catch { throw new Error(invalid); }
+        } else assert(event.prostheticRecords === undefined,invalid);
         if (event.invoicePlan !== undefined) {
           assert(projected.recordType === 'R001',invalid);
           projected.invoicePlan = verifySourceRow(event.invoicePlan,event.line + 1,sourceLines,data.format,readSwsInvoicePlan);
         }
         assert(event.date >= priorDate && event.recordType === projected.recordType &&
-          Object.entries(projected).every(([key,value]) => ['supplements','parRecords','invoicePlan'].includes(key) ||
+          Object.entries(projected).every(([key,value]) => ['supplements','parRecords','prostheticRecords','invoicePlan'].includes(key) ||
             JSON.stringify(event[key]) === JSON.stringify(value)) &&
           bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&

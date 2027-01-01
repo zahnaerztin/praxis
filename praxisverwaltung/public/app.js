@@ -16,6 +16,7 @@ import { conversationFields } from './conversation-fields.js';
 import { bemaCodeKey,bemaEditionForDay,bemaEntryForDay,bemaEntrySource,bemaWithdrawal,isFuGroup } from './bema-reference.js';
 import { ipContacts,ipHalfYear,ipInquiryRequired,ipInquiryStart,ipResults } from './ip-inquiry.js';
 import { hkpDraftSections,hkpDraftComparison,mergeHkpDraft } from './hkp-draft-merge.mjs';
+import { swsProstheticFields } from './sws-prosthetic.mjs';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -561,6 +562,7 @@ function swsHistoryCounts(data) {
   if (data.findingsCount != null) parts.push(data.findingsCount === 1 ? '1 01-Befund' : data.findingsCount + ' 01-Befunde');
   if (data.psiCount != null) parts.push(data.psiCount === 1 ? '1 PSI-Befund' : data.psiCount + ' PSI-Befunde');
   if (data.parCount != null) parts.push(data.parCount === 1 ? '1 PAR-Plan' : data.parCount + ' PAR-Pläne');
+  if (data.prostheticCount != null) parts.push(data.prostheticCount === 1 ? '1 Zahnersatzplan' : data.prostheticCount + ' Zahnersatzpläne');
   if (data.invoiceCount != null) parts.push(data.invoiceCount === 1 ? '1 Rechnungssatz' : data.invoiceCount + ' Rechnungssätze');
   return parts.join(' · ');
 }
@@ -657,6 +659,26 @@ function swsHistoryParEvent(event,archive) {
     detailList([['Planidentifikation im Altsystem',event.planReference],['Plandatum',displayDate(event.date)]]) +
     '<details><summary>Originalfelder des Plans</summary>' + originalFields(event.planFields,planLabels) + '</details>' + records + '</details>';
 }
+function swsHistoryProstheticEvent(event) {
+  const recordNames = {Z003:'Nachträglicher Befund',Z004:'Abrechnungsdaten',Z100:'Plan-Antrags-Daten'};
+  const fields = values => table(['Feld','Originalwert'],(values || []).map((field,index) => [
+    esc(String(index + 1).padStart(2,'0')),
+    '<span class="long-text">' + esc(field || '–') + '</span>',
+  ]),'Keine Feldangaben vorhanden.','Originalfelder');
+  const plan = event.planFields || [];
+  const records = (event.prostheticRecords || []).map(record => {
+    const values = record.fields || [];
+    return '<details class="qm-review" data-history-entry="' + esc(record.line) + '"><summary>' +
+      esc(record.recordType + ' · ' + (recordNames[record.recordType] || 'Originalsatz') + ' · Zeile ' + record.line) + '</summary>' +
+      detailList(swsProstheticFields(record.recordType,values)) +
+      '<details><summary>Originalfelder</summary>' + fields(values) + '</details></details>';
+  }).join('');
+  return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' +
+    esc('Historischer Zahnersatzplan · ' + event.planReference + ' · Zeile ' + event.line) + '</summary>' +
+    detailList([...swsProstheticFields('Z001',plan),['Plandatum','Im Z001-Satz nicht angegeben']]) +
+    '<details><summary>Originalfelder des Plans</summary>' + fields(plan) +
+    '</details>' + records + '</details>';
+}
 function swsInvoiceAmount(value,currency) {
   if (!/^-?\d+$/.test(value || '')) return 'Ohne Angabe';
   const negative = value.startsWith('-');
@@ -703,6 +725,7 @@ function swsHistoryEvents(events,archive) {
   const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
     '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
+    if (event.recordType === 'Z001') return swsHistoryProstheticEvent(event);
     if (event.recordType === 'R001') return swsHistoryInvoiceEvent(event,archive);
     if (event.recordType === 'P001') return swsHistoryParEvent(event,archive);
     if (event.recordType === 'L006') return swsHistoryPsiEvent(event);
@@ -12900,7 +12923,8 @@ const migrationValue = (key,value) => key === 'opening' ? money(value) : String(
 const migrationArchiveValues = [
   ['batches','Übernommene Archivverläufe'],['services','Archivierte Leistungssätze'],['findings','Archivierte 01-Befunde'],
   ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungssätze (R001)'],
-  ['ebzFiles','Archivierte EBZ-Dateien'],['labFiles','Archivierte Fremdlaborbelege'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
+  ['prosthetic','Archivierte Zahnersatzpläne'],['ebzFiles','Archivierte EBZ-Dateien'],
+  ['labFiles','Archivierte Fremdlaborbelege'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
   ['linkedOpening','SWS-zugeordnete Restbeträge zum jeweiligen Stichtag'],
 ];
 const migrationArchiveValue = (key,value) => value == null ? '–' : key === 'linkedOpening' ? money(value) : String(value);
@@ -13215,7 +13239,7 @@ async function migrationReviewPage(from,to,page) {
         esc(label),esc(migrationValue(key,review.expected[key])),esc(migrationValue(key,review.actual[key])),
       ]),'','Vergleichswerte') +
       (review.archive?.totals ? '<h4>SWS-Archiv und zugeordnete Altforderungen</h4>' +
-        table(['Bestand','Altsystem','Übernommen'],migrationArchiveValues.filter(([key]) => key !== 'labFiles' || Object.hasOwn(review.archive.totals,key)).map(([key,label]) => [
+        table(['Bestand','Altsystem','Übernommen'],migrationArchiveValues.filter(([key]) => Object.hasOwn(review.archive.totals,key)).map(([key,label]) => [
           esc(label),esc(migrationArchiveValue(key,review.expectedArchive?.[key])),esc(migrationArchiveValue(key,review.archive.totals[key])),
         ]),'','Archivvergleich') : '') +
       detailList([['Nachweis aus dem Altsystem',review.reference],['Erläuterung',review.note]]) +
@@ -13230,11 +13254,12 @@ async function migrationReviewPage(from,to,page) {
   const fields = grid(migrationValues.map(([key,label]) => input(key,
     label + (key === 'opening' ? ' laut Altsystem in Euro' : ' laut Altsystem'),'',key === 'opening' ? 'text' : 'number',true)).join(''));
   const archivePanel = archive ? panel('SWS-Archiv und zugeordnete Altforderungen',
-    detailList(migrationArchiveValues.filter(([key]) => key !== 'labFiles' || Object.hasOwn(archive.totals,key)).map(([key,label]) => [label,migrationArchiveValue(key,archive.totals[key])])) +
+    detailList(migrationArchiveValues.filter(([key]) => Object.hasOwn(archive.totals,key)).map(([key,label]) => [label,migrationArchiveValue(key,archive.totals[key])])) +
     '<p class="panel-copy">Die folgenden Listen zeigen jeweils höchstens 30 Vorgänge im gewählten Zeitraum.</p>' +
     '<h3 class="panel-copy">Archivierte Verläufe</h3>' + table(['Übernommen am','Inhalt',''],archive.batches.map(item => [
       esc(timestamp(item.timestamp)),esc(swsHistoryCounts({...item.counts,servicesCount:item.counts.services,
-        findingsCount:item.counts.findings,psiCount:item.counts.psi,parCount:item.counts.par,invoiceCount:item.counts.invoiceRows})),
+        findingsCount:item.counts.findings,psiCount:item.counts.psi,parCount:item.counts.par,
+        prostheticCount:item.counts.prosthetic,invoiceCount:item.counts.invoiceRows})),
       link('Verlauf öffnen','patient/' + item.patient + '/sws-history/' + item.id,'file'),
     ]),'Keine archivierten Verläufe im Zeitraum.','Archivierte Verläufe') +
     '<h3 class="panel-copy">Archivierte EBZ-Dateien</h3>' + table(['Übernommen am','Zeile',''],archive.ebzFiles.map(item => [
@@ -13251,10 +13276,11 @@ async function migrationReviewPage(from,to,page) {
     '<form id="migration-review-form" class="panel-copy" data-from="' + esc(period.from) + '" data-to="' + esc(period.to) +
     '" data-fingerprint="' + esc(fingerprint) + '" data-actual="' + esc(JSON.stringify(actual)) + '" data-archive="' + esc(JSON.stringify(archive?.totals || {})) + '">' +
     '<p>Übertragen Sie die Summen aus dem Nachweis des Altsystems und vergleichen Sie den gewählten Zeitraum.</p>' + fields +
-    (archive ? '<p>Wenn die Quellübersicht diese Zahlen enthält, können Sie zusätzlich archivierte Rechnungssätze, EBZ-Dateien und Fremdlaborbelege vergleichen.</p>' +
+    (archive ? '<p>Übernehmen Sie weitere Vergleichszahlen, soweit sie in der Quellübersicht stehen.</p>' +
       grid(input('archiveInvoiceRows','Rechnungssätze (R001) laut Altsystem, optional','','number') +
         input('archiveEbzFiles','EBZ-Dateien laut Altsystem, optional','','number') +
-        (Object.hasOwn(archive.totals,'labFiles') ? input('archiveLabFiles','Archivierte Fremdlaborbelege laut Altsystem, optional','','number') : '')) : '') +
+        input('archiveLabFiles','Archivierte Fremdlaborbelege laut Altsystem, optional','','number') +
+        input('archiveProsthetic','Zahnersatzpläne (Z001) laut Altsystem, optional','','number')) : '') +
     area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
     '<p data-migration-comparison aria-live="polite"></p>' +
     '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe den Zeitraum, die Summen und den Nachweis geprüft.</label>' +
@@ -13274,7 +13300,9 @@ function setupMigrationReview(form) {
     const field = form.elements[key];
     if (key !== 'opening') { field.min = 0; field.step = 1; }
   }
-  for (const name of ['archiveInvoiceRows','archiveEbzFiles','archiveLabFiles']) {
+  const archiveFields = [['archiveInvoiceRows','invoiceRows'],['archiveEbzFiles','ebzFiles'],
+    ['archiveLabFiles','labFiles'],['archiveProsthetic','prosthetic']];
+  for (const [name] of archiveFields) {
     const field = form.elements[name];
     if (field) { field.min = 0; field.step = 1; }
   }
@@ -13297,7 +13325,7 @@ function setupMigrationReview(form) {
   }
   function readExpectedArchive() {
     const expected = {};
-    for (const [name,key] of [['archiveInvoiceRows','invoiceRows'],['archiveEbzFiles','ebzFiles'],['archiveLabFiles','labFiles']]) {
+    for (const [name,key] of archiveFields) {
       const value = form.elements[name]?.value.trim() || '';
       if (!value) continue;
       if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return null;

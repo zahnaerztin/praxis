@@ -2,8 +2,8 @@ const countKeys = ['services','findings','psi','par','invoiceRows'];
 const berlinCalendar = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'});
 
 export function swsBatchCounts(events) {
-  const counts = {services:0,findings:0,psi:0,par:0,invoiceRows:0};
-  const categories = {L002:'findings',L006:'psi',P001:'par',R001:'invoiceRows'};
+  const counts = {services:0,findings:0,psi:0,par:0,invoiceRows:0,prosthetic:0};
+  const categories = {L002:'findings',L006:'psi',P001:'par',R001:'invoiceRows',Z001:'prosthetic'};
   for (const event of events) {
     if (event.recordType === undefined) counts.services++;
     else {
@@ -14,11 +14,13 @@ export function swsBatchCounts(events) {
   return counts;
 }
 
-export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles}) {
+export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles},includeProsthetic = false) {
   const totals = {batches:batches.length,services:0,findings:0,psi:0,par:0,invoiceRows:0,
     ebzFiles:ebzFiles.length,linkedReceivables:receivables.length,linkedOpening:0};
   if (Array.isArray(labFiles)) totals.labFiles = labFiles.length;
-  for (const batch of batches) for (const key of countKeys) totals[key] += batch.counts[key];
+  if (includeProsthetic) totals.prosthetic = 0;
+  const keys = includeProsthetic ? [...countKeys,'prosthetic'] : countKeys;
+  for (const batch of batches) for (const key of keys) totals[key] += batch.counts[key];
   for (const receivable of receivables) totals.linkedOpening += receivable.opening;
   if (!Object.values(totals).every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new Error('Der Bestand des SWS-Abgleichs ist ungültig oder zu groß.');
@@ -44,6 +46,8 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
   verify(isObject(archive) && Array.isArray(archive.batches) && Array.isArray(archive.ebzFiles) &&
     Array.isArray(archive.receivables) && isObject(archive.totals));
   const includesLabFiles = Object.hasOwn(archive,'labFiles');
+  const includesProsthetic = Object.hasOwn(archive.totals,'prosthetic');
+  const keys = includesProsthetic ? [...countKeys,'prosthetic'] : countKeys;
   if (includesLabFiles) verify(Array.isArray(archive.labFiles) &&
     archive.batches.length + archive.ebzFiles.length + archive.labFiles.length + archive.receivables.length <= 25000);
   const record = db.prepare(`SELECT r.kind,r.patient,r.created,v.timestamp,v.data FROM records r
@@ -63,14 +67,15 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
   };
   for (const batch of archive.batches) {
     verify(isObject(batch) && nonempty(batch.patient) && nonempty(batch.id) && inPeriod(batch.timestamp) &&
-      isObject(batch.counts) && countKeys.every(key => Number.isSafeInteger(batch.counts[key]) && batch.counts[key] >= 0) &&
+      isObject(batch.counts) && Object.keys(batch.counts).length === keys.length &&
+      keys.every(key => Number.isSafeInteger(batch.counts[key]) && batch.counts[key] >= 0) &&
       !seenBatches.has(batch.id));
     seenBatches.add(batch.id);
     const source = readHistory(batch.id,batch.patient);
     verify(source.row.timestamp === batch.timestamp);
     let counts;
     try { counts = swsBatchCounts(source.data.events); } catch { throw new Error(invalid); }
-    verify(countKeys.every(key => counts[key] === batch.counts[key]));
+    verify(keys.every(key => counts[key] === batch.counts[key]) && (includesProsthetic || counts.prosthetic === 0));
   }
   for (const evidence of archive.ebzFiles) {
     verify(isObject(evidence) && nonempty(evidence.patient) && nonempty(evidence.batch) &&
@@ -121,6 +126,6 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
       event.fingerprint === source.fingerprint));
   }
   let totals;
-  try { totals = swsMigrationTotals(archive); } catch { throw new Error(invalid); }
+  try { totals = swsMigrationTotals(archive,includesProsthetic); } catch { throw new Error(invalid); }
   verify(Object.keys(totals).every(key => archive.totals[key] === totals[key]));
 }

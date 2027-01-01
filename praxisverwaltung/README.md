@@ -219,6 +219,8 @@ Für beide Bereiche wird der Abgleich separat dokumentiert. Eine leere Liste ble
 
 Die Gesundheitsübersicht hält den fachlich dokumentierten Stand der Praxis fest. Die Beurteilung von Wechselwirkungen und die Festlegung einer Dosierung liegen beim Behandlungsteam. Der TI-Anschluss für den elektronischen Medikationsplan und das E-Rezept steht für den Praxisbetrieb noch aus. [ABDA zum elektronischen Medikationsplan](https://www.abda.de/themen/e-health/telematik/emp/amts/)
 
+Bestätigen Sie beim Anlegen eines Behandlungseintrags oder Aufklärungsgesprächs die angezeigte Gesundheitsübersicht und den Stand der geprüften Anamnese. Hat sich einer der beiden Stände inzwischen geändert, bleiben Ihre Eingaben erhalten. Laden Sie den Gesundheitsstand neu und bestätigen Sie die Sichtung erneut. Eintrag und Offline-Aktenpaket verlinken auf die gesichteten Fassungen.
+
 ### Zahnschema in 2D und 3D
 
 Unter **Patientenakte → Zahnschema** und beim Erfassen oder Berichtigen eines **Parodontalstatus** können Sie zwischen 2D und 3D wechseln. Beide Ansichten wählen dieselbe FDI-Zahnposition. Im allgemeinen Zahnschema stehen bleibende Zähne und Milchgebiss zur Auswahl. Die PAR-Erfassung zeigt das bleibende Gebiss. Bei fehlender WebGL-Unterstützung bleibt die 2D-Erfassung verfügbar. Das 3D-Modell zeigt ein schematisches Gebiss. [KZBV-Ausfüllhinweise zum PAR-Status](https://www.kzbv.de/ausfuellhinweise-par-status-blatt-2-2021-06-21.download.0d5703927e431601cbe454ed04fa6ffd.pdf)

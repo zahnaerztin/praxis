@@ -98,7 +98,7 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
 
   const partial = await setup({startDate:'2026-12-03',planDetails:{hGoz:'150',
     goz:[{number:'5000',title:'Prothetischer Anker',regions:'16',count:'1',amount:'150'}]}});
-  const note = await team('records/note',{patient:patient.id,date:today,title:'Abbruch nach Kassenende',body:'Fiktiv',
+  const note = await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date:today,title:'Abbruch nach Kassenende',body:'Fiktiv',
     treatmentPlan:{id:partial.plan.id,version:partial.accepted.version}});
   const reviewInput = {version:partial.accepted.version,confirmed:true,
     payer:partial.payer.id,payerVersion:partial.approval.version,note:note.id,noteVersion:note.version,reason:'Ausgeblieben',

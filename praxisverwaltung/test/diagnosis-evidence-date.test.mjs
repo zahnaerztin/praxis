@@ -44,7 +44,7 @@ test('diagnoses retain cited revision dates and derive legacy display without ch
   }
   await req('login',{login:'demo',password:'PraxisDemo-2026'});
   const patient = (await req('patients')).find(person => person.name === 'Mia Hoffmann');
-  const note = {patient:patient.id,title:'Fiktiver Nachbefund',body:'Fiktiv',date:'2026-12-20'};
+  const note = {patient:patient.id,healthView:{record:null,version:0,anamnesis:null},title:'Fiktiver Nachbefund',body:'Fiktiv',date:'2026-12-20'};
   const source = await req('records/note',note);
   const diagnosis = {date:'2026-12-10',code:'K02.1',certainty:'G',teeth:'16',source:{id:source.id,version:source.version}};
   const original = await req('patients/' + patient.id + '/diagnoses',diagnosis);

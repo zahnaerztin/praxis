@@ -35,7 +35,7 @@ test('consent chronology checks patient dates and Berlin times while allowing va
   await req('login',{login:'demo',password:'PraxisDemo-2026'});
   const patient = (await req('patients')).find(person => person.name === 'Mia Hoffmann');
   const birth = (await req('patients/' + patient.id)).details.birth;
-  const input = {patient:patient.id,title:'Fiktives Gespräch',date:'2026-03-29',conversationTime:'01:59',
+  const input = {patient:patient.id,healthView:{record:null,version:0,anamnesis:null},title:'Fiktives Gespräch',date:'2026-03-29',conversationTime:'01:59',
     participant:'Fiktives Team',recipient:patient.name,body:'Fiktive Dokumentation',
     risks:'Fiktive Risiken besprochen',alternatives:'Fiktive Alternativen besprochen'};
   const decision = {personType:'Patientin oder Patient',person:patient.name,channel:'Mündlich',decision:'Einwilligung dokumentiert'};

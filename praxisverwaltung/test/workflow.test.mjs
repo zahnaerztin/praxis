@@ -47,6 +47,7 @@ import { evaluateUptTiming,prepareUptCourse } from '../upt-timing.mjs';
 const date = '2026-12-31';
 const profile = {name:'Beispielpraxis',street:'Musterweg 1',city:'10115 Berlin'};
 const patient = {first:'Ada',last:'Beispiel',birth:'1990-01-05',insurance:'Gesetzlich',street:'Musterweg 2',city:'10115 Berlin',payer:'Muster & Kasse',member:'X000000001'};
+const emptyHealthView = {record:null,version:0,anamnesis:null};
 const invoice = {title:'Behandlungsrechnung',date,due:'2027-01-21',
   items:[{type:'GOZ',date,code:'0010',quantity:'1',factor:'2,3',tooth:'',description:''}]};
 const ebzInput = {
@@ -1159,7 +1160,7 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
     hkpConfirmed:true,noticeDate:date,subsidy:'750',document:attached};
   const approval = await team('payers/' + payer.id + '/events',payerEvent);
   await registerHkpStart(team,{plan:accepted,payer,approval,date});
-  const note = await team('records/note',{patient:own.id,title:'Abbruch',date,body:'Fiktiver Behandlungsabbruch und Stand',
+  const note = await team('records/note',{patient:own.id,healthView:emptyHealthView,title:'Abbruch',date,body:'Fiktiver Behandlungsabbruch und Stand',
     treatmentPlan:{id:plan.id,version:accepted.version}});
   const reviewPath = path + '/partial-review';
   const reviewInput = {...partial,payer:payer.id,payerVersion:approval.version,note:note.id,noteVersion:note.version,
@@ -1242,7 +1243,7 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const directApproval = await team('payers/' + directPayer.id + '/events',{...payerEvent,version:directPayer.version,
     date:early,noticeDate:early,validUntil:'2026-07-01'});
   await registerHkpStart(team,{plan:directAccepted,payer:directPayer,approval:directApproval,date:early});
-  const directNote = await team('records/note',{patient:own.id,title:'Abbruch Direktfall',date,body:'Fiktiver Behandlungsabbruch',
+  const directNote = await team('records/note',{patient:own.id,healthView:emptyHealthView,title:'Abbruch Direktfall',date,body:'Fiktiver Behandlungsabbruch',
     treatmentPlan:{id:directPlan.id,version:directAccepted.version}});
   const directReview = await team(directPath + '/partial-review',{...reviewInput,version:directAccepted.version,
     payer:directPayer.id,payerVersion:directApproval.version,note:directNote.id,noteVersion:directNote.version,
@@ -1787,7 +1788,7 @@ test('practice templates are editable, sourced drafts and cannot leak into publi
   const guidePath = 'records/' + selectedGuide.recordId;
   const releasePath = 'qm/' + selectedGuide.recordId + '/release';
   const draftGuide = await request(guidePath);
-  const subject = {patient:testPatient.id,date:today,title:'Fiktives Gespräch',participant:'Zahnärztin Beispiel',recipient:'Ada Beispiel',
+  const subject = {patient:testPatient.id,healthView:emptyHealthView,date:today,title:'Fiktives Gespräch',participant:'Zahnärztin Beispiel',recipient:'Ada Beispiel',
     body:'Fiktive Versorgung und Ablauf erläutert.',indications:'Fiktives Ziel besprochen.',risks:'Persönliche Risiken in diesem Musterfall besprochen.',
     alternatives:'Fiktive akzeptable Alternative erörtert.',comprehension:'Fiktive Rückfragen wurden besprochen.',conversationConfirmed:true};
   const chosen = version => ({...subject,conversationTemplate:{id:selectedGuide.recordId,version}});
@@ -1855,7 +1856,8 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   const {today} = (await req('session',{cookie:admin})).data;
   await req('accounts',{cookie:admin,body:{name:'Fiktiver Empfang',login:'office',role:'office',password:'Test-Office-Only-123'}});
   const office = await login('office','Test-Office-Only-123');
-  const note = (await req('records/note',{cookie:admin,body:{patient:own.id,title:'Fiktiver Bezug',date:today,body:'<script>Testbezug</script>'}})).data;
+  const note = (await req('records/note',{cookie:admin,body:{patient:own.id,healthView:emptyHealthView,title:'Fiktiver Bezug',date:today,
+    body:'<script>Testbezug</script>'}})).data;
   const base = {title:'Fiktiver Intraoralscan',date:today,origin:'Intraoralscan',region:'Oberkiefer',units:'Millimeter',
     contextId:note.id,contextVersion:note.version};
   const path = id => 'patients/' + id + '/scans';
@@ -2149,7 +2151,7 @@ test('documented private charges are reserved once, rechecked after corrections 
   const people = await team('patients');
   const patient = people.find(p => p.name === 'Mia Hoffmann').id;
   const other = people.find(p => p.id !== patient).id;
-  const noteBody = {patient,date,title:'Interner Behandlungsbezug',body:'Klinischer Zusammenhang'};
+  const noteBody = {patient,healthView:emptyHealthView,date,title:'Interner Behandlungsbezug',body:'Klinischer Zusammenhang'};
   const note = await team('records/note',noteBody);
   const item = {type:'GOZ',code:'0010',factor:'2.3',quantity:'1',tooth:''};
   const chargeInput = {item,confirmed:true,noteVersion:note.version};
@@ -2255,7 +2257,7 @@ test('patient visits coordinate arrival, treatment and closure with scopes and e
   const treating = await action(clinical,waiting,'start');
   await action(clinical,roomWaiting,'start',409);
   await action(clinical,treating,'finish',409);
-  const note = {patient:own.id,date,title:'Fiktive Behandlungsnotiz',body:'Fiktiver Behandlungsverlauf',visitAppointment:first.id,
+  const note = {patient:own.id,healthView:emptyHealthView,date,title:'Fiktive Behandlungsnotiz',body:'Fiktiver Behandlungsverlauf',visitAppointment:first.id,
     visitVersion:treating.version};
   await clinical('records/note',{...note,patient:other.id},400);
   await clinical('records/note',{...note,date:'2026-12-30'},400);
@@ -2356,7 +2358,7 @@ test('diagnoses validate official codes, retain exact evidence and keep clinical
   const people = await team('patients');
   const own = people.find(p => p.name === 'Mia Hoffmann');
   const other = people.find(p => p.id !== own.id);
-  const noteInput = {patient:own.id,date,title:'Fiktiver Ausgangsbefund',body:'Erste Fassung für den Test'};
+  const noteInput = {patient:own.id,healthView:emptyHealthView,date,title:'Fiktiver Ausgangsbefund',body:'Erste Fassung für den Test'};
   const note = await team('records/note',noteInput);
   const foreign = await team('records/note',{...noteInput,patient:other.id});
   const catalog = await team('diagnosis-catalog?q=k021');
@@ -2378,7 +2380,7 @@ test('diagnoses validate official codes, retain exact evidence and keep clinical
   assert.deepEqual(row.data.teeth,['26','65']);
   assert.equal(row.data.source.date,date);
   assert.equal(row.data.source.subsequent,false);
-  const laterInput = {patient:own.id,date:'2026-12-30',title:'Fiktiver späterer Beleg',body:'Erste dokumentierte Fassung'};
+  const laterInput = {patient:own.id,healthView:emptyHealthView,date:'2026-12-30',title:'Fiktiver späterer Beleg',body:'Erste dokumentierte Fassung'};
   const laterSource = await team('records/note',laterInput);
   const earlierDiagnosis = {...form,date:'2026-12-29',source:{id:laterSource.id,version:laterSource.version}};
   const laterLinked = await team(path,earlierDiagnosis);
@@ -2470,7 +2472,7 @@ test('BEMA services bind the exact treatment revision and require a new review a
   const people = await team('patients');
   const own = people.find(p => p.name === 'Mia Hoffmann');
   const other = people.find(p => p.name === 'Jonas Klein');
-  const noteBody = {patient:own.id,date,title:'Vertraulicher fiktiver Behandlungstitel',body:'Interner fiktiver klinischer Verlauf'};
+  const noteBody = {patient:own.id,healthView:emptyHealthView,date,title:'Vertraulicher fiktiver Behandlungstitel',body:'Interner fiktiver klinischer Verlauf'};
   const note = await team('records/note',noteBody);
   const foreign = await team('records/note',{...noteBody,patient:other.id});
   const earlier = await team('records/note',{...noteBody,date:'2026-12-30'});
@@ -2778,7 +2780,7 @@ test('practice letters freeze the PDF, preserve cited revisions and replace port
   assert.equal((await clinician('correspondence/templates')).templates.length,3);
   await office('correspondence',undefined,403);
   await portal('correspondence/templates',undefined,403);
-  const note = {patient:first.id,title:'Fiktiver Bezugseintrag',date,body:'Ursprünglicher interner Befund'};
+  const note = {patient:first.id,healthView:emptyHealthView,title:'Fiktiver Bezugseintrag',date,body:'Ursprünglicher interner Befund'};
   const source = await clinician('records/note',note);
   const draftInput = {patient:first.id,template:'referral',title:'Fiktive Bitte um Mitbehandlung',
     recipient:{name:'Fiktive empfangende Praxis',street:'Musterweg 1',city:'10115 Berlin'},
@@ -2898,14 +2900,15 @@ test('health profiles reconcile reviewed sources, protect scope and preserve tre
   const reviewed = await admin(path,{action:'review',category:'medication',version:medicated.version,outcome:'Einträge abgeglichen',
     source,reason:'Angaben beim Gespräch bestätigt'});
   const note = {patient:first.id,title:'Fiktiver Eintrag mit Gesundheitsübersicht',date,body:'Dokumentation für den Test'};
-  const visit = await admin('records/note',note);
-  assert.deepEqual(visit.data.healthProfile,{record:reviewed.record,version:reviewed.version});
+  const healthView = {record:reviewed.record,version:reviewed.version,anamnesis:{id:anamnesis.id,version:anamnesis.version}};
+  const visit = await admin('records/note',{...note,healthView});
+  assert.deepEqual(visit.data.healthView,healthView);
   const corrected = await admin(path,{...medication,action:'edit',entry:medicationId,version:reviewed.version,
     dosage:'Berichtigte Testdosierung',reason:'Angabe aus vorgelegtem Plan berichtigt',retainSource:true,source:undefined});
   assert.equal(corrected.data.reviews.medication.outdated,true);
   assert.deepEqual(corrected.data.entries[1].source,medication.source);
   const updatedVisit = await admin('records/' + visit.id,{...note,body:'Berichtigt',correction:'Ergänzung',version:1},200,'PUT');
-  assert.deepEqual(updatedVisit.data.healthProfile,visit.data.healthProfile);
+  assert.deepEqual(updatedVisit.data.healthView,healthView);
   const ended = await admin(path,{action:'retire',category:'medication',entry:medicationId,version:corrected.version,
     status:'Nicht mehr aktuell',endedOn:date,reason:'Einnahme laut Auskunft beendet'});
   const none = await admin(path,{action:'review',category:'medication',version:ended.version,outcome:'Keine bekannt',
@@ -3010,7 +3013,7 @@ test('odontograms record mixed dentition atomically and preserve dated surface f
   const treatmentPlan = {id:plan.id,version:discussed.version};
   const targets = [{tooth:'16',surfaces:['d','o'],measure:'Fiktive Versorgung Zahn 16',source:{id,version:saved.version}},
     {tooth:'64',surfaces:[],measure:'Fiktive Kontrolle der Zahnposition'}];
-  const input = {patient:first.id,date:exam.date,title:'Fiktive Behandlung',body:'Fiktiver Behandlungsverlauf',targets,treatmentPlan};
+  const input = {patient:first.id,healthView:emptyHealthView,date:exam.date,title:'Fiktive Behandlung',body:'Fiktiver Behandlungsverlauf',targets,treatmentPlan};
   await req('records/note',{cookie:office,body:input,status:403});
   await req('records/note',{cookie:admin,body:{...input,targets:[targets[0],targets[0]]},status:400});
   await req('records/note',{cookie:admin,body:{...input,targets:[{...targets[0],surfaces:['x']}]},status:400});
@@ -3354,7 +3357,8 @@ test('reprocessing ties released batches to qualified staff, original protocols 
   await req(evidencePath,{cookie:portal,status:403});
   await req('records/' + finished.id,{cookie:office,status:404});
   t.mock.timers.setTime(Date.parse('2025-01-03T08:30:00Z'));
-  const newNote = async p => (await req('records/note',{cookie:clinical,body:{patient:p.id,date:day,title:'Fiktive Behandlung',body:'Testbehandlung'}})).data;
+  const newNote = async p => (await req('records/note',{cookie:clinical,body:{patient:p.id,healthView:emptyHealthView,date:day,
+    title:'Fiktive Behandlung',body:'Testbehandlung'}})).data;
   const note = await newNote(first);
   const otherNote = await newNote(other);
   const useBody = {version:note.version,batch:finished.id,batchVersion:finished.data.release.version,batchStateVersion:finished.version,
@@ -3467,7 +3471,8 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   const admin = await login('admin','Test-Practice-Only-123');
   const first = (await req('patients',{cookie:admin,body:patient})).data;
   const other = (await req('patients',{cookie:admin,body:{...patient,first:'Bert'}})).data;
-  const note = (await req('records/note',{cookie:admin,body:{patient:first.id,date:'2025-01-03',title:'Fiktiver Bezug',body:'Testbezug'}})).data;
+  const note = (await req('records/note',{cookie:admin,body:{patient:first.id,healthView:emptyHealthView,date:'2025-01-03',
+    title:'Fiktiver Bezug',body:'Testbezug'}})).data;
   await req('accounts',{cookie:admin,body:{name:'Empfang',login:'office',role:'office',password:pass}});
   await req('accounts',{cookie:admin,body:{name:'Ada',login:'ada',role:'patient',patient:first.id,password:pass}});
   const [office,portal] = await Promise.all(['office','ada'].map(name => login(name,pass)));
@@ -3880,7 +3885,7 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   await admin('accounts',{login:'ada',role:'patient',patient:first.id,password:'Test-Recall-Portal-789'});
   const office = await login('office','Test-Recall-Office-456');
   const ada = await login('ada','Test-Recall-Portal-789');
-  const note = {patient:first.id,title:'Befund',date,body:'Ursprünglicher Eintrag'};
+  const note = {patient:first.id,healthView:emptyHealthView,title:'Befund',date,body:'Ursprünglicher Eintrag'};
   const v1 = await admin('records/note',note);
   await admin('records/' + v1.id,{ ...note,body:'Berichtigt',version:1,correction:'Ergänzung' },200,'PUT');
   const recallDraft = {patient:first.id,category:'Nachsorge',date,note:'Interner Nachsorgehinweis',
@@ -4128,7 +4133,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
     await admin(path + '/download',undefined,404);
   }
   assert.equal((await admin('document-intake?pending=1')).length,0);
-  const note = {patient:first.id,title:'Befund',date,body:'Ursprünglicher Eintrag'};
+  const note = {patient:first.id,healthView:emptyHealthView,title:'Befund',date,body:'Ursprünglicher Eintrag'};
   const v1 = await admin('records/note',note);
   await office('records/note',note,403);
   await office('records/' + v1.id,undefined,404);
@@ -4796,7 +4801,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const patientDownload = await req('/api/attachments/' + attachment.id,{cookie:adaCookie});
   assert.equal(patientDownload.result,pdf);
   const consentInput = {
-    patient:first.id,title:'Fiktives Aufklärungsgespräch',date:today,conversationTime:'00:00',participant:'Dr. Beispiel',
+    patient:first.id,healthView:emptyHealthView,title:'Fiktives Aufklärungsgespräch',date:today,conversationTime:'00:00',participant:'Dr. Beispiel',
     recipient:'Ada Beispiel',body:'Interner Gesprächsverlauf.',risks:'Risiken individuell besprochen.',
     alternatives:'Alternativen erörtert.',decision:'Einwilligung dokumentiert',
   };
@@ -5040,7 +5045,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(await ada(mkvPath + '/copy/' + signed.version),pdf);
   const currentCase = await office('gkv/cases',{...caseInput,quarter:'2026-Q4',coverageFrom:'2026-10-01',coverageUntil:date});
   const mkvPositionInput = {...positionInput,caseId:currentCase.id,date,sites:'26'};
-  const fillingNoteInput = {patient:first.id,date,title:'Fiktiver Behandlungsbezug zur Füllung',body:'Fiktiver Behandlungsverlauf'};
+  const fillingNoteInput = {patient:first.id,healthView:emptyHealthView,date,title:'Fiktiver Behandlungsbezug zur Füllung',body:'Fiktiver Behandlungsverlauf'};
   const fillingNote = await admin('records/note',fillingNoteInput);
   const benefit = await admin('gkv/services',{...mkvPositionInput,treatmentConfirmed:true,
     treatmentSource:{id:fillingNote.id,version:fillingNote.version}});
@@ -6723,7 +6728,7 @@ test('case copies release only selected files for the exact patient and freeze e
   const {row:scan} = (await req('patients/' + person.id + '/scans',{cookie:admin,form:scanForm})).data;
   const image = fixtureDicom({patientName:person.details.last + '^' + person.details.first,
     birth:person.details.birth.replaceAll('-',''),acquisition:today.replaceAll('-','')});
-  const context = await team('records/note',{patient:person.id,date:today,title:'Fiktiver Behandlungsbezug',body:'Testbezug'});
+  const context = await team('records/note',{patient:person.id,healthView:emptyHealthView,date:today,title:'Fiktiver Behandlungsbezug',body:'Testbezug'});
   const xrayForm = new FormData();
   for (const [key,value] of Object.entries({title:'Fiktive Röntgendatei',date:today,origin:'In der Praxis aufgenommen',
     region:'Einzelzahn oder Teilbereich',type:'Einzelzahnaufnahme',contextId:context.id,teeth:'16',indication:'Fiktive Indikation',

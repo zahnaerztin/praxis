@@ -1442,7 +1442,10 @@ function healthSummary(profile) {
 function healthSourceLabel(source) {
   return source.kind + (source.version ? ' · Fassung ' + source.version : '') + (source.reference ? ' · ' + source.reference : '');
 }
-function healthEntryDetails(entry) {
+function healthAnamnesisButton(id,version) {
+  return id && version ? button('Anamnesefassung ' + version + ' ansehen','health-anamnesis:' + id + ':' + version,'clock','quiet') : '';
+}
+function healthEntryDetails(entry,showSource = true) {
   const medication = entry.category === 'medication';
   const specifics = medication ? [['Wirkstoff',entry.substance],['Wirkstärke',entry.strength],['Darreichungsform',entry.form],
     ['Anwendungsweg',entry.administration],['Dokumentierte Dosierung',entry.dosage],['Einnahmegrund',entry.indication],['Kennzeichnung',entry.flag]] :
@@ -1450,7 +1453,7 @@ function healthEntryDetails(entry) {
   return detailList([['Bezeichnung',entry.name],['Status',entry.status],...specifics,
     [medication ? 'Einnahmebeginn' : 'Bekannt seit',entry.knownSince ? displayDate(entry.knownSince) : ''],
     ['Enddatum',entry.endedOn ? displayDate(entry.endedOn) : ''],['Quelle',healthSourceLabel(entry.source)],['Interne Hinweise',entry.note]]) +
-    (entry.source.record ? '<div class="panel-copy">' + link('Geprüften Anamnesebogen öffnen','record/' + entry.source.record,'file') + '</div>' : '');
+    (showSource && entry.source.record ? '<div class="panel-copy">' + healthAnamnesisButton(entry.source.record,entry.source.version) + '</div>' : '');
 }
 function healthEntryCard(entry,patient) {
   let actions = '';
@@ -1471,12 +1474,13 @@ function healthProfilePage(profile,patient) {
     detailList([['Geprüft am',timestamp(anamnesis.at)],...[
       ['allergies','Allergien'],['medication','Medikation'],['anticoagulants','Blutverdünner'],['boneMedication','Knochenmedikation'],
     ].map(([key,label]) => [label,[anamnesis.answers[key]?.state,anamnesis.answers[key]?.details].filter(Boolean).join(' · ')])]),
-    link('Anamnesebogen öffnen','record/' + anamnesis.id,'file')) : '';
+    healthAnamnesisButton(anamnesis.id,anamnesis.version)) : '';
   return Object.entries(healthLabels).map(([category,label]) => {
     const list = entries.filter(entry => entry.category === category && entry.status === 'Aktiv');
     const last = reviews[category];
     return panel(label,'<p class="panel-copy">' + esc(healthReviewLabel(last,anamnesis)) + '</p>' +
-      (last ? detailList([['Quelle des Abgleichs',healthSourceLabel(last.source)],['Abgleichvermerk',last.note]]) : '') +
+      (last ? detailList([['Quelle des Abgleichs',healthSourceLabel(last.source)],['Abgleichvermerk',last.note]]) +
+        (last.source.record ? '<div class="panel-copy">' + healthAnamnesisButton(last.source.record,last.source.version) + '</div>' : '') : '') +
       (list.length ? list.map(entry => healthEntryCard(entry,patient)).join('') : empty('Keine aktiven Einträge dokumentiert.')),
       state.recovery ? '' : '<div class="actions">' + button('Eintrag hinzufügen','health-add:' + patient + ':' + category,'plus','primary') +
       button('Abgleich dokumentieren','health-review:' + patient + ':' + category,'check') + '</div>');
@@ -1486,15 +1490,22 @@ function healthProfilePage(profile,patient) {
     (profile.record ? panel('Änderungsverlauf','<p class="panel-copy">Fassung ' + profile.version + '</p>',
       button('Versionen anzeigen','history:' + profile.record,'clock')) : '');
 }
-function healthSnapshotContent(data) {
+function healthSnapshotContent(data,anamnesis) {
   const labels = {add:'Eintrag erfasst',edit:'Eintrag berichtigt',retire:'Status geändert',reactivate:'Wieder aktiviert',review:'Abgleich dokumentiert'};
   return detailList([['Änderung',labels[data.event.action]],['Bereich',healthLabels[data.event.category]],['Grund',data.event.reason]]) +
-    healthSummary({data}) + data.entries.map(entry => healthEntryCard(entry)).join('');
+    healthSummary({data,anamnesis}) + data.entries.map(entry => healthEntryCard(entry)).join('');
 }
-function healthSnapshotPanel(snapshot) {
-  return snapshot ? panel('Gesundheitsübersicht bei Anlage',
-    '<p class="panel-copy">Dokumentierter Aktenstand bei Anlage dieses Eintrags. Fassung ' + esc(snapshot.version) + '.</p>',
-    button('Gespeicherten Stand öffnen','health-snapshot:' + snapshot.record + ':' + snapshot.version,'clock')) : '';
+function healthSnapshotPanel({healthProfile,healthView:view}) {
+  const snapshot = view || healthProfile;
+  if (!snapshot) return '';
+  const anamnesis = view?.anamnesis;
+  const details = detailList([['Gesundheitsübersicht',snapshot.record ? 'Fassung ' + snapshot.version :
+    'Bei der Anlage war keine Gesundheitsübersicht erfasst.'],
+    ...(view ? [['Geprüfte Anamnese',anamnesis ? 'Fassung ' + anamnesis.version : 'Bei der Anlage lag kein geprüfter Bogen vor.']] : [])]);
+  const snapshotButton = snapshot.record ? button('Gesundheitsfassung ' + snapshot.version + ' ansehen',
+    'health-snapshot:' + snapshot.record + ':' + snapshot.version + (anamnesis ? ':' + anamnesis.id + ':' + anamnesis.version : ''),'clock') : '';
+  const actions = snapshotButton + healthAnamnesisButton(anamnesis?.id,anamnesis?.version);
+  return panel('Gesundheitsstand bei Anlage',details,actions ? '<div class="actions">' + actions + '</div>' : '');
 }
 function healthFormFields(entry,category) {
   const medication = category === 'medication';
@@ -5557,7 +5568,7 @@ async function consentView(id) {
   const points = conversationFields.map(([key,label]) => [label,d[key]]);
   return '<a class="text-link back" href="#patient/' + row.patient + '/files">‹ Dokumente der Patientenakte</a>' +
     pageHead(d.title,'Aufklärungsgespräch · Fassung ' + row.version + ' · ' + (d.decision || 'Offen'),actions) +
-    healthSnapshotPanel(d.healthProfile) +
+    healthSnapshotPanel(d) +
     panel('Gesprächsdokumentation',detailList([
       ['Gesprächsdatum',displayDate(d.date) + (d.conversationTime ? ' · ' + d.conversationTime : '')],['Aufklärende Person',d.participant],
       ['Aufgeklärte Person',d.recipient],['Rolle',d.recipientRole],...(d.representation ? [['Grundlage der Vertretung',d.representation]] : []),
@@ -7584,7 +7595,7 @@ async function recordView(id) {
     (kind === 'note' && clinical() ? (d.visitAppointment ? panel('Behandlungsbesuch','<div class="panel-copy">' +
       link('Termin öffnen','record/' + d.visitAppointment.id,'calendar') +
       button('Bezugsfassung ' + d.visitAppointment.version + ' ansehen','letter-source:' + d.visitAppointment.id + ':' + d.visitAppointment.version,'file') +
-      '</div>') : '') + healthSnapshotPanel(d.healthProfile) + treatmentNoteDetails(row) +
+      '</div>') : '') + healthSnapshotPanel(d) + treatmentNoteDetails(row) +
       (await Promise.all([instrumentUsePanel(row),noteGkvServices(row),notePrivateCharges(row)])).join('') : '') + history;
 }
 const diagnosisCertainty = {G:'Gesichert',V:'Verdacht',A:'Ausgeschlossen',Z:'Zustand nach'};
@@ -10793,13 +10804,88 @@ async function mkvAction(id,action) {
     updateChoices();
   }
 }
+function recordHealthPreview(profile) {
+  const active = profile.data.entries.filter(entry => entry.status === 'Aktiv');
+  const anamnesis = profile.anamnesis;
+  return '<h3>Gesundheitsstand für diesen Eintrag</h3>' + detailList([
+    ['Gesundheitsübersicht',profile.version ? 'Fassung ' + profile.version : 'Noch keine Gesundheitsübersicht erfasst'],
+    ['Zuletzt geprüfte Anamnese',anamnesis ? 'Fassung ' + anamnesis.version + ' · geprüft am ' + timestamp(anamnesis.at) : 'Keine geprüfte Anamnese'],
+  ]) + healthSummary(profile) + (active.length ? active.map(entry => '<section class="panel-copy"><h4>' +
+    esc(healthLabels[entry.category]) + '</h4>' + healthEntryDetails(entry,false) + '</section>').join('') :
+    '<p>Keine aktiven Einträge dokumentiert.</p>') + (anamnesis ? '<h4>Angaben aus der geprüften Anamnese</h4>' +
+    detailList([['allergies','Allergien'],['medication','Medikation'],['anticoagulants','Blutverdünner'],
+      ['boneMedication','Knochenmedikation']].map(([key,label]) => [label,
+        [anamnesis.answers[key]?.state,anamnesis.answers[key]?.details].filter(Boolean).join(' · ')])) : '');
+}
+function setupRecordHealthView(form,context,initialPatient,initialProfile) {
+  const picker = form.querySelector('select[name="patient"]');
+  const content = form.querySelector('[data-health-preview-content]');
+  const notice = form.querySelector('[data-health-preview-status]');
+  const refresh = form.querySelector('[data-health-preview-refresh]');
+  const confirmed = form.elements.healthConfirmed;
+  const submit = form.querySelector('button[type="submit"]');
+  let patient = initialPatient, profile = initialProfile, request = 0, pending = false;
+  const currentPatient = () => picker ? picker.value : initialPatient;
+  const show = () => { content.innerHTML = profile ? recordHealthPreview(profile) : ''; };
+  const load = async () => {
+    const token = ++request;
+    const selected = currentPatient();
+    patient = selected;
+    profile = null;
+    confirmed.checked = false;
+    show();
+    if (!selected) {
+      pending = false;
+      submit.disabled = false;
+      refresh.disabled = false;
+      notice.textContent = 'Wählen Sie zuerst eine Patientenakte.';
+      return;
+    }
+    pending = true;
+    submit.disabled = true;
+    refresh.disabled = true;
+    notice.textContent = 'Gesundheitsstand wird geladen …';
+    try {
+      context.checkView();
+      const loaded = await api('/patients/' + selected + '/health-profile');
+      if (token !== request || !context.onOriginalView(form) || currentPatient() !== selected) return;
+      profile = loaded;
+      show();
+      notice.textContent = 'Prüfen und bestätigen Sie den angezeigten Stand vor dem Speichern.';
+      form.querySelector('.form-error').hidden = true;
+    } catch (error) {
+      if (token === request && form.isConnected && currentPatient() === selected) notice.textContent = error.message;
+    } finally {
+      if (token === request) { pending = false; submit.disabled = false; refresh.disabled = false; }
+    }
+  };
+  picker?.addEventListener('change',load);
+  refresh.addEventListener('click',load);
+  show();
+  if (!profile && currentPatient()) load();
+  return {
+    value() {
+      if (pending || !profile || !patient || patient !== currentPatient()) throw new Error('Laden und prüfen Sie zuerst den Gesundheitsstand der ausgewählten Patientenakte.');
+      if (!confirmed.checked) throw new Error('Bestätigen Sie, dass Sie den angezeigten Gesundheits- und Anamnesestand geprüft haben.');
+      return {record:profile.record || null,version:profile.version,
+        anamnesis:profile.anamnesis ? {id:profile.anamnesis.id,version:profile.anamnesis.version} : null};
+    },
+    invalidate() {
+      profile = null;
+      confirmed.checked = false;
+      show();
+      notice.textContent = 'Gesundheitsübersicht oder Anamnese wurde geändert. Laden und prüfen Sie den aktuellen Stand erneut. Ihre Eingaben bleiben erhalten.';
+    },
+    busy(value) { refresh.disabled = value; if (picker) picker.disabled = value; },
+  };
+}
 async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormContext()) {
   const row = id ? await api('/records/' + id) : null;
   kind = row?.kind || kind;
   const d = row?.data || {};
   const educationForm = kind === 'consent' || kind === 'patientinfo';
   const visitNote = kind === 'note' && (d.visitAppointment || !row && extra?.kind === 'appointment');
-  const guardedForm = educationForm || visitNote || kind === 'tooth' || kind === 'qm';
+  const guardedForm = educationForm || kind === 'note' || kind === 'tooth' || kind === 'qm';
   const fixedEducationPatient = educationForm && Boolean(patientId);
   if (guardedForm && !context.canOpen()) return;
   let qmReviewSource;
@@ -10917,17 +11003,24 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   const selected = choosePatient ? patientSelect(await patients(),patientId) : '';
   const correction = row && ['note','tooth','consent','patientinfo'].includes(kind) ? area('correction','Grund der Berichtigung','') : '';
   const showHealth = clinical() && ['note','consent'].includes(kind);
-  const healthPatient = row?.patient || patientId;
-  const [preview,visitPatient,educationPatient,historicalAppointment,toothPatient] = await Promise.all([
+  const bindHealthView = showHealth && !row;
+  const healthPatient = row?.patient || appointment?.patient || patientId;
+  const [preview,visitPatient,educationPatient,historicalAppointment,toothPatient,fixedNotePatient] = await Promise.all([
     showHealth && healthPatient ? api('/patients/' + healthPatient + '/health-profile') : null,
     visitNote ? api('/patients/' + (appointment?.patient || row.patient)) : null,
     educationForm && healthPatient ? api('/patients/' + healthPatient) : null,
     d.visitAppointment ? api('/records/' + d.visitAppointment.id + '/history')
       .then(revisions => revisions.find(revision => revision.version === d.visitAppointment.version)) : null,
     kind === 'tooth' ? api('/patients/' + (row?.patient || patientId)) : null,
+    noteContext && healthPatient ? api('/patients/' + healthPatient) : null,
   ]);
-  const healthPreview = showHealth ? '<div data-health-preview>' + (preview ?
-    '<h3>Aktueller Stand von Medikation und Allergien</h3>' + healthSummary(preview) : '') + '</div>' : '';
+  const healthPreview = bindHealthView ? '<section class="plan-part" data-health-preview><div data-health-preview-content></div>' +
+    '<p role="status" aria-live="polite" data-health-preview-status>' +
+      (preview ? 'Prüfen und bestätigen Sie den angezeigten Stand vor dem Speichern.' : 'Wählen Sie eine Patientenakte und laden Sie den Gesundheitsstand.') + '</p>' +
+    '<button type="button" class="btn quiet" data-health-preview-refresh>Gesundheitsstand erneut laden</button>' +
+    '<label class="check-field"><input type="checkbox" name="healthConfirmed" required>' +
+    'Ich habe den angezeigten Gesundheits- und Anamnesestand dieser Patientenakte geprüft.</label></section>' :
+    showHealth && preview ? '<div data-health-preview><h3>Aktueller Stand von Medikation und Allergien</h3>' + healthSummary(preview) + '</div>' : '';
   const appointmentSnapshot = appointment || historicalAppointment;
   const appointmentContext = visitPatient ? patientFormIdentity(visitPatient) + (appointmentSnapshot ? detailList([
     ['Zugeordneter Termin',appointmentSnapshot.data.title],
@@ -10937,8 +11030,11 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
       visitDateTime(appointmentSnapshot.data.visit.started) : 'Nicht dokumentiert'],
   ]) : detailList([['Terminfassung',String(d.visitAppointment.version)]])) : '';
   if (guardedForm && !context.canOpen()) return;
+  let healthControl;
+  const identity = educationPatient || toothPatient || fixedNotePatient;
   modal(kindNames[kind] + (row ? ' bearbeiten' : ' erfassen'),appointmentContext +
-    (educationPatient ? patientFormIdentity(educationPatient) : '') + (toothPatient ? patientFormIdentity(toothPatient) : '') + formIntro + healthPreview + grid(selected + split + correction) + additional,
+    (identity ? patientFormIdentity(identity) : '') + formIntro +
+    (bindHealthView && selected ? grid(selected) : '') + healthPreview + grid((bindHealthView ? '' : selected) + split + correction) + additional,
     kind === 'message' ? 'Nachricht senden' : kind === 'request' && !row ? 'Anfrage senden' : 'Speichern', async form => {
       if (guardedForm) context.checkView();
       const value = kind === 'invoice' ? positionValues(form.querySelector('.form-grid')) : serialize(form);
@@ -10947,6 +11043,10 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
       if (kind === 'invoice' && patientId) value.patient = patientId;
       if (appointment) Object.assign(value,{patient:appointment.patient,visitAppointment:appointment.id,visitVersion:appointment.version});
       if (noteContext) value.patient = patientId;
+      if (bindHealthView) {
+        value.healthView = healthControl.value();
+        delete value.healthConfirmed;
+      }
       if (kind === 'note') Object.assign(value,noteEditor());
       if (kind === 'tooth') value.tooth = d.tooth;
       if (kind === 'qm' && value.category === 'Gesprächsvorlage') {
@@ -10979,7 +11079,13 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
         const duration = form.elements['mkvMinutes' + index];
         return duration ? {...item,minutes:duration.value} : item;
       });
-      const changed = await api('/records/' + (row?.id || kind),row ? 'PUT' : 'POST',value);
+      let changed;
+      if (healthControl) healthControl.busy(true);
+      try { changed = await api('/records/' + (row?.id || kind),row ? 'PUT' : 'POST',value); }
+      catch (error) {
+        if (error.code === 'health_view_changed' && context.onOriginalView(form)) healthControl?.invalidate();
+        throw error;
+      } finally { if (healthControl) healthControl.busy(false); }
       success(kind === 'message' ? 'Nachricht im Portal eingestellt.' : kind === 'request' ? 'Terminanfrage gesendet.' : 'Eintrag gespeichert.');
       if (guardedForm && !context.onOriginalView(form)) return;
       if (location.hash === '#record/' + changed.id) await render();
@@ -10988,21 +11094,7 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   if (appointment || d.visitAppointment) dialog.querySelector('form').elements.date.readOnly = true;
   if (kind === 'note') noteEditor = setupNoteTeeth(dialog.querySelector('form'),row,appointment?.patient || patientId,noteContext);
   if (kind === 'consent' && !row) setupConversationGuidance(dialog.querySelector('form'),conversationTemplates);
-  if (showHealth && selected) {
-    const picker = dialog.querySelector('select[name="patient"]');
-    const content = dialog.querySelector('[data-health-preview]');
-    picker.addEventListener('change',async () => {
-      const patient = picker.value;
-      content.innerHTML = '';
-      if (!patient) return;
-      try {
-        const profile = await api('/patients/' + patient + '/health-profile');
-        if (patient === picker.value) content.innerHTML = '<h3>Aktueller Stand von Medikation und Allergien</h3>' + healthSummary(profile);
-      } catch (error) {
-        if (patient === picker.value) content.textContent = error.message;
-      }
-    });
-  }
+  if (bindHealthView) healthControl = setupRecordHealthView(dialog.querySelector('form'),context,healthPatient,preview);
   if (kind === 'invoice') {
     setupInvoiceItems();
     const form = dialog.querySelector('form');
@@ -12782,11 +12874,22 @@ async function runAction(action, target) {
     case 'health-retire':
     case 'health-reactivate':
     case 'health-review': await healthAction(a,b,type.slice(7),c); break;
+    case 'health-anamnesis':
     case 'health-snapshot': {
+      const route = routeVersion;
+      const form = dialog.querySelector('form');
+      const wasOpen = dialog.open;
       const rows = await api('/records/' + a + '/history');
-      const row = rows.find(revision => revision.version === Number(b) && revision.data.reviews && revision.data.entries);
-      if (!row) throw new Error('Gespeicherte Gesundheitsübersicht nicht gefunden.');
-      modal('Gesundheitsübersicht · Fassung ' + b,healthSnapshotContent(row.data));
+      if (route !== routeVersion || wasOpen !== dialog.open || dialog.querySelector('form') !== form) break;
+      const row = rows.find(revision => revision.version === Number(b));
+      if (type === 'health-anamnesis') {
+        if (row?.data.title !== 'Anamnesebogen' || row.data.status !== 'Geprüft')
+          throw new Error('Die verknüpfte geprüfte Anamnesefassung wurde nicht gefunden.');
+        modal('Geprüfter Anamnesebogen · Fassung ' + b,anamnesisRecordContent(row.data));
+      } else {
+        if (!row?.data.reviews || !row.data.entries) throw new Error('Die gespeicherte Gesundheitsfassung wurde nicht gefunden.');
+        modal('Gesundheitsübersicht · Fassung ' + b,healthSnapshotContent(row.data,c ? {id:c,version:Number(d)} : null));
+      }
       break;
     }
     case 'followup-new': await followupNew(a,b,c); break;
@@ -13264,7 +13367,7 @@ async function runAction(action, target) {
 function historyContent(d) {
   if (d.treatmentTargets || d.treatmentPlan) return detailList([['Behandlung',d.title],['Behandlungstag',displayDate(d.date)],
     ['Anamnese',d.anamnesis],['Befunde und Diagnosen',d.diagnosis],['Dokumentation',d.body],
-    ['Nachsorge',d.followUp],['Grund der Berichtigung',d.correction]]) + treatmentNoteDetails({data:d});
+    ['Nachsorge',d.followUp],['Grund der Berichtigung',d.correction]]) + treatmentNoteDetails({data:d}) + healthSnapshotPanel(d);
   if (d.treatmentSource && d.caseId) {
     return detailList([['Gebührennummer',d.code],['Leistungsdatum',displayDate(d.date)],['Anzahl',gkvPoints(d.halves)],
       ['Punkte je Leistung',String(d.points)],['Stand',d.status],['Behandlungsfassung',String(d.treatmentSource.version)],
@@ -13366,10 +13469,10 @@ function historyContent(d) {
     subsidy:'Fremdanteil',reference:'Referenz',plan:'Plan-ID',responsible:'Verantwortlich',category:'Kategorie',direction:'Richtung',filename:'Datei',size:'Größe in Byte',
     pages:'Seiten',note:'Mitteilung bei der Einreichung',review:'Interner Prüfvermerk',feedback:'Mitteilung im Patientenportal',
     attachment:'Übernommenes Dokument',fileRemoved:'Datei aus Eingang entfernt am',sourceIntake:'Ursprüngliche Einreichung' };
-  return detailList(Object.entries(d).filter(([k,v]) => !['decisionDetails','fileScan'].includes(k) && v !== null).map(([k,v]) =>
+  return detailList(Object.entries(d).filter(([k,v]) => !['decisionDetails','fileScan','healthProfile','healthView'].includes(k) && v !== null).map(([k,v]) =>
     [labels[k] || k,['amount','subsidy'].includes(k) ? money(v) : typeof v === 'boolean' ? (v ? 'Ja' : 'Nein') : String(v)])) +
     (fileScan ? detailList([['Schadsoftware-Prüfung',fileScan.engine],['Geprüft am',timestamp(fileScan.checkedAt)],
-      ['Signaturstand',timestamp(fileScan.signatureDate)]]) : '');
+      ['Signaturstand',timestamp(fileScan.signatureDate)]]) : '') + healthSnapshotPanel(d);
 }
 async function enter(data,form = root.querySelector('#auth-form')) {
   const {account,mfa,verificationRequired} = await api('/login','POST',data);

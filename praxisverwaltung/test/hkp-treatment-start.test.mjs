@@ -38,7 +38,7 @@ test('prothetic start pins note and original approval, and requires explicit ins
   const event=(p,version,action,extra={})=>team('payers/'+p.id+'/events',{version,action,date:today,note:'Fiktiv',
     channel:'Post',reference:'Schriftliche Rückmeldung',hkpConfirmed:true,...extra});
   const approval=await event(payer,payer.version,'approve',{noticeDate:date,subsidy:'239,03'});
-  const note=await team('records/note',{patient:patient.id,date,title:'Präparation',body:'Erste prothetische Maßnahme',
+  const note=await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date,title:'Präparation',body:'Erste prothetische Maßnahme',
     treatmentPlan:{id:plan.id,version:accepted.version}});
   const base={version:accepted.version,payer:payer.id,payerVersion:approval.version,note:note.id,noteVersion:note.version,
     approvalAvailableOn:date,availabilityReference:'Eingang am Behandlungstag, vor Termin geprüft',measure:'Präparation Zahn 16',

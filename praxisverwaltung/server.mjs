@@ -4221,7 +4221,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       }
       if (['note','consent'].includes(kind)) {
         const health = healthProfile(patient);
-        if (health) data.healthProfile = {record:health.id,version:health.version};
+        const anamnesis = anamnesisFor(patient,'Geprüft');
+        const view = input.healthView;
+        const expectedAnamnesis = anamnesis ? {id:anamnesis.id,version:anamnesis.version} : null;
+        check(view && typeof view === 'object' && !Array.isArray(view) &&
+          view.record === (health?.id || null) &&
+          Number.isSafeInteger(view.version) && view.version === (health?.version || 0) &&
+          (expectedAnamnesis ? view.anamnesis?.id === expectedAnamnesis.id &&
+            view.anamnesis?.version === expectedAnamnesis.version : view.anamnesis === null),
+        'Medikation, Allergien oder die geprüfte Anamnese wurden geändert. Prüfen Sie die aktuelle Übersicht erneut.',409,'health_view_changed');
+        data.healthView = {record:health?.id || null,version:health?.version || 0,anamnesis:expectedAnamnesis};
       }
       if (kind === 'note' && input.visitAppointment) {
         const appointment = readRecord(field(input.visitAppointment,'Termin des Besuchs',36,true));
@@ -4299,6 +4308,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         validateHkpContinuation(data,previous.patient);
       }
       if (previous.data.healthProfile) data.healthProfile = previous.data.healthProfile;
+      if (previous.data.healthView) data.healthView = previous.data.healthView;
       if (previous.kind === 'note' && previous.data.visitAppointment) {
         check(data.date === previous.data.date,'Der Behandlungstag des verknüpften Besuchs bleibt erhalten.');
         data.visitAppointment = previous.data.visitAppointment;

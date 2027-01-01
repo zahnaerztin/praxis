@@ -68,13 +68,13 @@ test('treatment links use the event date of the exact plan revision, including c
       examinationTime:null,timestamp:'2026-12-31T12:00:00Z'},
   ]);
   const note = {patient:patient.id,title:'Fiktive Behandlung',body:'Fiktiv'};
-  const create = (id,version,date,status=200) => req('records/note',{...note,date,treatmentPlan:{id,version}},status);
+  const create = (id,version,date,status=200) => req('records/note',{healthView:{record:null,version:0,anamnesis:null},...note,date,treatmentPlan:{id,version}},status);
   await create(hkp,1,'2026-12-19',409);
   const discussed = await create(hkp,1,'2026-12-20');
   const target = {tooth:'16',surfaces:[],measure:'Fiktive Kontrolle',source:{id:finding,version:1}};
-  const linked = await req('records/note',{...note,date:'2026-12-20',targets:[target]});
+  const linked = await req('records/note',{healthView:{record:null,version:0,anamnesis:null},...note,date:'2026-12-20',targets:[target]});
   assert.equal(linked.data.treatmentTargets[0].source.version,1);
-  await req('records/note',{...note,date:'2026-12-20',targets:[{...target,source:{id:finding,version:2}}]},409);
+  await req('records/note',{healthView:{record:null,version:0,anamnesis:null},...note,date:'2026-12-20',targets:[{...target,source:{id:finding,version:2}}]},409);
   await create(hkp,2,'2026-12-24',409);
   await create(hkp,2,'2026-12-25');
   await create(kva,1,'2026-12-19',409);

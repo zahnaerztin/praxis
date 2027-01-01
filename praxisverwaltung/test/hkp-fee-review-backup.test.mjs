@@ -56,7 +56,7 @@ test('backup binds the fee review to the exact approved followup and source',asy
     hkpConfirmed:true,noticeDate:date,subsidy:'239,03',document};
   const approval = await team('payers/' + payer.id + '/events',event);
   await registerHkpStart(team,{plan:accepted,payer,approval,date});
-  const note = await team('records/note',{patient:patient.id,date,title:'Abbruch',body:'Fiktiver Abbruch',
+  const note = await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date,title:'Abbruch',body:'Fiktiver Abbruch',
     treatmentPlan:{id:source.id,version:accepted.version}});
   const review = await team(path + '/partial-review',{version:accepted.version,confirmed:true,payer:payer.id,payerVersion:approval.version,
     note:note.id,noteVersion:note.version,reason:'Abbruch',treatmentState:'Präparation',insurerInformation:'Kasse informiert',

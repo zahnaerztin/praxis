@@ -49,7 +49,7 @@ test('amended HKP start links the earlier evidenced treatment without relabellin
       category:'Zahnersatz und HKP',plan:plan.id});
     const approval=await team('payers/'+payer.id+'/events',{version:payer.version,action:'approve',date:today,note:'Fiktiv',
       channel:'Post',reference:'Bewilligung',hkpConfirmed:true,noticeDate,subsidy:'239,03'});
-    const note=await team('records/note',{patient:person.id,date:noteDate,title:'Maßnahme',body:'Prothetischer Schritt',
+    const note=await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:person.id,date:noteDate,title:'Maßnahme',body:'Prothetischer Schritt',
       treatmentPlan:{id:plan.id,version:planVersion}});
     return {version:planVersion,payer:payer.id,payerVersion:approval.version,note:note.id,noteVersion:note.version,
       approvalAvailableOn:noticeDate,availabilityReference:'Nachgewiesener Zugang vor der Maßnahme',measure:'Prothetischer Schritt',
@@ -99,7 +99,7 @@ test('amended HKP start links the earlier evidenced treatment without relabellin
   assert.deepEqual(reviewed.data.earlierStartReview,{previous:{id:ended.id,version:ended.version},reason:review.reason});
   assert.equal((await team(starts)).problem,null);
 
-  const correctedNote=await team('records/note',{patient:person.id,date:'2026-12-06',title:'Korrigierter Beginn',body:'Prothetischer Schritt',
+  const correctedNote=await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:person.id,date:'2026-12-06',title:'Korrigierter Beginn',body:'Prothetischer Schritt',
     treatmentPlan:{id:plan.id,version:first.version}});
   const correction={id:ended.id,version:ended.version,reason:'Erster Behandlungsschritt anhand der Akte berichtigt'};
   const replacement={...firstSource,version:second.version,note:correctedNote.id,noteVersion:correctedNote.version,replaces:correction};

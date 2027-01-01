@@ -318,11 +318,42 @@ function overview(archive,files) {
     return valueHtml(fields,'diagnosis') + '<dl><dt>Befundbezug</dt><dd>' + reference + timing + '</dd></dl>';
   }
   function noteFields(data) {
-    const {visitAppointment,...fields} = data;
-    if (!visitAppointment) return valueHtml(fields,'note');
-    const {id,version} = visitAppointment;
-    return valueHtml(fields,'note') + '<dl><dt>Behandlungsbesuch</dt><dd>' +
-      revisionReference(id,version,'Zugeordnete Terminfassung ' + version) + '</dd></dl>';
+    const {visitAppointment,healthView,healthProfile,...fields} = data;
+    const visit = visitAppointment ? '<dl><dt>Behandlungsbesuch</dt><dd>' +
+      revisionReference(visitAppointment.id,visitAppointment.version,'Zugeordnete Terminfassung ' + visitAppointment.version) + '</dd></dl>' : '';
+    return valueHtml(fields,'note') + visit + healthViewFields(healthView,healthProfile);
+  }
+  function healthViewFields(view,profile) {
+    if (!view && !profile) return '';
+    const recorded = view || profile;
+    const health = recorded?.record && Number.isSafeInteger(recorded.version) && recorded.version > 0 ?
+      revisionReference(recorded.record,recorded.version,'Gesundheitsübersicht · Fassung ' + recorded.version) :
+      view?.version === 0 && view.record === null ? 'Keine Gesundheitsübersicht vorhanden' : 'Gesundheitsübersicht: Fassung nicht dokumentiert';
+    const anamnesis = view ? (view.anamnesis?.id && Number.isSafeInteger(view.anamnesis.version) && view.anamnesis.version > 0 ?
+      revisionReference(view.anamnesis.id,view.anamnesis.version,'Geprüfte Anamnese · Fassung ' + view.anamnesis.version) :
+      view.anamnesis === null ? 'Keine geprüfte Anamnese vorhanden' : 'Geprüfte Anamnese: Fassung nicht dokumentiert') : '';
+    return '<dl><dt>Gesundheitsübersicht bei Anlage</dt><dd>' + health + '</dd>' +
+      (view ? '<dt>Gesichtete Anamnese bei Anlage</dt><dd>' + anamnesis + '</dd>' : '') + '</dl>';
+  }
+  function consentFields(data) {
+    const {healthView,healthProfile,...fields} = data;
+    return valueHtml(fields,'consent') + healthViewFields(healthView,healthProfile);
+  }
+  function healthProfileFields(data) {
+    const sources = [];
+    for (const entry of data.entries || []) {
+      if (entry.source?.kind === 'Geprüfte Anamnese') sources.push({id:entry.source.record,version:entry.source.version,
+        label:'Quelle für ' + (entry.name || 'Gesundheitseintrag')});
+    }
+    for (const [category,review] of Object.entries(data.reviews || {})) {
+      if (review.anamnesis) sources.push({...review.anamnesis,label:'Abgleich ' + (category === 'medication' ? 'Medikation' :
+        category === 'sensitivity' ? 'Allergien und Unverträglichkeiten' : category)});
+      if (review.source?.kind === 'Geprüfte Anamnese') sources.push({id:review.source.record,version:review.source.version,
+        label:'Quelle des Abgleichs ' + (category === 'medication' ? 'Medikation' : category === 'sensitivity' ? 'Allergien und Unverträglichkeiten' : category)});
+    }
+    const valid = sources.filter(item => item.id && Number.isSafeInteger(item.version) && item.version > 0);
+    return valueHtml(data,'healthprofile') + (valid.length ? '<h4>Zugeordnete Anamnesefassungen</h4><ul>' + valid.map(item =>
+      '<li>' + revisionReference(item.id,item.version,item.label + ' · Fassung ' + item.version) + '</li>').join('') + '</ul>' : '');
   }
   function instrumentUseFields(data) {
     const {note,noteVersion,batch,...fields} = data;
@@ -554,7 +585,8 @@ function overview(archive,files) {
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
-    ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],
+    ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],
+    ['healthprofile',healthProfileFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],
     ['swshistory',data => valueHtml({

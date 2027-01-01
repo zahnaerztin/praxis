@@ -24,7 +24,7 @@ test('treatment notes and corrections require a plausible treatment date',async 
   }
   await req('login',{login:'demo',password:'PraxisDemo-2026'});
   const patient = (await req('patients')).find(person => person.name === 'Mia Hoffmann');
-  const note = {patient:patient.id,title:'Fiktive Behandlung',body:'Fiktive Dokumentation',date:'2026-12-30'};
+  const note = {patient:patient.id,healthView:{record:null,version:0,anamnesis:null},title:'Fiktive Behandlung',body:'Fiktive Dokumentation',date:'2026-12-30'};
   await req('records/note',{...note,date:'2027-01-01'},400);
   await req('records/note',{...note,date:'1980-01-01'},400);
   const original = await req('records/note',note);

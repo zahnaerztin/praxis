@@ -74,7 +74,7 @@ test('backup and archive retain the previous HKP treatment step and reject corru
   const nextPayer=await call('records/payer',{patient:patient.id,date:today,title:'Bewilligte Änderung',status:'Offen',body:'Test',category:'Zahnersatz und HKP',plan:current.id});
   const nextApproval=await call('payers/'+nextPayer.id+'/events',{version:nextPayer.version,action:'approve',date:today,note:'Fiktiv',
     channel:'Post',reference:'Neuer Bescheid',hkpConfirmed:true,noticeDate:today,subsidy:'400'});
-  const note=await call('records/note',{patient:patient.id,date:today,title:'Fortsetzung',body:'Fiktiver nächster Schritt',
+  const note=await call('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date:today,title:'Fortsetzung',body:'Fiktiver nächster Schritt',
     treatmentPlan:{id:current.id,version:current.version}});
   const next=await call(planPath+'/treatment-start',{version:current.version,payer:nextPayer.id,payerVersion:nextApproval.version,
     note:note.id,noteVersion:note.version,approvalAvailableOn:today,availabilityReference:'Nachweis der Änderung',

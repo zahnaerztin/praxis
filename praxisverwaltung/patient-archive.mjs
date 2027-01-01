@@ -261,7 +261,7 @@ function overview(archive,files) {
   }
   function planFields(data) {
     const continuation = data.hkp?.continuation;
-    if (!continuation) return valueHtml(data,'plan');
+    if (!continuation) return valueHtml(data,data.type === 'MKV' ? 'mkv' : 'plan');
     const {plan,review,invoice,evidence,allocations} = continuation;
     const {continuation:linked,...hkp} = data.hkp;
     const references = [

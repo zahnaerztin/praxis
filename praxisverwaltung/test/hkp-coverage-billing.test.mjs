@@ -137,4 +137,31 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
   }
   await updatePartial([{...partialItem,date:end}]);
   assert.equal((await releasePartial(200)).data.status,'Freigegeben');
+
+  await t.test('98h can be released at most once per jaw across BEMA partial and full positions',async () => {
+    const denture = await setup({planDetails:{findings:[{number:'3.1',regions:'OK UK',count:'2'}],
+      bema:[{number:'96a',count:'2'},{number:'98h/1',count:'2'},{number:'98h/2',count:'1'}]}});
+    const dentureNote = await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date:today,
+      title:'Prothesenabbruch',body:'Fiktiv',treatmentPlan:{id:denture.plan.id,version:denture.accepted.version}});
+    const dentureReview = await team(denture.path + '/partial-review',{...reviewInput,version:denture.accepted.version,
+      payer:denture.payer.id,payerVersion:denture.approval.version,note:dentureNote.id,noteVersion:dentureNote.version,
+      rows:[{findingIndex:0,caseNumber:'8.5',quantity:'1',baseAmount:'239,03',confirmedAmount:'119,52'}]});
+    const draft = await team(denture.path + '/partial-invoice',{
+      version:denture.accepted.version,reviewVersion:dentureReview.version,confirmed:true});
+    let dentureInvoice = await team('records/' + draft.id);
+    const component = {...partialItem,code:'99b',partialBasis:'98h/1',tooth:'OK',date:end};
+    const otherComponent = {...component,code:'98h/2',partialBasis:'',completion:'Vollständig'};
+    const dentureBase = {...component,partialBasis:'96a'};
+    const releaseDenture = async (positions,status) => {
+      dentureInvoice = await team('records/' + draft.id,{...dentureInvoice.data,version:dentureInvoice.version,
+        items:[dentureBase,{...dentureBase,tooth:'UK'},...positions]},200,'PUT');
+      return team('invoices/' + draft.id + '/action',{version:dentureInvoice.version,action:'Freigeben',
+        partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'},status);
+    };
+    assert.match((await releaseDenture([{...component,quantity:'2'}],409)).error,/nur einmal je Kiefer/);
+    assert.match((await releaseDenture([component,{...component,code:'99c',partialBasis:'98h/2'}],409)).error,/nur einmal je Kiefer/);
+    assert.match((await releaseDenture([component,otherComponent],409)).error,/nur einmal je Kiefer/);
+    assert.match((await releaseDenture([{...component,tooth:'16'}],409)).error,/Kiefer als OK oder UK/);
+    assert.equal((await releaseDenture([component,{...otherComponent,tooth:'UK'}],200)).data.status,'Freigegeben');
+  });
 });

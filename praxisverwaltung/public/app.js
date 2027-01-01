@@ -10938,11 +10938,14 @@ function updateInvoiceItem(item) {
   if (factor.readOnly) factor.value = halfSurcharge ? '0,5' : '1';
   const factorInfo = goae && official ? (official.fixed ? ' · Faktor ' + factor.value :
     ' · Schwellenwert ' + official.threshold + ' · Höchstsatz ' + official.maximum) : '';
+  const bemaBasis = completion?.value === 'Teilleistung' ? partialBasis.value.trim() : number;
+  const jawHint = type.value === 'BEMA' && /^98h\/[12]$/i.test(bemaBasis) ?
+    'Geben Sie für BEMA 98h OK oder UK an. Je Kiefer ist insgesamt eine Position möglich.' : '';
   item.querySelector('.catalog-status').textContent = official ? official.description +
     (calculate ? ' · ' + official.points + ' Punkte' : ' · Betrag für die Bezugsleistung prüfen') + factorInfo +
     (minimum ? ' · Mindestens ' + minimum + ' Minuten je Leistung' : '') +
     (type.value === 'GOÄ analog' ? ' · Vergleichsleistung nach § 6 GOZ bei fehlender gleichwertiger GOZ-Leistung' : '') :
-    goae && number ? 'Die Nummer ist im GOÄ-Katalog für die Zahnmedizin nicht enthalten.' : '';
+    goae && number ? 'Die Nummer ist im GOÄ-Katalog für die Zahnmedizin nicht enthalten.' : jawHint;
 }
 function positionValues(fieldset) {
   const invoiceLine = fieldset.classList.contains('line-item');
@@ -10956,7 +10959,7 @@ function setupInvoiceItems() {
     '</datalist>');
   items.querySelectorAll('.line-item').forEach(updateInvoiceItem);
   items.addEventListener('input',event => {
-    if (!['code','type','goaeBasis'].includes(event.target.name)) return;
+    if (!['code','type','goaeBasis','completion','partialBasis'].includes(event.target.name)) return;
     const item = event.target.closest('.line-item');
     item.querySelector('[name=goaeConfirmed]').checked = false;
     updateInvoiceItem(item);

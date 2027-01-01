@@ -7068,9 +7068,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(hasProstheticProgress,
         'Eine anatomische Abformung nach BEMA 99a ohne weitere prothetische Leistung begründet keinen Teilfestzuschuss der Befundklasse 8.',409);
     }
+    const bema98hJaws = new Set();
     for (const item of bemaItems) {
       const code = source.partialReview && item.completion === 'Teilleistung' ? item.partialBasis : item.code.toUpperCase();
       check(code,'Der Bezug zur geplanten BEMA-Grundleistung fehlt.',409);
+      if (code === '98H/1' || code === '98H/2') {
+        const jaw = (item.tooth || '').toUpperCase();
+        check(jaw === 'OK' || jaw === 'UK','Geben Sie für jede Position zu BEMA 98h den Kiefer als OK oder UK an.',409);
+        check(item.quantity === 100 && !bema98hJaws.has(jaw),
+          'BEMA 98h darf einschließlich seiner Teilpositionen insgesamt nur einmal je Kiefer berechnet werden.',409);
+        bema98hJaws.add(jaw);
+      }
       bema.set(code,(bema.get(code) || 0) + item.quantity);
     }
     const additionalCodes = [];

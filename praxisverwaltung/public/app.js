@@ -119,7 +119,7 @@ function navItem([path,label,symbol],active) {
 }
 function frame(content,section) {
   const active = section === 'delegate' ? 'overview' : ['par-trend','delegation-management'].includes(section) ? 'patients' : section === 'letter' ? (isPortal() ? 'documents' : 'correspondence') : section === 'followup' ? 'followups' :
-    section === 'intakedocument' ? 'documents' : ['patient','patient-import','dicom-series'].includes(section) ? 'patients' : section === 'ebz' ? 'payers' :
+    section === 'intakedocument' ? 'documents' : ['patient','patient-import','dicom-series'].includes(section) ? 'patients' : section === 'migration-review' ? 'settings' : section === 'ebz' ? 'payers' :
     ['handbook','reprocessing','reprocessing-find','batch','reprocessing-access'].includes(section) ? 'quality' :
     section === 'website-callbacks' ? 'calendar' :
     ['gkvcase','gkv-review'].includes(section) ? 'gkv' : ['bank','bankcredit','accounting','accounting-export'].includes(section) ? 'billing' : section;
@@ -9403,6 +9403,122 @@ function auditArchivePanel(report) {
   ]) + (report.state === 'conflict' ? '<p class="panel-copy">Lassen Sie Praxisdatenbank und Archiv prüfen. Bewahren Sie das vorhandene Archiv auf.</p>' : '') +
     '<p class="panel-copy">Bis zu 200 aktuelle Zugriffe und Änderungen ansehen.</p>',button('Protokoll öffnen','audit','file'));
 }
+const migrationKinds = {
+  'patient.import':'Patientenstammdaten',
+  'legacy_document.import':'Altunterlage',
+  'legacy_invoice.import':'Altforderung',
+};
+const migrationValues = [
+  ['patients','Patientenstammdaten'],['documents','Altunterlagen'],
+  ['invoices','Altforderungen'],['opening','Offene Beträge zum jeweiligen Stichtag'],
+];
+const migrationValue = (key,value) => key === 'opening' ? money(value) : String(value);
+async function migrationReviewPage(from,to,page) {
+  const query = new URLSearchParams();
+  if (from) query.set('from',from);
+  if (to) query.set('to',to);
+  if (page) query.set('reviewPage',page);
+  const {period,actual,fingerprint,events,eventCount,reviews,reviewPage,reviewPages} = await api('/migration' + (query.size ? '?' + query : ''));
+  const filter = '<form id="migration-period" class="panel-copy">' + grid(
+    input('from','Zeitraum von',period.from,'date',true) + input('to','Zeitraum bis',period.to,'date',true)) +
+    '<div class="actions"><button class="btn primary" type="submit">Zeitraum anzeigen</button></div></form>';
+  const totals = detailList(migrationValues.map(([key,label]) => [label,migrationValue(key,actual[key])]));
+  const entries = events.map(event => {
+    const path = event.action === 'patient.import' ? 'patient/' + event.target + '/data' : 'record/' + event.target;
+    return [esc(timestamp(event.timestamp)),esc(migrationKinds[event.action] || event.action),
+      event.action === 'legacy_invoice.import' ? esc(money(event.opening)) : '–',link('Öffnen',path,'file')];
+  });
+  const history = reviews.map(review => [
+    esc(timestamp(review.recorded)),esc(review.author),
+    esc(displayDate(review.period.from) + ' – ' + displayDate(review.period.to)),
+    status(review.agrees ? 'Übereinstimmend' : 'Abweichung'),
+    '<details class="qm-review"><summary>Abgleich ansehen</summary>' +
+      table(['Bestand','Altsystem','Übernommen'],migrationValues.map(([key,label]) => [
+        esc(label),esc(migrationValue(key,review.expected[key])),esc(migrationValue(key,review.actual[key])),
+      ]),'','Vergleichswerte') +
+      detailList([['Nachweis aus dem Altsystem',review.reference],['Erläuterung',review.note]]) +
+      '<p><a class="text-link" href="/api/migration/reviews/' + esc(review.id) + '/export">Nachweis herunterladen</a></p></details>',
+  ]);
+  const historyPath = number => 'migration-review/' + period.from + '/' + period.to + '/' + number;
+  const historyNavigation = reviewPages > 1 ? '<div class="panel-copy actions">' +
+    (reviewPage > 1 ? link('Vorherige Seite',historyPath(reviewPage - 1),'arrow') : '') +
+    '<span>Seite ' + esc(reviewPage) + ' von ' + esc(reviewPages) + '</span>' +
+    (reviewPage < reviewPages ? link('Nächste Seite',historyPath(reviewPage + 1),'arrow') : '') + '</div>' : '';
+  const fields = grid(migrationValues.map(([key,label]) => input(key,
+    label + (key === 'opening' ? ' laut Altsystem in Euro' : ' laut Altsystem'),'',key === 'opening' ? 'text' : 'number',true)).join(''));
+  const compare = state.recovery ? '<p class="panel-copy">Die Wiederherstellungsprobe zeigt gespeicherte Abgleiche.</p>' :
+    '<form id="migration-review-form" class="panel-copy" data-from="' + esc(period.from) + '" data-to="' + esc(period.to) +
+    '" data-fingerprint="' + esc(fingerprint) + '" data-actual="' + esc(JSON.stringify(actual)) + '">' +
+    '<p>Übertragen Sie die Summen aus dem Nachweis des Altsystems und vergleichen Sie den gewählten Zeitraum.</p>' + fields +
+    area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
+    '<p data-migration-comparison aria-live="polite"></p>' +
+    '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe den Zeitraum, die Summen und den Nachweis geprüft.</label>' +
+    '<p role="alert" data-migration-error hidden></p><div class="actions"><button class="btn primary" type="submit">Abgleich speichern</button></div></form>';
+  return '<a class="text-link back" href="#settings">‹ Einstellungen</a>' +
+    pageHead('Datenübernahme','Übernommene Bestände für einen Zeitraum mit dem Altsystem abgleichen.') +
+    panel('Zeitraum',filter) + panel('Übernommene Bestände',totals) + panel('Abgleich mit dem Altsystem',compare) +
+    panel('Übernahmen im Zeitraum','<p class="panel-copy">' + esc(eventCount) + ' Vorgänge im Zeitraum. Angezeigt werden höchstens 100.</p>' +
+      table(['Zeitpunkt','Art','Restbetrag',''],entries,'In diesem Zeitraum wurden keine Übernahmen erfasst.','Übernahmen')) +
+    panel('Gespeicherte Abgleiche',table(['Erfasst','Durch','Zeitraum','Summen',''],history,'Es wurden noch keine Abgleiche gespeichert.','Gespeicherte Abgleiche') + historyNavigation);
+}
+function setupMigrationReview(form) {
+  const actual = JSON.parse(form.dataset.actual);
+  const error = form.querySelector('[data-migration-error]');
+  const comparison = form.querySelector('[data-migration-comparison]');
+  for (const [key] of migrationValues) {
+    const field = form.elements[key];
+    if (key !== 'opening') { field.min = 0; field.step = 1; }
+  }
+  form.elements.reference.maxLength = 1000;
+  form.elements.note.maxLength = 1500;
+  function readExpected() {
+    const expected = {};
+    for (const [key] of migrationValues) {
+      const value = form.elements[key].value.trim();
+      if (key === 'opening') {
+        const match = /^(\d{1,13})(?:[,.](\d{1,2}))?$/.exec(value);
+        if (!match) return null;
+        expected.opening = Number(match[1]) * 100 + Number((match[2] || '').padEnd(2,'0'));
+      } else {
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return null;
+        expected[key] = Number(value);
+      }
+    }
+    return expected;
+  }
+  function updateComparison() {
+    const expected = readExpected();
+    const mismatch = expected && migrationValues.some(([key]) => expected[key] !== actual[key]);
+    form.elements.note.required = Boolean(mismatch);
+    comparison.textContent = !expected ? 'Geben Sie alle Vergleichswerte ein.' : mismatch ?
+      'Die Summen weichen ab. Erläutern Sie die Abweichung vor dem Speichern.' : 'Die eingegebenen Summen stimmen mit den erfassten Übernahmen überein.';
+  }
+  form.addEventListener('input',updateComparison);
+  form.addEventListener('submit',async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    const expected = readExpected();
+    if (!expected) { error.textContent = 'Prüfen Sie die Vergleichswerte.'; error.hidden = false; return; }
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    error.hidden = true;
+    try {
+      await api('/migration/reviews','POST',{
+        from:form.dataset.from,to:form.dataset.to,fingerprint:form.dataset.fingerprint,
+        expected:{...expected,opening:form.elements.opening.value.trim()},
+        reference:form.elements.reference.value.trim(),note:form.elements.note.value.trim(),confirmed:form.elements.confirmed.checked,
+      });
+      if (!form.isConnected) return;
+      success('Abgleich gespeichert.');
+      const firstPage = '#migration-review/' + form.dataset.from + '/' + form.dataset.to + '/1';
+      if (location.hash === firstPage) await render();
+      else location.hash = firstPage;
+    } catch (problem) {
+      if (form.isConnected) { error.textContent = problem.message || 'Der Abgleich konnte nicht gespeichert werden.'; error.hidden = false; }
+    } finally { submit.disabled = false; }
+  });
+  updateComparison();
+}
 async function settings() {
   const accountPanel = panel('Mein Konto',detailList([['Name',state.account.name],['Anmeldename',state.account.login],['Rolle',roleNames[state.account.role]]]),button('Passwort ändern','password'));
   const mfaPanel = state.mfa?.available ? panel('Zwei-Faktor-Anmeldung',
@@ -9447,6 +9563,7 @@ async function settings() {
       ['Kontoinhaber',profile.accountHolder || (profile.iban ? profile.name : '')],['IBAN',profile.iban],['BIC',profile.bic],['Steuernummer',profile.tax]]),
     button('Bearbeiten','profile','edit')) +
     panel('Praxiswebsite','<p class="panel-copy">Öffentliche Leistungen, Sprechzeiten, Kontakt und rechtliche Angaben bearbeiten.</p>',link('Website verwalten','website','edit')) +
+    panel('Datenübernahme','<p class="panel-copy">Übernommene Stammdaten, Altunterlagen und Altforderungen mit dem Altsystem abgleichen.</p>',link('Datenübernahme öffnen','migration-review','file')) +
     panel('Benutzerkonten',table(['Name','Anmeldename','Rolle','Status',''],accounts.map(a => [esc(a.name),esc(a.login),esc(roleNames[a.role]),status(a.active ? 'Aktiv' : 'Gesperrt'),
       a.id === state.account.id ? '' : a.role === 'patient' && state.portalActivation ?
         link('Zur Patientenakte','patient/' + a.patient + '/data','people') : button('Verwalten','manage:' + a.id)])),button('Konto anlegen','account','plus')) +
@@ -10152,6 +10269,7 @@ root.addEventListener('submit',async e => {
     if (form.id === 'top-search' || form.id === 'patient-search') go('patients/' + encodeURIComponent(value.q || ''));
     if (form.getAttribute('id') === 'bank-invoice-search') go('bankcredit/' + value.id + '/' + encodeURIComponent(value.invoice.trim()));
     if (form.id === 'accounting-month') go('accounting/' + value.month);
+    if (form.id === 'migration-period') go('migration-review/' + value.from + '/' + value.to);
     if (form.id === 'reprocessing-search') go(value.q.trim() ? 'reprocessing-find/' + encodeURIComponent(value.q.trim()) : 'reprocessing');
     if (form.id === 'calendar-filter') go(calendarPath(value.date,value.view,value.room));
     if (form.id === 'visit-filter') go('visits/' + value.date + (value.room ? '/' + encodeURIComponent(value.room) : ''));
@@ -10286,6 +10404,7 @@ async function render() {
     const views = {
       overview,patients:() => patientList(decodeURIComponent(a || '')),patient:() => patientView(a,b,c),
       'patient-import':patientImportPage,
+      'migration-review':() => migrationReviewPage(a,b,c),
       delegate:() => delegateView(a),'delegation-management':() => delegationManagement(a),
       'ip-inquiries':() => ipInquiryView(a,b),
       'ip-questionnaire-inbox':ipQuestionnaireInbox,
@@ -10317,7 +10436,7 @@ async function render() {
       isPortal() ? ['overview','calendar','billing','cancellation','documents','intakedocument','letter','anamnesis','portal','settings','record'].includes(section) :
       !['documents','intakedocument','delegate'].includes(section) && (!['education','labor','anamnesis','reprocessing','reprocessing-find','batch','dicom-series',
         'document-intake','correspondence','letter','par-trend','delegation-management','case-copies','case-copy'].includes(section) || clinical()) &&
-      (!['reprocessing-access','website','patient-import'].includes(section) || admin()) &&
+      (!['reprocessing-access','website','patient-import','migration-review'].includes(section) || admin()) &&
       (section !== 'patient-import' || !state.recovery) &&
       (!['bank','bankcredit','accounting','accounting-export'].includes(section) || bankAccess());
     if (!allowed || !Object.hasOwn(views,section)) throw new Error('Diese Seite ist nicht verfügbar.');
@@ -10326,6 +10445,8 @@ async function render() {
       frame(content,section);
       const importer = root.querySelector('#patient-import');
       if (importer) setupPatientImport(importer);
+      const migration = root.querySelector('#migration-review-form');
+      if (migration) setupMigrationReview(migration);
       const chart = root.querySelector('[data-workspace-tooth]');
       if (chart) refreshToothWorkspace(chart);
     }

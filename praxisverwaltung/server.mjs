@@ -6916,6 +6916,87 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/profile$/, staffRoles, () => profile());
   route('GET', /^\/api\/backup-status$/, ['admin'], () => backupMonitor(backupStatusFile));
   route('GET', /^\/api\/audit-archive-status$/, ['admin'], auditArchiveStatus);
+  function migrationPeriod(from,to,required=false) {
+    const shift = (date,days) => new Date(Date.parse(date + 'T12:00:00Z') + days * 86400000).toISOString().slice(0,10);
+    const last = day(to,'Letzter Tag des Prüfzeitraums',required) || localDay();
+    const first = day(from,'Erster Tag des Prüfzeitraums',required) || shift(last,-29);
+    check(first <= last && last <= localDay(),'Wählen Sie einen Prüfzeitraum bis einschließlich heute.');
+    return {period:{from:first,to:last},start:new Date(berlinInstant(first,'00:00')).toISOString(),
+      end:new Date(berlinInstant(shift(last,1),'00:00')).toISOString()};
+  }
+  const migrationActions = {'patient.import':'patients','legacy_document.import':'documents','legacy_invoice.import':'invoices'};
+  function migrationPreview(window) {
+    const {period,start,end} = window;
+    const events = all(`SELECT a.id,a.action,a.target,a.timestamp,CASE WHEN a.action='legacy_invoice.import'
+      THEN json_extract(v.data,'$.legacyInvoice.opening') ELSE 0 END AS opening FROM audits a
+      LEFT JOIN revisions v ON a.action='legacy_invoice.import' AND v.record=a.target AND v.version=1
+      WHERE a.action IN ('patient.import','legacy_document.import','legacy_invoice.import') AND a.timestamp>=? AND a.timestamp<?
+      ORDER BY a.id LIMIT 25001`,start,end);
+    check(events.length <= 25000,'Wählen Sie einen kürzeren Zeitraum mit bis zu 25.000 Importvorgängen.',413);
+    const actual = {patients:0,documents:0,invoices:0,opening:0};
+    for (const event of events) {
+      check(event.target && Number.isSafeInteger(event.opening) &&
+        (event.action === 'legacy_invoice.import' ? event.opening > 0 : event.opening === 0),
+      'Mindestens ein Importvorgang ist unvollständig.',409);
+      actual[migrationActions[event.action]]++;
+      actual.opening += event.opening;
+    }
+    check(Number.isSafeInteger(actual.opening),'Die Restbeträge überschreiten die sichere Centgenauigkeit.',413);
+    return {period,actual,fingerprint:sha(JSON.stringify({period,events})),events};
+  }
+  const migrationAgrees = ({expected,actual}) => Object.keys(actual).every(key => expected[key] === actual[key]);
+  const migrationReviews = `SELECT m.id,m.actor,m.recorded,m.digest,m.report,a.name AS author
+    FROM migration_reviews m JOIN accounts a ON a.id=m.actor`;
+  function migrationReviewSummary({id,recorded,author,report}) {
+    const {period,expected,actual,reference,note} = JSON.parse(report);
+    return {id,recorded,author,period,expected,actual,reference,note,agrees:migrationAgrees({expected,actual})};
+  }
+  route('GET', /^\/api\/migration$/, ['admin'], ({account,url}) => {
+    const preview = migrationPreview(migrationPeriod(url.searchParams.get('from'),url.searchParams.get('to')));
+    const requestedPage = Number(url.searchParams.get('reviewPage') ?? 1);
+    check(Number.isSafeInteger(requestedPage) && requestedPage > 0,'Wählen Sie eine gültige Seite der Prüfberichte.');
+    const reviewPages = Math.max(1,Math.ceil(get('SELECT count(*) AS total FROM migration_reviews').total / 30));
+    const reviewPage = Math.min(requestedPage,reviewPages);
+    const reviews = all(migrationReviews + ' ORDER BY m.recorded DESC,m.id LIMIT 30 OFFSET ?',30 * (reviewPage - 1)).map(migrationReviewSummary);
+    audit(account.id,'migration.review.preview');
+    return {...preview,events:preview.events.slice(-100).reverse(),eventCount:preview.events.length,reviews,reviewPage,reviewPages};
+  });
+  route('POST', /^\/api\/migration\/reviews$/, ['admin'], async ({req,account}) => {
+    const input = await requestBody(req);
+    check(input.confirmed === true,'Bestätigen Sie den Abgleich mit den Quellen des Altsystems.');
+    const {patients,documents,invoices,opening} = input.expected || {};
+    check([patients,documents,invoices].every(value => Number.isSafeInteger(value) && value >= 0),
+      'Geben Sie für jede Bestandsgruppe eine ganze Anzahl ab null an.');
+    const euro = typeof opening === 'string' && /^(\d{1,13})(?:[,.](\d{1,2}))?$/.exec(opening.trim());
+    check(euro,'Geben Sie den offenen Gesamtbetrag laut Quelle in Euro mit bis zu zwei Nachkommastellen an.');
+    const expected = {patients,documents,invoices,opening:Number(euro[1]) * 100 + decimal('0.' + (euro[2] || '0'),'Centbetrag',0,99)};
+    const reference = field(input.reference,'Nachweis aus dem Altsystem',1000,true);
+    const window = migrationPeriod(input.from,input.to,true);
+    return transaction(db,() => {
+      const {period,actual,events,fingerprint} = migrationPreview(window);
+      check(input.fingerprint === fingerprint,'Seit der Vorschau hat sich der Importbestand geändert. Prüfen Sie den Zeitraum erneut.',409);
+      const note = field(input.note,'Vermerk zur Abweichung',1500,!migrationAgrees({actual,expected}));
+      const report = {period,expected,actual,reference,note,events};
+      const digest = sha(JSON.stringify({actor:account.id,report}));
+      const existing = get(migrationReviews + ' WHERE m.digest=?',digest);
+      if (existing) return migrationReviewSummary(existing);
+      const id = randomUUID();
+      run('INSERT INTO migration_reviews(id,actor,recorded,digest,report) VALUES (?,?,?,?,?)',id,account.id,now(),digest,JSON.stringify(report));
+      audit(account.id,'migration.review.record',id);
+      return migrationReviewSummary(get(migrationReviews + ' WHERE m.id=?',id));
+    });
+  });
+  route('GET', /^\/api\/migration\/reviews\/([0-9a-f-]+)\/export$/, ['admin'], ({req,res,account,match}) => {
+    const row = get(migrationReviews + ' WHERE m.id=?',match[1]);
+    check(row,'Der Datenabgleich wurde nicht gefunden.',404);
+    const {id,actor,recorded,digest} = row;
+    const report = JSON.parse(row.report);
+    check(sha(JSON.stringify({actor,report})) === digest,'Die Prüfsumme des gespeicherten Abgleichs stimmt nicht.',503);
+    check(req.headers['sec-fetch-site'] !== 'cross-site','Öffnen Sie den Export aus der angemeldeten Praxisoberfläche.',403);
+    audit(account.id,'migration.review.export',id);
+    res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Content-Disposition':'attachment; filename="Datenabgleich-' + id + '.json"'});
+    res.end(JSON.stringify({id,actor,recorded,digest,report},null,2));
+  });
   route('GET', /^\/api\/practice-website$/, ['admin'], () => readWebsite());
   route('PUT', /^\/api\/practice-website$/, ['admin'], async ({req,account}) => {
     const input = await requestBody(req);

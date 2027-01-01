@@ -160,6 +160,15 @@ export function openDatabase(path) {
       BEGIN SELECT RAISE(ABORT,'audit is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audits
       BEGIN SELECT RAISE(ABORT,'audit is append-only'); END;
+    CREATE INDEX IF NOT EXISTS audits_action_timestamp ON audits(action,timestamp,id);
+    CREATE TABLE IF NOT EXISTS migration_reviews (
+      id TEXT PRIMARY KEY, actor TEXT NOT NULL REFERENCES accounts(id), recorded TEXT NOT NULL,
+      digest TEXT NOT NULL UNIQUE, report TEXT NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS migration_review_no_update BEFORE UPDATE ON migration_reviews
+      BEGIN SELECT RAISE(ABORT,'migration review is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS migration_review_no_delete BEFORE DELETE ON migration_reviews
+      BEGIN SELECT RAISE(ABORT,'migration review is append-only'); END;
     CREATE TABLE IF NOT EXISTS attachments (
       record TEXT PRIMARY KEY REFERENCES records(id), content BLOB NOT NULL
     ) STRICT;

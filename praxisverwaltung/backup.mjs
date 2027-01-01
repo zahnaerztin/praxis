@@ -34,6 +34,54 @@ function summary(db) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
   assert(['settings','records','revisions','accounts','patients','attachments','sessions','audits'].every(table => tables.has(table)),
     'Die Datei enthält keine vollständige Praxiszimmer-Datenbank.');
+  if (tables.has('migration_reviews')) {
+    const auditEntry = db.prepare('SELECT action,target,timestamp FROM audits WHERE id=?');
+    const patientEntry = db.prepare('SELECT 1 FROM patients WHERE id=?');
+    const recordEntry = db.prepare(`SELECT r.kind,v.data FROM records r JOIN revisions v ON v.record=r.id AND v.version=1
+      WHERE r.id=?`);
+    const keys = ['patients','documents','invoices','opening'];
+    const actions = {'patient.import':'patients','legacy_document.import':'documents','legacy_invoice.import':'invoices'};
+    const invalid = 'Ein gespeicherter Abgleich zur Datenübernahme ist unvollständig oder widersprüchlich.';
+    for (const {actor,digest,report:raw} of db.prepare('SELECT actor,digest,report FROM migration_reviews').iterate()) {
+      let report;
+      try { report = JSON.parse(raw); } catch { throw new Error(invalid); }
+      assert(report && typeof report === 'object' && !Array.isArray(report) &&
+        /^[a-f0-9]{64}$/.test(digest) &&
+        createHash('sha256').update(JSON.stringify({actor,report})).digest('hex') === digest,invalid);
+      assert(report.period && typeof report.period === 'object' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(report.period.from) && /^\d{4}-\d{2}-\d{2}$/.test(report.period.to) &&
+        report.period.from <= report.period.to && typeof report.reference === 'string' &&
+        typeof report.note === 'string' && Array.isArray(report.events),invalid);
+      for (const section of ['expected','actual']) {
+        assert(report[section] && typeof report[section] === 'object' &&
+          keys.every(key => Number.isSafeInteger(report[section][key]) && report[section][key] >= 0),invalid);
+      }
+      const actual = {patients:0,documents:0,invoices:0,opening:0};
+      let lastId = 0;
+      for (const event of report.events) {
+        assert(event && Number.isSafeInteger(event.id) && event.id > lastId &&
+          Object.hasOwn(actions,event.action) && typeof event.target === 'string' && event.target &&
+          typeof event.timestamp === 'string' && Number.isSafeInteger(event.opening) && event.opening >= 0,invalid);
+        const source = auditEntry.get(event.id);
+        assert(source && source.action === event.action && source.target === event.target && source.timestamp === event.timestamp,invalid);
+        const category = actions[event.action];
+        if (category === 'patients') {
+          assert(patientEntry.get(event.target) && event.opening === 0,invalid);
+        } else {
+          const record = recordEntry.get(event.target);
+          assert(record && record.kind === (category === 'documents' ? 'attachment' : 'invoice'),invalid);
+          const data = JSON.parse(record.data);
+          assert(category === 'documents' ? data.legacyImport && event.opening === 0 :
+            data.legacyInvoice && event.opening === data.legacyInvoice.opening,invalid);
+        }
+        actual[category]++;
+        actual.opening += event.opening;
+        assert(Number.isSafeInteger(actual.opening),invalid);
+        lastId = event.id;
+      }
+      assert(keys.every(key => report.actual[key] === actual[key]),invalid);
+    }
+  }
   const mode = db.prepare("SELECT data FROM settings WHERE key='mode'").get()?.data;
   assert(['demo','test'].includes(mode),'Die Datenbank enthält keinen gültigen Praxiszimmer-Betriebsmodus.');
   const missing = db.prepare(`SELECT r.id FROM records r LEFT JOIN revisions v ON v.record=r.id

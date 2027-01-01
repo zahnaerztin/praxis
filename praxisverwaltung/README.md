@@ -157,6 +157,12 @@ Der Import übernimmt Stammdaten. Für den Wechsel eines Praxisverwaltungssystem
 
 Die Praxis übernimmt den Satz gemeinsam, wenn alle PDFs die Prüfung bestehen und keine identische Datei bereits in dieser Patientenakte liegt. In der eigenen Instanz prüft ClamAV zusätzlich die PDFs. Die Anwendung speichert die Originalbytes mit Prüfsumme und übernimmt die Herkunftsangaben in das interne Aktenpaket. Für die Herausgabe an Patientinnen und Patienten kann das Team die geprüften Dateien einer Aktenkopie zuordnen. [§ 630f BGB zur Behandlungsdokumentation](https://www.gesetze-im-internet.de/bgb/__630f.html), [KZBV zur Datenübernahme beim Systemwechsel](https://www.kzbv.de/zahnaerzte/digitales/praxissoftware/checkliste-fuer-die-pvs-wahl/)
 
+### Übernommene Daten mit dem Altsystem abgleichen
+
+Unter **Einstellungen → Datenübernahme** wählt die Praxisleitung den Prüfzeitraum. Die Übersicht summiert die übernommenen Patientenstammdaten, Altunterlagen und Altforderungen. Bei den Altforderungen wird der beim Import belegte Restbetrag berücksichtigt. Die letzten Importereignisse führen zur jeweiligen Akte oder zum Beleg.
+
+Über **Abgleich speichern** erfassen Sie zum gleichen Zeitraum die Zahlen und den offenen Gesamtbetrag laut Quelle, etwa aus einer Bestandsliste des Altsystems. Geben Sie die Fundstelle an und erläutern Sie Abweichungen. Der Bericht hält die übernommenen Vorgänge sowie Soll- und Istwerte zum Prüfzeitpunkt fest. Nachträgliche Importe erscheinen in einer neuen Vorschau. Die Praxisleitung kann frühere Berichte erneut öffnen und das gespeicherte Protokoll als JSON herunterladen. Planen Sie bei einem Systemwechsel zusätzlich fachliche Stichproben und den Zugriff auf nicht migrierte Inhalte ein. [KZBV-Checkliste zur PVS-Wahl und Datenübernahme](https://www.kzbv.de/zahnaerzte/digitales/praxissoftware/checkliste-fuer-die-pvs-wahl/)
+
 ### Anamnese einreichen, prüfen und aktualisieren
 
 Im **Patientenportal → Meine Anamnese** erfasst die betroffene Person unter anderem Arzneimittel, Blutverdünner, Allergien, Vorerkrankungen und Beschwerden. Bei unklaren Fragen kann sie **Unsicher** oder **Keine Angabe** wählen und Freitext ergänzen. Ein bereits abgeschickter Bogen bleibt in der eingereichten Fassung gespeichert. Pro Akte ist jeweils ein Bogen zur Bearbeitung offen.

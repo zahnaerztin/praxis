@@ -2651,7 +2651,7 @@ async function gkvCaseView(id) {
       ['Versichert ab',d.coverageFrom ? displayDate(d.coverageFrom) : ''],['Versichert bis',d.coverageUntil ? displayDate(d.coverageUntil) : ''],
     ]) + (d.body ? '<p class="panel-copy long-text">' + esc(d.body) + '</p>' : '') + '<p class="panel-copy">' +
       link('Patientenakte öffnen','patient/' + row.patient,'people') + '</p>',button('Fallfassungen ansehen','history:' + id,'clock')) +
-    (kfoPlans ? panel('KFO-Behandlungspläne',table(['Plan','Ausstellungsdatum','Geplanter Behandlungsbeginn','Fassung'],kfoPlans.map(plan => [
+    (kfoPlans ? panel('KFO-Behandlungspläne',table(['Plan','Befunddatum','Geplanter Behandlungsbeginn','Fassung'],kfoPlans.map(plan => [
       '<a class="text-link" href="#record/' + esc(plan.id) + '">' + esc(plan.data.title) + '</a>',
       esc(displayDate(plan.data.date)),esc(displayDate(plan.data.plannedStart)),esc(plan.version),
     ]),'Noch kein KFO-Behandlungsplan vorhanden.')) : '') +
@@ -7958,7 +7958,7 @@ const kfoLabels = (values,options) => (values || []).map(value => options.find(i
 function renderKfoPlan(d) {
   const c = d.clinical || {};
   const assessment = score => score ? Object.entries(score).map(([key,value]) => key + ': ' + value + ' Punkte').join(' · ') : 'Nicht bewertet';
-  return detailList([['Ausstellungsdatum',displayDate(d.date)],['Geplanter Behandlungsbeginn',displayDate(d.plannedStart)],
+  return detailList([['Befunddatum',displayDate(d.date)],['Geplanter Behandlungsbeginn',displayDate(d.plannedStart)],
     ['KIG',c.kig],['Unterkiefer-Engstand',c.lowerKig === '00' ? 'Kein E3/E4' : c.lowerKig],['Messwert / Befundnachweis',d.kigEvidence],['Anamnese',kfoLabels(c.anamnesis,kfoAnamnesis)],
     ['Diagnose Oberkiefer',kfoLabels(c.diagnosisUpper,kfoDiagnosis)],['Diagnose Unterkiefer',kfoLabels(c.diagnosisLower,kfoDiagnosis)],
     ['Therapie Oberkiefer',kfoLabels(c.therapyUpper,kfoTherapy)],['Therapie Unterkiefer',kfoLabels(c.therapyLower,kfoTherapy)],
@@ -7993,7 +7993,7 @@ async function kfoPlanForm(caseId,id = '') {
   modal(id ? 'KFO-Plan bearbeiten' : 'KFO-Plan anlegen',
     '<p>Begrenzter Testumfang: Regelbehandlung mit den unten aufgeführten Schlüsseln. Zahnbezogene Diagnosen, Frühbehandlung und weitere Sonderfälle werden hier noch nicht abgebildet.</p>' +
     '<p>Der geplante Behandlungsbeginn ist kein bereits gebuchter Beginn. Für diesen Regelfall muss er vor dem 18. Geburtstag und am oder nach dem Ausstellungsdatum liegen.</p>' +
-    grid(input('title','Titel',d.title || 'KFO-Behandlungsplan','text',true) + input('date','Ausstellungsdatum',d.date || state.today,'date',true) +
+    grid(input('title','Titel',d.title || 'KFO-Behandlungsplan','text',true) + input('date','Befunddatum',d.date || state.today,'date',true) +
       input('plannedStart','Geplanter Behandlungsbeginn',d.plannedStart || state.today,'date',true) +
       select('kig','KIG-Einstufung',[['','Bitte auswählen'],...kfoKig.map(code => [code,code + ' · ' + kfoKigLabels[code[0]]])],c.kig) +
       select('lowerKig','Engstand im Unterkiefer',[['','Bitte auswählen'],['00','Kein E3/E4'],['E3','E3'],['E4','E4']],c.lowerKig) +

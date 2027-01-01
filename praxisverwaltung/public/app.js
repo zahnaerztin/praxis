@@ -20,6 +20,7 @@ import { hkpDraftSections,hkpDraftComparison,mergeHkpDraft } from './hkp-draft-m
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
+const sensitiveModalNotice = document.querySelector('#sensitive-modal-notice');
 const iconPaths = {
   logo:'M12 5c-3-3-8-2-8 3 0 3 2 4 2 8 0 3 1 4 2 4 2 0 1-7 4-7s2 7 4 7c1 0 2-1 2-4 0-4 2-5 2-8 0-5-5-6-8-3Z', overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', people:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M22 21v-2a4 4 0 0 0-3-4 M16 3a4 4 0 0 1 0 8',
   calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z M16 3v4 M8 3v4 M3 10h18',
@@ -74,6 +75,8 @@ kindNames.kfoplan = 'KFO-Behandlungsplan';
 kindNames.kfopaper = 'KFO-Papiergrundlage';
 let state = {};
 let routeVersion = 0;
+let modalNavigationVersion = 0;
+let modalSessionVersion = 0;
 const isDelegate = () => state.account?.role === 'delegate';
 const isPortal = () => state.account?.role === 'patient' || isDelegate();
 const admin = () => state.account?.role === 'admin';
@@ -1841,15 +1844,19 @@ let clinicalRecordFormRequest = 0;
 function clinicalRecordFormContext() {
   const request = ++clinicalRecordFormRequest;
   const route = routeVersion;
+  const navigation = modalNavigationVersion;
+  const session = modalSessionVersion;
   const originView = location.hash;
   const initialForm = dialog.querySelector('form');
+  const sameView = () => navigation === modalNavigationVersion && session === modalSessionVersion && location.hash === originView;
   return {
-    canOpen:() => request === clinicalRecordFormRequest && route === routeVersion && location.hash === originView &&
+    canOpen:() => request === clinicalRecordFormRequest && route === routeVersion && sameView() &&
       !dialog.open && dialog.querySelector('form') === initialForm,
     checkView() {
-      if (location.hash !== originView) throw new Error('Kehren Sie zum Speichern zur ursprünglichen Ansicht zurück. Ihre Eingaben bleiben im Formular.');
+      if (session !== modalSessionVersion || location.hash !== originView)
+        throw new Error('Die ursprüngliche Akte oder Sitzung ist nicht mehr aktiv. Ihre Eingaben bleiben im Formular.');
     },
-    onOriginalView:form => location.hash === originView && dialog.open && dialog.querySelector('form') === form,
+    onOriginalView:form => sameView() && dialog.open && dialog.querySelector('form') === form,
   };
 }
 const patientFormIdentity = patient => '<p><strong>' + esc(patient.name) + '</strong> · Akte #' + esc(patient.number) +
@@ -3984,7 +3991,11 @@ async function reprocessingView(id) {
 }
 
 async function reprocessingForm(id) {
-  const [{procedures},result] = await Promise.all([api('/reprocessing/options'),id ? api('/reprocessing/' + id) : null]);
+  const context = clinicalRecordFormContext();
+  let procedures,result;
+  try { [{procedures},result] = await Promise.all([api('/reprocessing/options'),id ? api('/reprocessing/' + id) : null]); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const row = result?.row;
   const data = row?.data || {};
   if (!procedures.length) return modal('Freigegebene Arbeitsanweisung erforderlich','<p>Geben Sie zuerst eine für die Aufbereitung geltende Arbeitsanweisung im Qualitätsmanagement frei.</p>' +
@@ -4011,21 +4022,29 @@ async function reprocessingForm(id) {
       [...reprocessingChecks,['packaging','Verpackung und Kennzeichnung kontrolliert']].map(([key,label]) =>
         select(key,label,reprocessingResults,data.checks?.[key])).join('')) + '</fieldset>',
   'Entwurf speichern',async form => {
+    context.checkView();
     const value = serialize(form);
     const [procedure,version] = value.procedureChoice.split(':');
     let upstream = '';
     if (value.upstreamNumber.trim()) upstream = (await api('/reprocessing/candidate?' + new URLSearchParams({number:value.upstreamNumber.trim()}))).id;
+    context.checkView();
+    if (!context.onOriginalView(form)) return;
     const checks = Object.fromEntries([...reprocessingChecks.map(([key]) => key),'packaging'].map(key => [key,value[key]]));
     const changed = await api('/reprocessing' + (id ? '/' + id : ''),id ? 'PUT' : 'POST',
       {...value,procedure,procedureVersion:Number(version),upstream,checks,version:row?.version});
-    success('Aufbereitungscharge gespeichert.');
-    if (id) await render();
-    else go('batch/' + changed.id);
+    if (context.onOriginalView(form)) {
+      success('Aufbereitungscharge gespeichert.');
+      return () => id ? render() : go('batch/' + changed.id);
+    }
   });
 }
 
 async function reprocessingAction(id,action) {
-  const {row} = await api('/reprocessing/' + id);
+  const context = clinicalRecordFormContext();
+  let row;
+  try { ({row} = await api('/reprocessing/' + id)); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const release = action === 'release';
   const label = release ? 'Charge freigeben' : 'Charge sperren';
   const explanation = release ? detailList([['Risikogruppe',row.data.risk],['Freigabeumfang',row.data.scope]]) +
@@ -4033,21 +4052,34 @@ async function reprocessingAction(id,action) {
     '<p>Eine gesperrte Zwischenstufe sperrt auch die im Chargenbuch mit ihr verknüpften Endchargen. Erfasste Anwendungen bleiben zur Rückverfolgung sichtbar.</p>' +
       area('reason','Sperrgrund und erste Maßnahme','');
   modal(label,'<p>' + esc(row.data.number) + '</p>' + explanation,label,async form => {
+    context.checkView();
     await api('/reprocessing/' + id + '/action','POST',{version:row.version,action,confirmed:form.elements.confirmed?.checked === true,
       reason:form.elements.reason?.value});
-    success(release ? 'Freigabe dokumentiert.' : 'Charge gesperrt.');
-    await render();
+    if (context.onOriginalView(form)) {
+      success(release ? 'Freigabe dokumentiert.' : 'Charge gesperrt.');
+      return () => render();
+    }
   });
 }
 
 async function reprocessingEvidenceForm(id) {
-  const {row} = await api('/reprocessing/' + id);
+  const context = clinicalRecordFormContext();
+  let row;
+  try { ({row} = await api('/reprocessing/' + id)); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   modal('PDF-Nachweis zur Charge ablegen',grid(input('title','Bezeichnung des Nachweises','','text',true) +
     input('file','PDF-Datei bis 5 MiB','','file',true)),'Nachweis speichern',async form => {
+    context.checkView();
+    const title = form.elements.title.value;
     const file = await encodePdfFile(form.elements.file.files[0]);
-    await api('/reprocessing/' + id + '/evidence','POST',{...file,title:form.elements.title.value,version:row.version});
-    success('Prozessnachweis gespeichert.');
-    await render();
+    context.checkView();
+    if (!context.onOriginalView(form)) return;
+    await api('/reprocessing/' + id + '/evidence','POST',{...file,title,version:row.version});
+    if (context.onOriginalView(form)) {
+      success('Prozessnachweis gespeichert.');
+      return () => render();
+    }
   });
 }
 
@@ -4067,7 +4099,11 @@ async function reprocessingAccessView() {
 }
 
 async function reprocessingGrantForm(id) {
-  const {people} = await api('/reprocessing/authorizations');
+  const context = clinicalRecordFormContext();
+  let people;
+  try { ({people} = await api('/reprocessing/authorizations')); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const person = people.find(item => item.id === id);
   if (!person) throw new Error('Das Konto ist nicht verfügbar.');
   const grant = person.grant;
@@ -4075,10 +4111,13 @@ async function reprocessingGrantForm(id) {
     [['grant','Freigabe erteilen oder verlängern'],...(grant?.enabled ? [['revoke','Freigabe entziehen']] : [])],'grant') +
     '<div data-grant-expiry>' + input('expiry','Berechtigt bis',grant?.until_date || '','date',true) + '</div>' +
     area('evidence','Nachweis der Qualifikation und Beauftragung oder Grund des Entzugs','')),'Entscheidung speichern',async form => {
+    context.checkView();
     const value = serialize(form);
     await api('/reprocessing/authorizations','POST',{...value,account:id,enabled:value.decision === 'grant',prior:grant?.id || null});
-    success('Beauftragung dokumentiert.');
-    await render();
+    if (context.onOriginalView(form)) {
+      success('Beauftragung dokumentiert.');
+      return () => render();
+    }
   });
   const form = dialog.querySelector('form');
   form.elements.decision.addEventListener('change',() => setFormGroup(form.querySelector('[data-grant-expiry]'),form.elements.decision.value === 'grant'));
@@ -4184,12 +4223,19 @@ function instrumentUseConfirm(note,batch,patient,context,draft={}) {
 }
 
 async function instrumentUseVoid(id) {
-  const row = await api('/records/' + id);
+  const context = clinicalRecordFormContext();
+  let row;
+  try { row = await api('/records/' + id); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   modal('Zuordnung berichtigen','<p>Die ursprüngliche Zuordnung bleibt im Verlauf sichtbar. Anschließend können Sie die tatsächlich verwendete Charge im Behandlungseintrag zuordnen.</p>' +
     area('reason','Grund der Berichtigung',''),'Zuordnung aufheben',async form => {
+    context.checkView();
     await api('/instrument-uses/' + id + '/void','POST',{version:row.version,reason:form.elements.reason.value});
-    success('Zuordnung aufgehoben.');
-    await render();
+    if (context.onOriginalView(form)) {
+      success('Zuordnung aufgehoben.');
+      return () => render();
+    }
   });
 }
 
@@ -8155,6 +8201,107 @@ function area(name,label,value,required = true) {
 }
 const grid = inner => '<div class="form-grid">' + inner + '</div>';
 const serialize = form => Object.fromEntries(new FormData(form));
+const sensitiveResult = Symbol('sensitiveResult');
+const pendingSensitiveModals = new Map();
+const sensitiveModalDeadlines = new Map();
+const modalAccountChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('praxiszimmer-account') : null;
+let shownSensitiveModal;
+let sensitiveModalTimer;
+
+function sensitiveModalResult(show,{key,label,expires = null,mfa,refresh = false}) {
+  return {[sensitiveResult]:true,show,key,label,expires,mfa,refresh};
+}
+function updateSensitiveModalNotice() {
+  clearTimeout(sensitiveModalTimer);
+  const now = Date.now();
+  for (const [key,result] of pendingSensitiveModals) {
+    if (result.expires !== null && result.expires <= now) pendingSensitiveModals.delete(key);
+  }
+  for (const [key,deadline] of sensitiveModalDeadlines) {
+    if (deadline <= now) sensitiveModalDeadlines.delete(key);
+  }
+  if (shownSensitiveModal?.expires && shownSensitiveModal.expires <= now) eraseShownSensitiveModal();
+  sensitiveModalNotice.hidden = !pendingSensitiveModals.size;
+  const actions = sensitiveModalNotice.querySelector('.actions');
+  actions.replaceChildren();
+  for (const [key,result] of pendingSensitiveModals) {
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'btn';
+    open.textContent = result.label;
+    open.addEventListener('click',() => openPendingSensitiveModal(key,result,open));
+    actions.append(open);
+  }
+  const deadlines = [...pendingSensitiveModals.values(),shownSensitiveModal].flatMap(result => result?.expires ?? []);
+  if (deadlines.length) sensitiveModalTimer = setTimeout(updateSensitiveModalNotice,Math.min(...deadlines) - now);
+}
+function eraseShownSensitiveModal() {
+  const form = shownSensitiveModal?.form;
+  shownSensitiveModal = null;
+  if (!form || dialog.querySelector('form') !== form) return;
+  if (dialog.open) dialog.close();
+  dialog.replaceChildren();
+}
+function resetSensitiveModalSession(notify = false) {
+  modalSessionVersion++;
+  pendingSensitiveModals.clear();
+  sensitiveModalDeadlines.clear();
+  eraseShownSensitiveModal();
+  updateSensitiveModalNotice();
+  if (notify) modalAccountChannel?.postMessage('changed');
+}
+modalAccountChannel?.addEventListener('message',() => resetSensitiveModalSession());
+window.addEventListener('pagehide',() => resetSensitiveModalSession());
+
+function showSensitiveModal(result) {
+  result.show();
+  shownSensitiveModal = {form:dialog.querySelector('form'),expires:result.expires,refresh:result.refresh};
+  updateSensitiveModalNotice();
+}
+async function openPendingSensitiveModal(key,result,button) {
+  const session = modalSessionVersion;
+  const navigation = modalNavigationVersion;
+  const view = location.hash;
+  const account = state.account?.id;
+  const sameView = () => navigation === modalNavigationVersion && view === location.hash;
+  if (dialog.open || !account) return;
+  button.disabled = true;
+  try {
+    const current = await api('/session');
+    if (session !== modalSessionVersion || state.account?.id !== account || pendingSensitiveModals.get(key) !== result) return;
+    if (current.account?.id !== account) {
+      resetSensitiveModalSession();
+      return;
+    }
+    if (!sameView() || dialog.open || (result.expires !== null && result.expires <= Date.now())) return;
+    pendingSensitiveModals.delete(key);
+    showSensitiveModal(result);
+  } catch (error) {
+    if (session === modalSessionVersion && sameView() && !dialog.open) displayError(error);
+  } finally { button.disabled = false; }
+}
+function handleSensitiveModalResult(result,form,activeView,session) {
+  if (!result?.[sensitiveResult]) return false;
+  if (session !== modalSessionVersion || !state.account ||
+      (result.expires !== null && result.expires <= Date.now())) return true;
+  if (result.mfa) {
+    resetSensitiveModalSession(true);
+    state.mfa = result.mfa;
+  }
+  if (result.expires !== null) {
+    if (sensitiveModalDeadlines.get(result.key) > result.expires) return true;
+    sensitiveModalDeadlines.set(result.key,result.expires);
+  }
+  pendingSensitiveModals.delete(result.key);
+  if (dialog.open && dialog.querySelector('form') === form) dialog.close();
+  if (activeView && !dialog.open) showSensitiveModal(result);
+  else {
+    pendingSensitiveModals.set(result.key,result);
+    updateSensitiveModalNotice();
+  }
+  return true;
+}
+
 const keepDialogOpen = Symbol('keepDialogOpen');
 function modal(title,content,submit,handler,options = {}) {
   dialog.innerHTML = '<div class="dialog-heading"><h2 id="dialog-title">' + esc(title) + '</h2><button class="icon-btn" type="button" aria-label="Schließen" data-action="close">' + icon('close') +
@@ -8165,21 +8312,33 @@ function modal(title,content,submit,handler,options = {}) {
     e.preventDefault();
     if (!handler) return;
     const form = e.currentTarget;
+    const navigation = modalNavigationVersion;
+    const view = location.hash;
+    const session = modalSessionVersion;
+    const sameView = () => navigation === modalNavigationVersion && view === location.hash && session === modalSessionVersion;
+    const sameForm = () => dialog.open && dialog.querySelector('form') === form;
     const submitButton = form.querySelector('button[type="submit"]');
-    const errorField = form.querySelector('.form-error');
+    const errorField = form.querySelector('.dialog-content > .form-error[role="alert"]');
     errorField.hidden = true;
     submitButton.disabled = true;
     try {
       const next = await handler(form);
       if (next === keepDialogOpen) return;
-      if (dialog.open && dialog.querySelector('form') === form) dialog.close();
-      if (typeof next === 'function') next();
+      if (handleSensitiveModalResult(next,form,sameForm() && sameView(),session)) return;
+      if (!sameForm()) return;
+      dialog.close();
+      if (sameView() && typeof next === 'function') {
+        try { await next(); }
+        catch (error) {
+          if (sameView() && !dialog.open && dialog.querySelector('form') === form) displayError(error);
+        }
+      }
     } catch (error) {
-      if (dialog.open && dialog.querySelector('form') === form) {
+      if (sameForm() && sameView()) {
         errorField.textContent = error.message;
         errorField.hidden = false;
         if (options.focusErrors) { errorField.focus({preventScroll:true}); errorField.scrollIntoView({block:'nearest'}); }
-      } else displayError(error);
+      }
     } finally { submitButton.disabled = false; }
   });
 }
@@ -12336,10 +12495,10 @@ async function portalInvite(id) {
       input('code','Code aus Ihrer Authenticator-App','','text',true,'one-time-code')),'Aktivierungscode ausstellen',async form => {
     const data = serialize(form);
     const issued = await api('/patients/' + id + '/portal-access','POST',{...data,reset:access.enabled,identityConfirmed:form.elements.identityConfirmed.checked});
-    await render();
-    return () => modal('Aktivierungscode persönlich übergeben',
+    return sensitiveModalResult(() => modal('Aktivierungscode persönlich übergeben',
       '<p>Öffnen Sie auf dem Gerät der Patientin oder des Patienten die Portalseite und wählen Sie <strong>Patientenportal aktivieren</strong>.</p>' +
-      detailList([['Anmeldename',issued.login],['Aktivierungscode',issued.code],['Gültig bis',timestamp(issued.expires)]]));
+      detailList([['Anmeldename',issued.login],['Aktivierungscode',issued.code],['Gültig bis',timestamp(issued.expires)]])),
+    {key:'portal:' + id,label:'Portal-Aktivierungscode anzeigen',expires:issued.expires,refresh:true});
   });
 }
 const delegationScopeLabels = {appointments:'Anstehende Termine',requests:'Terminanfragen',documents:'Einzeln freigegebene PDF-Unterlagen',
@@ -12441,9 +12600,10 @@ async function delegationForm(patient) {
     'Freigabe speichern',async form => {
       const scopes = Object.keys(delegationScopeLabels).filter(key => form.elements[key].checked);
       const saved = await api(delegationPath(patient),'POST',{...serialize(form),scopes,confirmed:form.elements.confirmed.checked});
+      if (saved.activation) return sensitiveModalResult(() => showDelegateCode(saved.activation),
+        {key:'delegate:' + saved.activation.login,label:'Vertretungs-Aktivierungscode anzeigen',expires:saved.activation.expires,refresh:true});
       success('Vertretungsfreigabe gespeichert.');
       await render();
-      if (saved.activation) return () => showDelegateCode(saved.activation);
     });
 }
 async function delegateEnrollment(patient,id) {
@@ -12453,8 +12613,8 @@ async function delegateEnrollment(patient,id) {
     '<label class="check-field"><input name="confirmed" type="checkbox" required>Ich habe die Identität erneut geprüft und übergebe den Code persönlich.</label>',
     'Aktivierungscode ausstellen',async form => {
       const code = await api('/delegations/' + id + '/enrollment','POST',{...serialize(form),confirmed:form.elements.confirmed.checked});
-      await render();
-      return () => showDelegateCode(code);
+      return sensitiveModalResult(() => showDelegateCode(code),
+        {key:'delegate:' + code.login,label:'Vertretungs-Aktivierungscode anzeigen',expires:code.expires,refresh:true});
     });
 }
 async function delegateShareDocument(patient,id) {
@@ -13249,18 +13409,17 @@ function mfaEnrollment() {
     input('password','Aktuelles Passwort','','password',true,'current-password') +
     (rotation ? input('code','Code aus der bisherigen App','','text',true,'one-time-code') : ''),'Weiter',async form => {
     const setup = await api('/mfa/begin','POST',serialize(form));
-    return () => modal('Authenticator verbinden',
+    return sensitiveModalResult(() => modal('Authenticator verbinden',
       '<p>Scannen Sie den QR-Code mit Ihrer Authenticator-App oder geben Sie den Einrichtungsschlüssel ein.</p>' +
       '<div class="mfa-qr" role="img" aria-label="QR-Code zur Einrichtung">' + setup.qr + '</div>' +
       '<p>Einrichtungsschlüssel <code>' + esc(setup.key) + '</code></p>' +
       input('code','Sechsstelliger Code aus der App','','text',true,'one-time-code'),'Authenticator bestätigen',async codeForm => {
         const result = await api('/mfa/confirm','POST',serialize(codeForm));
-        state.mfa = result.mfa;
-        await render();
-        return () => modal('Einmalcodes sichern',
+        return sensitiveModalResult(() => modal('Einmalcodes sichern',
           '<p>Bewahren Sie diese Codes getrennt vom Passwort auf. Jeder Code funktioniert einmal, wenn Sie den Zugang zu Ihrer App verlieren.</p>' +
-          '<ul class="mfa-codes">' + result.codes.map(code => '<li><code>' + esc(code) + '</code></li>').join('') + '</ul>');
-      });
+          '<ul class="mfa-codes">' + result.codes.map(code => '<li><code>' + esc(code) + '</code></li>').join('') + '</ul>'),
+        {key:'mfa-codes',label:'Einmalcodes zur Anmeldung anzeigen',mfa:result.mfa,refresh:true});
+      }),{key:'mfa-setup',label:'Authenticator-Einrichtung anzeigen',expires:setup.expires});
   });
 }
 async function appointmentMailForm(action,purpose = 'change') {
@@ -13421,6 +13580,7 @@ async function runAction(action, target) {
     }
     case 'logout':
       await api('/logout','POST',{});
+      resetSensitiveModalSession(true);
       state.account = null;
       location.hash = '';
       authScreen();
@@ -13831,6 +13991,7 @@ async function runAction(action, target) {
       modal('Passwort ändern',grid(input('current','Aktuelles Passwort','','password',true,'current-password') +
         input('password','Neues Passwort (mindestens 12 Zeichen)','','password',true,'new-password')),'Passwort ändern',async form => {
         await api('/password','POST',serialize(form));
+        resetSensitiveModalSession(true);
         state.account = null;
         location.hash = '';
         authScreen();
@@ -13983,6 +14144,7 @@ async function enter(data,form = root.querySelector('#auth-form')) {
     form.elements.code.focus();
     return;
   }
+  resetSensitiveModalSession(true);
   state.account = account;
   state.mfa = mfa;
   if (mfa.setupRequired) return render();
@@ -14015,6 +14177,7 @@ root.addEventListener('submit',async e => {
         if ('activationCode' in value) {
           if (value.password !== value.repeatPassword) throw new Error('Die Passwörter stimmen nicht überein.');
           const activated = await api('/portal/activate','POST',{login:value.login,password:value.password,activationCode:value.activationCode});
+          resetSensitiveModalSession(true);
           state.account = activated.account;
           state.mfa = activated.mfa;
           await render();
@@ -14132,6 +14295,7 @@ root.addEventListener('tooth-pick',event => {
   renderWorkspaceTooth(chart,workspace,tooth,site);
 });
 window.addEventListener('hashchange',async () => {
+  modalNavigationVersion++;
   await render();
   root.querySelector('#content')?.focus({preventScroll:true});
 });
@@ -14146,6 +14310,12 @@ document.addEventListener('keydown',event => {
   toggle.focus();
 });
 dialog.addEventListener('close',() => {
+  if (shownSensitiveModal && !dialog.open) {
+    const refresh = shownSensitiveModal.refresh && dialog.querySelector('form') === shownSensitiveModal.form;
+    eraseShownSensitiveModal();
+    updateSensitiveModalNotice();
+    if (refresh && state.account) render();
+  }
   for (const chart of dialog.querySelectorAll('dental-chart[data-mode="3d"]')) chart.showMode('2d');
 });
 window.addEventListener('focus',() => {

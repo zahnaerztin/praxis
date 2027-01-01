@@ -499,6 +499,8 @@ dialog::backdrop { background: #0c262386; }
 #toast:not(.success):not(.error) { visibility: hidden; }
 #toast.success { background: #165c50; }
 #toast.error { background: #873e4a; }
+#sensitive-modal-notice { position: fixed; right: 16px; bottom: 76px; z-index: 4; width: min(390px,calc(100% - 32px)); padding: 14px; background: white; border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 27px #172f3230; }
+#sensitive-modal-notice p { margin: 0 0 9px; font-weight: 650; }
 @media (max-width: 1130px) {
   .layout { grid-template-columns: 213px minmax(0,1fr); }
   .dashboard-grid { grid-template-columns: 1fr; gap: 0; }
@@ -524,7 +526,7 @@ dialog::backdrop { background: #0c262386; }
   .reprocessing-trace { display: none; }
   .reprocessing-print { display: block; }
   body, .layout, .workspace, .content { display: block; background: white; padding: 0; }
-  .sidebar, .topbar, .page-head, .back, .panel, #toast, dialog { display: none !important; }
+  .sidebar, .topbar, .page-head, .back, .panel, #toast, #sensitive-modal-notice, dialog { display: none !important; }
   .invoice-print { border: 0; padding: 0; }
   .invoice-print .table-wrap { overflow: visible; }
   .mkv-document { overflow-wrap: anywhere; }

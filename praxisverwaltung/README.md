@@ -767,6 +767,8 @@ Auf einer Instanz mit Installationsschlüssel ist für das Patientenportal die p
 
 Bewahren Sie die acht Einmalcodes getrennt vom Passwort auf. Bei einem Geräteverlust melden Sie sich mit dem Passwort und einem Einmalcode an. Anschließend verbinden Sie einen neuen Authenticator. Bei einem geplanten Gerätewechsel bestätigen Sie den Wechsel mit einem frischen Code des bisherigen Geräts. Wenn Patienten weder App noch Einmalcode verwenden können, kann die Praxisleitung nach erneutem persönlichem Abgleich den Zugang zurücksetzen. Das beendet laufende Sitzungen und widerruft den bisherigen Authenticator. [NIST-Leitlinie zu Einmalcodes und Anmeldung](https://pages.nist.gov/800-63-4/sp800-63b/authenticators/)
 
+Trifft die Codeausgabe ein, während ein anderer Dialog geöffnet ist, bleibt dieser Dialog mit seinen Eingaben erhalten. Nach dem Schließen führt der Hinweis **Einmalige Codes sind zur Anzeige bereit** zur Ausgabe. Der Code bleibt in dieser Sitzung bis zu seinem Ablauf verfügbar. Beim Abmelden oder Neuladen wird eine noch offene Ausgabe verworfen.
+
 Sichern Sie `PRAXIS_MFA_KEY` getrennt von der Datenbank. Die Wiederherstellungsinstanz verwendet denselben Schlüssel und die eingerichtete Authenticator-App. Sie verwirft Einmalcodes und offene Aktivierungscodes aus der Sicherung. Warten Sie nach dem Wiederherstellen gegebenenfalls bis zu einer Minute auf einen neuen App-Code. Nach erfolgreicher Übernahme können Team und Patienten über den Gerätewechsel neue Einmalcodes erzeugen. Die Praxisleitung stellt bei Bedarf neue Aktivierungscodes aus.
 
 ### Befristeter Portalzugang für eine berechtigte Vertretung

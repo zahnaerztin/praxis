@@ -5506,7 +5506,7 @@ async function hkpPatientFormPreview(id) {
     '<p>Die Vorschau dient der Prüfung der Formularangaben in der Praxis. Für die Aushändigung verwenden Sie das amtliche Formular.</p>' +
     grid(input('clinician','Zahnärztin oder Zahnarzt',state.account.name,'text',true) +
       input('orderNumber','Antragsnummer, falls vorhanden','') + (manualSubsidy ?
-        select('rate','Geprüfter Festzuschusssatz',[['','Nicht erfasst'],...['60','70','75','100'].map(rate => [rate,rate + ' %'])],'') : '') + (manualComparison ?
+        select('rate','Geprüfter Festzuschusssatz',[['','Nicht erfasst'],...['60','70','75','100'].map(rate => [rate,rate + ' %'])],'',false) : '') + (manualComparison ?
         input('comparisonSubsidy','Geprüfter Kassenanteil für die Regelversorgung (€)') : '') +
       select('layout','Vorschau',[['overview','Interne Übersicht'],['layout','Layoutprüfung für Seite ' + (formType === '3c' ? '1' : '2')]],'overview')) +
     (manualComparison ? '<p>Optionaler Betrag für den Kostenvergleich. Ist der Zuschuss des gewählten Plans auf dessen Kosten gedeckelt, braucht der Vergleich einen gesondert geprüften Betrag.</p>' : ''),

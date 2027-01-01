@@ -45,7 +45,7 @@ test('continuation binds external settlement, exact historical basis, remaining 
   assert.equal(pdf.status,0);
   const document = {title:'Fiktiver Nachweis',filename:'nachweis.pdf',content:pdf.stdout.toString('base64')};
   const proof = await team('records/attachment',{...document,patient:patient.id});
-  const source = await team('records/plan',{...input,patient:patient.id});
+  const source = await team('records/plan',{...input,bema:[...input.bema,{number:'96a',count:'1'}],patient:patient.id});
   const path = 'hkp/' + source.id;
   const discussed = await team(path + '/action',{version:source.version,action:'discuss',date,confirmed:true});
   const accepted = await team(path + '/action',{version:discussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'});
@@ -62,7 +62,9 @@ test('continuation binds external settlement, exact historical basis, remaining 
   const draft = await team('records/' + draftId);
   const item = {type:'BEMA',code:'22',partialBasis:'20a',completion:'Teilleistung',date,tooth:'16',
     description:'Teilleistung',quantity:'1',fee:'200',factor:'1'};
-  const updated = await team('records/' + draftId,{...draft.data,version:draft.version,items:[item]},200,'PUT');
+  const anatomical = {type:'BEMA',code:'99a',partialBasis:'96a',completion:'Teilleistung',date,tooth:'OK',
+    description:'Anatomische Abformung',quantity:'1',fee:'19',factor:'1'};
+  const updated = await team('records/' + draftId,{...draft.data,version:draft.version,items:[item,anatomical]},200,'PUT');
   const issued = await team('invoices/' + draftId + '/action',{version:updated.version,action:'Freigeben',
     partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'});
   const context = await team(path + '/continuation');
@@ -97,18 +99,20 @@ test('continuation binds external settlement, exact historical basis, remaining 
   assert.equal(feeContext.origin.items[0].code,'22');
   const feeInput = {version:followAccepted.version,payer:followPayer.id,payerVersion:followApproval.version,
     note:'Ursprüngliches Honorar und Rest fachlich abgeglichen',confirmed:true,positions:[
-      {sourceIndex:0,fullAmount:'400',previousPercent:'50',remainingAmount:'200',reference:'Fiktiver Nachweis Punktwert und Behandlungsstand'}]};
+      {sourceIndex:0,fullAmount:'400',previousPercent:'50',remainingAmount:'200',reference:'Fiktiver Nachweis Punktwert und Behandlungsstand'},
+      {sourceIndex:1,fullAmount:'19',remainingAmount:'0',reference:'Anatomische Abformung bereits berechnet'}]};
   await portal(feePath,feeInput,403);
   await office(feePath,undefined,403);
   await office(feePath,feeInput,403);
-  await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],previousPercent:'75'}]},400);
-  await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],remainingAmount:'200,01'}]},400);
+  await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],previousPercent:'75'},feeInput.positions[1]]},400);
+  await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],remainingAmount:'200,01'},feeInput.positions[1]]},400);
   const feeReview = await team(feePath,feeInput);
   assert.equal(feeReview.data.remainingTotal,20000);
+  assert.equal(feeReview.data.positions[1].feeScope,'Anatomische Abformung nach BEMA 99a');
   await team(feePath,feeInput,409);
   await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:''},400);
   const correctedFee = await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:'Fiktive Berichtigung',
-    positions:[{...feeInput.positions[0],remainingAmount:'199,99'}]});
+    positions:[{...feeInput.positions[0],remainingAmount:'199,99'},feeInput.positions[1]]});
   assert.equal(correctedFee.id,feeReview.id);
   assert.equal(correctedFee.version,feeReview.version + 1);
   assert.equal(correctedFee.data.remainingTotal,19999);

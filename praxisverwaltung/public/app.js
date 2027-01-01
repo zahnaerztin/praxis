@@ -594,6 +594,15 @@ function swsHistoryEvents(events) {
   const billingAreas = {'1':'Konservierend-chirurgisch','2':'Parodontologie','3':'Kieferbruch','4':'Zahnersatz',
     '5':'Kieferorthopädie','6':'Allgemeine zahnärztliche Leistung','7':'Funktionsanalyse','8':'Implantologie',
     '9':'KFO-Pauschale','10':'Kiefergelenkserkrankung'};
+  const supplementFields = {
+    L003:['PraxisArchiv Disk-ID','PraxisArchiv File-ID','Rechnungsnummer','Fremdlaborauftragsnummer',
+      'Analogleistung entsprechend BEMA','Einreichung im DTA (EEMMJJJJ)','UPT-Phase'],
+    L004:['Ausführliche Leistungsbeschreibung'],
+    L005:['Punktwert bei Erfassung (Hunderttausendstel)'],
+    L007:['Nummernkreis','Anzahl'],
+  };
+  const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
+    '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
     if (event.recordType === 'L006') return swsHistoryPsiEvent(event);
     if (event.recordType === 'L002') {
@@ -625,7 +634,19 @@ function swsHistoryEvents(events) {
       .filter(([,v]) => v !== null && v !== undefined && String(v) !== '');
     const summary = [event.date ? displayDate(event.date) : 'Ohne Datum',event.code,value(event.teeth) ? 'Zahnangabe ' + value(event.teeth) : '',
       'Zeile ' + event.line].filter(Boolean).join(' · ');
-    return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' + esc(summary) + '</summary>' + detailList(details) + '</details>';
+    const supplements = (event.supplements || []).map(supplement => {
+      const fields = supplement.fields || [];
+      const labels = supplementFields[supplement.recordType] || [];
+      const values = labels.map((label,index) => {
+        const original = fields[index] || '';
+        const shown = supplement.recordType === 'L007' && index === 0 && Object.hasOwn(quantityTypes,original)
+          ? original + ' · ' + quantityTypes[original] : original;
+        return [label,shown];
+      });
+      return '<details class="qm-review" data-history-entry="' + esc(supplement.line) + '"><summary>' +
+        esc(supplement.recordType + ' · Zusatzangaben · Zeile ' + supplement.line) + '</summary>' + detailList(values) + '</details>';
+    }).join('');
+    return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' + esc(summary) + '</summary>' + detailList(details) + supplements + '</details>';
   }).join('');
 }
 function swsHistoryPages(data,kind) {
@@ -676,6 +697,8 @@ function setupSwsHistory(screen) {
     if (line && /^\d+$/.test(line)) {
       const selected = batchResult.querySelector('[data-history-entry="' + line + '"]');
       if (selected) {
+        const parent = selected.parentElement.closest('details[data-history-entry]');
+        if (parent) parent.open = true;
         selected.open = true;
         selected.querySelector('summary').focus();
       }
@@ -713,8 +736,9 @@ function setupSwsHistory(screen) {
     const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-services?' + query);
     if (!screen.isConnected) return;
     serviceResult.innerHTML = '<p>' + esc(data.total) + ' historische Leistungen</p>' +
-      table(['Datum','Leistungscode','Zahnangabe','Planidentifikation','Zeile',''],data.services.map(item => [
+      table(['Datum','Leistungscode','Zahnangabe','Planidentifikation','Zeile','Zusatzangaben',''],data.services.map(item => [
         esc(displayDate(item.date)),esc(item.code),esc(item.teeth || '–'),esc(item.planReference || '–'),esc(item.line),
+        item.hasSupplements ? 'Vorhanden' : '–',
         link('Leistung öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file'),
       ]),'Keine historischen Leistungen für diese Auswahl vorhanden.','Historische Leistungen') +
       '<nav aria-label="Seiten der historischen Leistungen"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +

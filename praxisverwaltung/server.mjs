@@ -2656,8 +2656,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const pages = Math.max(1,Math.ceil(total / swsHistoryPageSize));
     check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
     const offset = (page - 1) * swsHistoryPageSize;
-    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,...event}) =>
-      event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields)}),
+    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,supplements,...event}) =>
+      event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields),
+        ...(supplements ? {supplements:supplements.map(({recordType,fields,line}) => ({recordType,fields,line}))} : {})}),
       page,pages,total,findingsCount,psiCount,servicesCount:total-findingsCount-psiCount,
       from:events[0]?.date || '',to:events.at(-1)?.date || ''};
   };
@@ -2704,7 +2705,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const occurrence = (occurrences.get(canonical) || 0) + 1;
         occurrences.set(canonical,occurrence);
         return {...event,occurrence,fingerprint:sha(JSON.stringify(swsHistoryFingerprintInput(event,occurrence))),
-          rawDigest:sha(Buffer.from(event.raw,'base64'))};
+          rawDigest:sha(Buffer.from(event.raw,'base64')),
+          ...(event.supplements ? {supplements:event.supplements.map(extra => ({...extra,rawDigest:sha(Buffer.from(extra.raw,'base64'))}))} : {})};
       }).sort((a,b) => a.date.localeCompare(b.date) || a.line - b.line);
       return {purpose:'history',patient:patient.id,events,fileDigest,stamp,format,hasClosingCounts,patientVersion:current.version};
     });
@@ -2751,7 +2753,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     let pageNumber = Number(url.searchParams.get('page') ?? 1);
     if (requestedLine !== null) {
       check(/^\d+$/.test(requestedLine),'Die Zeilennummer ist ungültig.');
-      const index = row.data.events.findIndex(event => event.line === Number(requestedLine));
+      const line = Number(requestedLine);
+      const index = row.data.events.findIndex(event => event.line === line || event.supplements?.some(extra => extra.line === line));
       check(index >= 0,'Die Zeile gehört nicht zu diesem Verlauf.',404);
       pageNumber = Math.floor(index / swsHistoryPageSize) + 1;
     }
@@ -2792,8 +2795,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
     const services = all(`SELECT c.id,json_extract(e.value,'$.date') AS date,json_extract(e.value,'$.line') AS line,
       json_extract(e.value,'$.code') AS code,json_extract(e.value,'$.teeth') AS teeth,
-      coalesce(json_extract(e.value,'$.fields[10]'),'') AS planReference` + from +
-      ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',...filters,pageSize,(page-1)*pageSize);
+      coalesce(json_extract(e.value,'$.fields[10]'),'') AS planReference,
+      json_array_length(e.value,'$.supplements') AS supplementCount` + from +
+      ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',...filters,pageSize,(page-1)*pageSize)
+      .map(({supplementCount,...service}) => supplementCount ? {...service,hasSupplements:true} : service);
     audit(account.id,'sws.services.read',patient.id);
     return {services,total,page,pages};
   });

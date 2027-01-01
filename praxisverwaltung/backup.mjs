@@ -1,5 +1,5 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord,swsHistoryFingerprintInput} from './sws-patient-import.mjs';
+import {readSwsHistoryRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,swsServiceSupplementLimit,swsServiceSupplementTotalLimit} from './sws-patient-import.mjs';
 import {existsSync} from 'node:fs';
 import {chmod,link,lstat,mkdir,mkdtemp,open,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
@@ -105,15 +105,40 @@ function summary(db) {
       const indexed = index.all(id);
       const fingerprints = new Set(indexed.map(row => row.fingerprint));
       assert(indexed.length === data.count && indexed.every(row => row.patient === patient),invalid);
+      const sourceLines = new Set();
+      let supplementCount = 0;
       let priorDate = '';
       for (const event of data.events) {
         assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
           Number.isSafeInteger(event.occurrence) && event.occurrence > 0 && typeof event.raw === 'string' &&
-          event.raw.length <= 1368,invalid);
+          event.raw.length <= 1368 && Number.isSafeInteger(event.line) && event.line > 0 && !sourceLines.has(event.line),invalid);
+        sourceLines.add(event.line);
         const bytes = Buffer.from(event.raw,'base64');
         const projected = readSwsHistoryRecord(bytes,data.format);
+        if (event.supplements !== undefined) {
+          assert(!projected.recordType && Array.isArray(event.supplements) && event.supplements.length > 0 &&
+            event.supplements.length <= swsServiceSupplementLimit,invalid);
+          supplementCount += event.supplements.length;
+          assert(supplementCount <= swsServiceSupplementTotalLimit,invalid);
+          const uniqueTypes = new Set();
+          projected.supplements = event.supplements.map((extra,index) => {
+            const line = event.line + index + 1;
+            assert(extra && Number.isSafeInteger(line) && extra.line === line && !sourceLines.has(line) &&
+              typeof extra.raw === 'string' && extra.raw.length <= 1368,invalid);
+            sourceLines.add(line);
+            const original = Buffer.from(extra.raw,'base64');
+            let decoded;
+            try { decoded = readSwsServiceSupplement(original,data.format); }
+            catch { throw new Error(invalid); }
+            assert(decoded.recordType === extra.recordType && JSON.stringify(decoded.fields) === JSON.stringify(extra.fields) &&
+              (decoded.recordType === 'L007' || !uniqueTypes.has(decoded.recordType)) && original.toString('base64') === extra.raw &&
+              createHash('sha256').update(original).digest('hex') === extra.rawDigest,invalid);
+            uniqueTypes.add(decoded.recordType);
+            return decoded;
+          });
+        }
         assert(event.date >= priorDate && event.recordType === projected.recordType &&
-          Object.entries(projected).every(([key,value]) => JSON.stringify(event[key]) === JSON.stringify(value)) &&
+          Object.entries(projected).every(([key,value]) => key === 'supplements' || JSON.stringify(event[key]) === JSON.stringify(value)) &&
           bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&
           createHash('sha256').update(JSON.stringify(swsHistoryFingerprintInput(projected,event.occurrence))).digest('hex') === event.fingerprint &&

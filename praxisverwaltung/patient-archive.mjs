@@ -187,6 +187,19 @@ function valueHtml(value, format = '', key = '') {
   }).join('') + '</dl>';
 }
 
+const swsSupplementColumns = {
+  L003:['PraxisArchiv Disk-ID','PraxisArchiv Datei-ID','Rechnungsnummer im Altsystem','Fremdlaborauftragsnummer',
+    'BEMA-Analogleistung','DTA-Einreichung (EEMMJJJJ)','UPT-Phase'],
+  L004:['Leistungsbeschreibung im Altsystem'],
+  L005:['Punktwert im Export (Hunderttausendstel)'],
+  L007:['Anzahlart (Code)','Originalwert'],
+};
+
+function swsArchiveSupplement({recordType,line,fields}) {
+  return {'Quellzeile':line,'Satzart':recordType,...Object.fromEntries(
+    swsSupplementColumns[recordType].map((label,index) => [label,fields[index]]).filter(([,value]) => value))};
+}
+
 const versionAnchor = (record,version) => 'eintrag-' + record + '-fassung-' + version;
 
 function kfoPlanFields(data,revisionReference) {
@@ -402,6 +415,7 @@ function overview(archive,files) {
           'Uhrzeit im Originalformat':detail.time,'Röntgenklassifizierung (Code)':detail.xrayClass,
           'Anästhesiebereich (Code)':detail.anesthesiaArea,'Teilgebühr in Prozent':detail.partialFee,
           'Abrechnungsbereich (Code)':detail.billingArea,'Bemerkungen':event.remarks,
+          ...(event.supplements ? {'Leistungszusätze':event.supplements.map(swsArchiveSupplement)} : {}),
         }).filter(([,value]) => value !== ''));
       }),
       '01-Befunde aus Altsystem':data.events.filter(event => event.recordType === 'L002').map(event => ({

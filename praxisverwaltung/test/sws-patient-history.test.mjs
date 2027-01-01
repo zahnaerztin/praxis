@@ -302,6 +302,69 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.deepEqual(crossBatch.services.map(({id,date}) => ({id,date})),[
     {id:followupImport.id,date:'2020-01-06'}, {id:result.id,date:'2020-01-02'},
   ]);
+  const supplementLines = [
+    'L003 12^34^RE-123^LAB-77^KN13a^01012020^2',
+    'L004 Ausführliche Leistungsbeschreibung',
+    'L005 141240',
+    'L007 3^100',
+    'L007 2^5',
+  ];
+  const groupedFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
+    'L000 2',service(1),'L004 Fremde Beschreibung',
+    'L000 1',service(1),...supplementLines]);
+  for (const intervening of [finding,psi,'L000 1']) {
+    await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',service(1),
+      intervening,'L003 12^34^RE-123^LAB-77^KN13a^01012020^2']),admin,400);
+  }
+  await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',supplementLines[0]]),admin,400);
+  await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',service(1),
+    ...Array(65).fill('L0073^100')]),admin,413);
+  const groupedPreview = (await preview(groupedFile)).result;
+  assert.equal(groupedPreview.total,1);
+  assert.equal(groupedPreview.servicesCount,1);
+  const group = groupedPreview.events[0];
+  assert.equal(group.code,'KN01');
+  assert.deepEqual(group.supplements.map(({recordType,fields}) => ({recordType,fields})),[
+    {recordType:'L003',fields:['12','34','RE-123','LAB-77','KN13a','01012020','2']},
+    {recordType:'L004',fields:['Ausführliche Leistungsbeschreibung']},
+    {recordType:'L005',fields:['141240']},
+    {recordType:'L007',fields:['3','100']},
+    {recordType:'L007',fields:['2','5']},
+  ]);
+  assert.deepEqual(group.supplements.map(item => item.line),supplementLines.map((_,index) => group.line + index + 1));
+  for (const item of group.supplements) {
+    assert.equal(Object.hasOwn(item,'raw'),false);
+    assert.equal(Object.hasOwn(item,'rawDigest'),false);
+  }
+  const groupedBatch = (await request(base,{cookie:admin,body:{draft:groupedPreview.id,token:groupedPreview.token,confirmed:true}})).result;
+  assert.equal(groupedBatch.created,1);
+  const savedGroup = (await request(`${base}/${groupedBatch.id}?page=1`,{cookie:clinical})).result;
+  assert.deepEqual(savedGroup.events,[group]);
+  for (const item of group.supplements) {
+    const referenced = (await request(`${base}/${groupedBatch.id}?line=${item.line}`,{cookie:clinical})).result;
+    assert.equal(referenced.events[0].line,group.line);
+  }
+  const searchedGroup = (await request(servicePath + '?plan=PLAN-1',{cookie:clinical})).result;
+  assert.equal(searchedGroup.total,3);
+  assert.equal(searchedGroup.services.find(item => item.id === groupedBatch.id).hasSupplements,true);
+  assert.notEqual(searchedGroup.services.find(item => item.id === result.id).hasSupplements,true);
+  const duplicateGroup = (await preview(groupedFile)).result;
+  assert.equal(duplicateGroup.total,0);
+  assert.equal(duplicateGroup.duplicates,1);
+  const repaddedGroup = Buffer.from(groupedFile.toString('latin1').replace(/^L00[3457] .+$/gm,'$&^^'),'latin1');
+  const duplicateWithPadding = (await preview(repaddedGroup)).result;
+  assert.equal(duplicateWithPadding.total,0);
+  assert.equal(duplicateWithPadding.duplicates,1);
+  const groupedZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(groupedZip.status,200);
+  const groupedFiles = unzipSync(new Uint8Array(await groupedZip.arrayBuffer()));
+  const groupedPage = new TextDecoder().decode(groupedFiles['Akte.html']);
+  assert.match(groupedPage, /<dt>Leistungszusätze<\/dt>/);
+  assert.match(groupedPage, /<dt>Punktwert im Export \(Hunderttausendstel\)<\/dt>/);
+  const groupedArchive = JSON.parse(new TextDecoder().decode(groupedFiles['Akte.json']));
+  const storedGroup = groupedArchive.entries.find(entry => entry.id === groupedBatch.id).versions[0].data.events[0];
+  assert.deepEqual(storedGroup.supplements.map(item => Buffer.from(item.raw,'base64').toString('latin1')),supplementLines);
+  assert.ok(storedGroup.supplements.every(item => /^[a-f0-9]{64}$/.test(item.rawDigest)));
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});
@@ -316,6 +379,16 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     const savedPsi = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(psiImported.id).data);
     assert.equal(Buffer.from(savedPsi.events[0].raw,'base64').toString('latin1'),psi);
   } finally { backup.close(); }
+  for (const [suffix,path,value] of [['fields','fields[0]','verändert'],['raw','raw','TE9OTw==']]) {
+    const damaged = join(directory,`group-${suffix}.sqlite`);
+    await saveBackup(database,damaged);
+    const altered = new DatabaseSync(damaged);
+    try {
+      altered.exec('DROP TRIGGER revision_no_update');
+      altered.prepare(`UPDATE revisions SET data=json_set(data,'$.events[0].supplements[0].${path}',?) WHERE record=?`).run(value,groupedBatch.id);
+    } finally { altered.close(); }
+    await assert.rejects(saveBackup(damaged,join(directory,`invalid-group-${suffix}.sqlite`)),/Importnachweis/);
+  }
   const corrupted = new DatabaseSync(archive);
   try {
     corrupted.exec('DROP TRIGGER revision_no_update');

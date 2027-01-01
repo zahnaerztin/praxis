@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { check } from './domain.mjs';
 
 export const swsSourceLimit = 128 * 1024 * 1024;
+export const swsServiceSupplementLimit = 64;
+export const swsServiceSupplementTotalLimit = 2500;
 const swsPatientLimit = 25_000;
 
 // SWS 2.0, sections 0.3, 0.6 and 2.1. DOS code pages are kept local so the
@@ -84,7 +86,39 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
 }
+export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L003','L004','L005','L007'].includes(recordType) &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische Leistungszusatz ist ungültig.');
+  const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+  const maxFields = recordType === 'L003' ? 7 : recordType === 'L007' ? 2 : 1;
+  check(fields.slice(maxFields).every(field => field === ''),'Ein Leistungszusatz enthält überzählige Angaben.');
+  if (recordType === 'L003') {
+    check([0,1,6].every(index => !fields[index] || /^\d+$/.test(fields[index])),
+      'Ein Leistungszusatz enthält eine ungültige numerische Angabe.');
+    check(!fields[5] || /^(?:0[1-9])(?:0[1-9]|1[0-2])(?!0000)\d{4}$/.test(fields[5]),
+      'Das Einreichungskennzeichen im Leistungszusatz ist ungültig.');
+  } else if (recordType === 'L004') {
+    check(Boolean(fields[0]),'Die Leistungsbeschreibung im Zusatzsatz fehlt.');
+  } else if (recordType === 'L005') {
+    check(/^\d+$/.test(fields[0]),'Der Punktwert im Leistungszusatz ist ungültig.');
+  } else {
+    check(/^0*[1-8]$/.test(fields[0]) && /^\d+$/.test(fields[1] || ''),
+      'Die zusätzliche Leistungsanzahl ist ungültig.');
+  }
+  return {recordType,fields};
+}
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.supplements?.length) {
+    const supplements = event.supplements.map(({recordType,fields}) => {
+      const canonicalFields = fields.slice();
+      while (canonicalFields.at(-1) === '') canonicalFields.pop();
+      return [recordType,canonicalFields];
+    });
+    return ['L001',event.fields,supplements,occurrence];
+  }
   return ['L002','L006'].includes(event.recordType) ? [event.recordType,event.fields,occurrence] : [event.fields,occurrence];
 }
 
@@ -126,6 +160,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let separator='^', escape='\\', encoding='', stamp=null, current=null, started=false, ended=false, line=0;
   let patientCount=0, declaredPatientCount=null, keyFormat=null;
   let historySelected=false, historyScope=false, matchedSourceId=null;
+  let serviceGroup=null, supplementCount=0;
   let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
@@ -151,7 +186,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       historyScope=false;
     }
     if (code[0]!=='S' && code[0]!=='X') current=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code==='L000' || code==='L001' || code==='L002' || code==='L006'))) {
+    if (!['L001','L003','L004','L005','L007'].includes(code)) serviceGroup=null;
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && ['L000','L001','L002','L003','L004','L005','L006','L007'].includes(code))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -203,9 +239,22 @@ function createSwsParser(name, billingNumber, historyMatch) {
     } else if (code==='L001') {
       check(historyScope,'Ein Leistungssatz steht außerhalb eines zugeordneten Patientenblocks.');
       serviceCount++;
+      serviceGroup={event:null,seen:new Set()};
       if (historySelected) {
         check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.', 413);
-        history.push({line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')});
+        serviceGroup.event={line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')};
+        history.push(serviceGroup.event);
+      }
+    } else if (['L003','L004','L005','L007'].includes(code)) {
+      check(historyScope && serviceGroup,'Ein Leistungszusatz steht ohne unmittelbar zugeordnete Leistung.');
+      check(code === 'L007' || !serviceGroup.seen.has(code),'Ein Leistungszusatz ist für dieselbe Leistung mehrfach vorhanden.');
+      serviceGroup.seen.add(code);
+      if (historySelected) {
+        const supplements = serviceGroup.event.supplements ||= [];
+        check(supplements.length < swsServiceSupplementLimit,'Eine Leistung enthält mehr als 64 Zusatzsätze.',413);
+        check(supplementCount < swsServiceSupplementTotalLimit,'Der Behandlungsverlauf enthält mehr als 2.500 Leistungszusätze.',413);
+        supplements.push({...readSwsServiceSupplement(raw,{encoding,separator,escape}),line,raw:Buffer.from(raw).toString('base64')});
+        supplementCount++;
       }
     } else if (code==='L002' || code==='L006') {
       check(historyScope, code==='L002' ? 'Ein Befundsatz steht außerhalb eines zugeordneten Patientenblocks.' : 'Ein PSI-Satz steht außerhalb eines zugeordneten Patientenblocks.');

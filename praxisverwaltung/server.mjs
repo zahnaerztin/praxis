@@ -2513,36 +2513,56 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'healthprofile.read',patient);
     return healthProfileView(patient,healthProfile(patient));
   });
-  function diagnosisSource(patient,input,previous) {
-    if (input == null) return null;
-    const id = field(input.id,'Zugehöriger Akteneintrag',36,true);
-    if (previous?.id === id && previous.version === input.version) return previous;
-    const source = readRecord(id);
+  function currentDiagnosisSource(patient,input) {
+    const source = readRecord(field(input.id,'Zugehöriger Akteneintrag',36,true));
     check(source?.patient === patient && diagnosisSourceKinds.includes(source.kind),
       'Wählen Sie einen Befund oder Beleg aus derselben Patientenakte.');
     check(source.version === input.version,'Der Bezugsbefund wurde zwischenzeitlich geändert. Öffnen Sie die Erfassung erneut.',409);
+    return source;
+  }
+  async function prepareDiagnosisSource(patient,input,previous) {
+    if (input == null || (previous?.id === input.id && previous.version === input.version)) return null;
+    const source = currentDiagnosisSource(patient,input);
+    return source.kind === 'radiograph' ? radiographReview(source) : null;
+  }
+  function diagnosisSource(patient,input,previous,review) {
+    if (input == null) return null;
+    if (previous?.id === input.id && previous.version === input.version) return previous;
+    const source = currentDiagnosisSource(patient.id,input);
+    if (source.kind === 'radiograph') {
+      check(!radiographBirthReviewRequired(source,patient,review),
+        'Dokumentieren Sie den erneuten Identitätsabgleich der Röntgenaufnahme, bevor Sie diese als Befundbezug auswählen.',409);
+    }
     return {id:source.id,version:source.version,kind:source.kind,title:source.data.title};
   }
   route('GET', /^\/api\/diagnosis-catalog$/, clinicalRoles, ({url}) => {
     return searchDiagnoses(url.searchParams.get('q'),url.searchParams.get('type') === 'secondary');
   });
-  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/diagnoses$/, clinicalRoles, async ({req,account,match}) => {
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/diagnoses$/, clinicalRoles, async ({req,account,match,token}) => {
     const input = await requestBody(req);
+    const review = await prepareDiagnosisSource(readPatient(match[1]).id,input.source);
     return transaction(db,() => {
+      check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const person = readPatient(match[1]);
       const patient = person.id;
-      const data = diagnosisDetails(input,localDay(),source => diagnosisSource(patient,source),undefined,person.details.birth);
+      const data = diagnosisDetails(input,localDay(),source => diagnosisSource(person,source,null,review),undefined,person.details.birth);
       return saveRecord('diagnosis',patient,{...data,status:'Offen',event:{type:'create',date:localDay()}},account.id);
     });
   });
-  route('POST', /^\/api\/diagnoses\/([0-9a-f-]+)\/action$/, clinicalRoles, async ({req,account,match}) => {
+  route('POST', /^\/api\/diagnoses\/([0-9a-f-]+)\/action$/, clinicalRoles, async ({req,account,match,token}) => {
     const input = await requestBody(req);
+    const initial = recordAccess(account,match[1]);
+    check(initial.kind === 'diagnosis','Diagnose nicht gefunden.',404);
+    check(initial.version === input.version,'Die Diagnose wurde zwischenzeitlich geändert.',409);
+    const review = input.action === 'correct' ? await prepareDiagnosisSource(initial.patient,input.source,initial.data.source) : null;
     return transaction(db,() => {
+      check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const row = recordAccess(account,match[1]);
       check(row.kind === 'diagnosis','Diagnose nicht gefunden.',404);
       check(row.version === input.version,'Die Diagnose wurde zwischenzeitlich geändert.',409);
-      const data = applyDiagnosisAction(row.data,input,localDay(),source => diagnosisSource(row.patient,source,row.data.source),
-        readPatient(row.patient).details.birth);
+      const person = readPatient(row.patient);
+      const data = applyDiagnosisAction(row.data,input,localDay(),source => diagnosisSource(person,source,row.data.source,review),
+        person.details.birth);
       return saveRecord('diagnosis',row.patient,data,account.id,row);
     });
   });
@@ -2652,16 +2672,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const saved = row.data.dicom;
     const stored = readDicomSeriesIdentity(saved.series);
     const needsDate = !Object.hasOwn(saved,'acquisitionInvalid') && !saved.acquisition;
-    const original = !stored || needsDate ? await validateDicom(radiographOriginal(row)) : null;
-    const birthSignature = stored ? JSON.parse(stored.signatures).birth : original.birth && sha(dicomIdentityKey(original.birth));
+    const original = needsDate ? await validateDicom(radiographOriginal(row)) : null;
+    const inspection = stored ? null : await inspectArchivedDicomSeries(saved,row.patient);
+    const birthSignature = stored ? JSON.parse(stored.signatures).birth : inspection?.signatures.birth;
     return {dicom:needsDate ? original.info : saved,birthSignature};
   }
-  function radiographBirthConflict(patient,{birthSignature}) {
+  function radiographBirthConflict(row,patient,{birthSignature}) {
+    const stored = readDicomSeriesIdentity(row.data.dicom.series);
+    if (stored) birthSignature = JSON.parse(stored.signatures).birth;
     return Boolean(birthSignature && birthSignature !== sha(dicomIdentityKey(patient.details.birth)));
+  }
+  function radiographBirthReviewRequired(row,patient,review) {
+    return row.data.identityReview?.birth !== patient.details.birth && radiographBirthConflict(row,patient,review);
   }
   function reviewRadiographIdentity(input,row,patient,review) {
     const prior = row.data.identityReview;
-    if (!radiographBirthConflict(patient,review) || prior?.birth === patient.details.birth) return prior;
+    if (!radiographBirthReviewRequired(row,patient,review)) return prior;
     check(input.identityConfirmedBirth === patient.details.birth,input.identityConfirmedBirth ?
       'Die Stammdaten haben sich geändert. Öffnen Sie das Formular für den Identitätsabgleich erneut.' :
       'Das DICOM-Geburtsdatum weicht ab. Bestätigen Sie die erneut geprüfte Zuordnung.',409);
@@ -2864,7 +2890,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const row = radiographRecord(account,match[1]);
     const review = await radiographReview(row);
     const patient = readPatient(row.patient);
-    const birthConflict = radiographBirthConflict(patient,review);
+    const birthConflict = radiographBirthConflict(row,patient,review);
     audit(account.id,'radiograph.header.read',row.id);
     return {...review.dicom,birthConflict,birthReviewRequired:birthConflict && row.data.identityReview?.birth !== patient.details.birth};
   });

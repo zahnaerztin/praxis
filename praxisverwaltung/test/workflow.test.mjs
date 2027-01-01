@@ -3157,9 +3157,23 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   assert.equal(reused.row.data.dicom.acquisitionInvalid,true);
   const savedHeader = 'radiographs/' + saved.id + '/header';
   assert.equal((await req(savedHeader,{cookie:admin})).data.birthConflict,false);
+  const diagnoses = 'patients/' + first.id + '/diagnoses';
+  const diagnosis = {date:'2025-01-05',code:'K02.1',certainty:'G',source:{id:saved.id,version:corrected.version}};
+  const priorDiagnosis = (await req(diagnoses,{cookie:admin,body:diagnosis})).data;
+  const unrelatedDiagnosis = (await req(diagnoses,{cookie:admin,body:{...diagnosis,source:null}})).data;
   const correctedBirth = '2025-01-04';
   await req('patients/' + first.id,{cookie:admin,method:'PUT',body:{...first.details,birth:correctedBirth,version:first.version}});
   assert.equal((await req(savedHeader,{cookie:admin})).data.birthReviewRequired,true);
+  await req(diagnoses,{cookie:admin,body:diagnosis,status:409});
+  const diagnosisCorrection = {...diagnosis,action:'correct',reason:'Fiktive klinische Einordnung ergänzt',body:'Ergänzung'};
+  await req('diagnoses/' + unrelatedDiagnosis.id + '/action',{cookie:admin,
+    body:{...diagnosisCorrection,version:unrelatedDiagnosis.version},status:409});
+  const legacyDb = new DatabaseSync(database);
+  try {
+    legacyDb.prepare('DELETE FROM dicom_series_identity WHERE series=?').run(saved.data.dicom.series);
+  } finally { legacyDb.close(); }
+  assert.equal((await req(savedHeader,{cookie:admin})).data.birthReviewRequired,true);
+  await req(diagnoses,{cookie:admin,body:diagnosis,status:409});
   const pendingFinding = {action:'finding',version:corrected.version,finding:'Fiktiver ergänzender Befund',correction:'Ergänzt nach Sichtung'};
   const reviewEndpoint = 'radiographs/' + saved.id;
   await req(reviewEndpoint,{cookie:office,method:'PUT',body:pendingFinding,status:403});
@@ -3175,6 +3189,12 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   const reviewedHeader = (await req(savedHeader,{cookie:admin})).data;
   assert.equal(reviewedHeader.birthConflict,true);
   assert.equal(reviewedHeader.birthReviewRequired,false);
+  const historicalDiagnosis = (await req('diagnoses/' + priorDiagnosis.id + '/action',{cookie:admin,
+    body:{...diagnosisCorrection,version:priorDiagnosis.version}})).data;
+  assert.deepEqual(historicalDiagnosis.data.source,priorDiagnosis.data.source);
+  const currentSource = {id:saved.id,version:supplemented.version};
+  const linkedAfterReview = (await req(diagnoses,{cookie:admin,body:{...diagnosis,source:currentSource}})).data;
+  assert.equal(linkedAfterReview.data.source.version,supplemented.version);
   await req(reviewEndpoint,{cookie:admin,method:'PUT',body:verifiedFinding,status:409});
   assert.deepEqual((await req(file,{cookie:admin})).data,original);
   const revisions = (await req('records/' + saved.id + '/history',{cookie:admin})).data;

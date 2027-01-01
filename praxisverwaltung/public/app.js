@@ -1053,7 +1053,8 @@ async function radiographView(row) {
       '<a class="btn" href="/api/radiographs/' + row.id + '/file">' + icon('file',17) + 'DICOM-Original herunterladen</a>' +
       (peers.length ? link('Serie öffnen','dicom-series/' + row.id,'file') : '') +
       (state.recovery ? '' : button('Befund ergänzen oder berichtigen','radiograph-edit:' + row.id,'edit') +
-        (d.date < patient.details.birth ? button('Befund separat ergänzen','radiograph-finding:' + row.id,'file') : '') + diagnosisStart(row))) +
+        (d.date < patient.details.birth ? button('Befund separat ergänzen','radiograph-finding:' + row.id,'file') : '') +
+        (dicom.birthReviewRequired ? '' : diagnosisStart(row)))) +
     panel('Röntgenvorschau',d.dicom.preview ?
       '<div class="panel-copy" data-radiograph-placeholder><p>Vorschau zur Sichtung. Die Befundung erfolgt im dafür freigegebenen Bildsystem.</p>' +
       button('Bild anzeigen','radiograph-open:' + row.id,'file','primary') + '</div>' :
@@ -5740,6 +5741,7 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth) {
       input('teeth','Zähne nach FDI',data.teeth?.join(' ') || tooth || linked?.tooth || '') +
       select('source','Befundbezug',[['','Ohne Zuordnung'],...Array.from(sourceOptions,([key,item]) =>
         [key,(kindNames[item.kind] || 'Akteneintrag') + ' · ' + item.title + ' · Fassung ' + item.version])],selection,false) +
+      '<p class="wide" id="diagnosis-source-status" role="status" aria-live="polite"></p>' +
       area('body','Klinische Einordnung und weiteres Vorgehen',data.body,false) +
       (row ? area('reason','Grund der Berichtigung','') : '')),'Diagnose speichern',async form => {
       if (!chosen) throw new Error('Wählen Sie einen Primärkode aus der ICD-10-GM-Suche.');
@@ -5752,6 +5754,43 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth) {
       return () => row ? render() : go('record/' + saved.id);
     });
   const form = dialog.querySelector('form');
+  const sourceField = form.elements.source;
+  const sourceStatus = form.querySelector('#diagnosis-source-status');
+  sourceField.setAttribute('aria-describedby','diagnosis-source-status');
+  let sourceCheck = 0;
+  async function checkSourceIdentity() {
+    const token = ++sourceCheck;
+    const selected = sourceField.value;
+    const source = sourceOptions.get(selected);
+    sourceField.setCustomValidity('');
+    sourceStatus.textContent = '';
+    if (!source || source.kind !== 'radiograph') return;
+    if (row && selected === oldSource) {
+      sourceStatus.textContent = 'Die bisherige Befundzuordnung bleibt erhalten.';
+      return;
+    }
+    sourceField.setCustomValidity('Der Identitätsabgleich der Aufnahme wird geprüft.');
+    sourceStatus.textContent = 'Identitätsabgleich der Aufnahme wird geprüft …';
+    try {
+      const header = await api('/radiographs/' + source.id + '/header');
+      if (token !== sourceCheck || !form.isConnected || sourceField.value !== selected) return;
+      if (header.birthReviewRequired) {
+        const message = 'Das Geburtsdatum im DICOM-Kopf weicht ab. Prüfen und dokumentieren Sie zuerst die Zuordnung in der Aufnahme.';
+        sourceField.setCustomValidity(message);
+        sourceStatus.textContent = message;
+      } else {
+        sourceField.setCustomValidity('');
+        sourceStatus.textContent = header.birthConflict ? 'Der erneute Identitätsabgleich ist dokumentiert.' : 'Kein offener Identitätswiderspruch.';
+      }
+    } catch (error) {
+      if (token !== sourceCheck || !form.isConnected || sourceField.value !== selected) return;
+      const message = 'Der Identitätsabgleich konnte nicht geprüft werden. Wählen Sie den Befund erneut oder versuchen Sie es später.';
+      sourceField.setCustomValidity(message);
+      sourceStatus.textContent = message;
+    }
+  }
+  sourceField.addEventListener('change',checkSourceIdentity);
+  checkSourceIdentity();
   const primary = diagnosisLookup(form,'primary');
   const secondary = diagnosisLookup(form,'secondary');
   const summary = form.querySelector('[data-diagnosis-primary]');

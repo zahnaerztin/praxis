@@ -526,8 +526,8 @@ async function swsHistoryPage(id,patient,selected) {
       '<div class="panel-copy" data-history-batch-result></div>') +
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
-    (serviceFilter ? panel('Historische Leistungen suchen','<div class="panel-copy"><p>Filtern Sie nach den vollständigen Angaben aus dem Altsystem. Leere Felder zeigen alle Leistungen.</p>' +
-      '<form data-history-service-form>' + grid(input('code','Leistungscode') + input('plan','Planidentifikation')) +
+    (serviceFilter ? panel('Historische Leistungen suchen','<div class="panel-copy"><p>Filtern Sie nach vollständigem Leistungscode, Planidentifikation oder Rechnungsnummer aus dem Altsystem. Leere Felder zeigen alle Leistungen.</p>' +
+      '<form data-history-service-form>' + grid(input('code','Leistungscode') + input('plan','Planidentifikation') + input('invoice','Rechnungsnummer im Altsystem')) +
       '<div class="actions"><button class="btn" type="submit">Leistungen suchen</button></div></form>' +
       '<div data-history-service-result aria-live="polite"></div></div>') : '') +
     (admin() && data.linked && !state.recovery ? panel('Verlauf aus Datei übernehmen',
@@ -664,7 +664,7 @@ function setupSwsHistory(screen) {
   const serviceResult = screen.querySelector('[data-history-service-result]');
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
-  let serviceFilters = {code:'',plan:''};
+  let serviceFilters = {code:'',plan:'',invoice:''};
   const showError = message => { error.textContent = message; error.hidden = !message; };
   const setBusy = value => {
     busy = value;
@@ -738,7 +738,7 @@ function setupSwsHistory(screen) {
     serviceResult.innerHTML = '<p>' + esc(data.total) + ' historische Leistungen</p>' +
       table(['Datum','Leistungscode','Zahnangabe','Planidentifikation','Zeile','Zusatzangaben',''],data.services.map(item => [
         esc(displayDate(item.date)),esc(item.code),esc(item.teeth || '–'),esc(item.planReference || '–'),esc(item.line),
-        item.hasSupplements ? 'Vorhanden' : '–',
+        item.invoiceReference ? esc('Rechnung ' + item.invoiceReference) : item.hasSupplements ? 'Vorhanden' : '–',
         link('Leistung öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file'),
       ]),'Keine historischen Leistungen für diese Auswahl vorhanden.','Historische Leistungen') +
       '<nav aria-label="Seiten der historischen Leistungen"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
@@ -752,7 +752,8 @@ function setupSwsHistory(screen) {
     serviceForm.addEventListener('submit',event => {
       event.preventDefault(); event.stopPropagation();
       if (busy) return;
-      serviceFilters = {code:serviceForm.elements.code.value.trim(),plan:serviceForm.elements.plan.value.trim()};
+      serviceFilters = {code:serviceForm.elements.code.value.trim(),plan:serviceForm.elements.plan.value.trim(),
+        invoice:serviceForm.elements.invoice.value.trim()};
       serviceResult.replaceChildren();
       run(() => loadServices(1));
     });

@@ -2783,12 +2783,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const patient = readPatient(match[1]);
     const code = (url.searchParams.get('code') ?? '').trim();
     const plan = (url.searchParams.get('plan') ?? '').trim();
-    check(code.length <= 1024 && plan.length <= 1024,'Leistungscode oder Planreferenz ist zu lang.');
+    const invoice = (url.searchParams.get('invoice') ?? '').trim();
+    check([code,plan,invoice].every(value => value.length <= 1024),'Eine Angabe für die Leistungssuche ist zu lang.');
     const page = Number(url.searchParams.get('page') ?? 1);
-    const from = ` FROM current_records c, json_each(c.data,'$.events') e
+    const from = ` FROM current_records c JOIN json_each(c.data,'$.events') e
+      LEFT JOIN json_each(e.value,'$.supplements') extra ON json_extract(extra.value,'$.recordType')='L003'
       WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType') IS NULL
-      AND (?='' OR json_extract(e.value,'$.code')=?) AND (?='' OR json_extract(e.value,'$.fields[10]')=?)`;
-    const filters = [patient.id,code,code,plan,plan];
+      AND (?='' OR json_extract(e.value,'$.code')=?) AND (?='' OR json_extract(e.value,'$.fields[10]')=?)
+      AND (?='' OR json_extract(extra.value,'$.fields[2]')=?)`;
+    const filters = [patient.id,code,code,plan,plan,invoice,invoice];
     const {total} = get('SELECT count(*) AS total' + from,...filters);
     const pageSize = 30;
     const pages = Math.max(1,Math.ceil(total/pageSize));
@@ -2796,9 +2799,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const services = all(`SELECT c.id,json_extract(e.value,'$.date') AS date,json_extract(e.value,'$.line') AS line,
       json_extract(e.value,'$.code') AS code,json_extract(e.value,'$.teeth') AS teeth,
       coalesce(json_extract(e.value,'$.fields[10]'),'') AS planReference,
-      json_array_length(e.value,'$.supplements') AS supplementCount` + from +
+      json_array_length(e.value,'$.supplements') AS supplementCount,
+      json_extract(extra.value,'$.fields[2]') AS invoiceReference` + from +
       ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',...filters,pageSize,(page-1)*pageSize)
-      .map(({supplementCount,...service}) => supplementCount ? {...service,hasSupplements:true} : service);
+      .map(({supplementCount,invoiceReference,...service}) => ({...service,
+        ...(supplementCount ? {hasSupplements:true} : {}),...(invoiceReference ? {invoiceReference} : {})}));
     audit(account.id,'sws.services.read',patient.id);
     return {services,total,page,pages};
   });

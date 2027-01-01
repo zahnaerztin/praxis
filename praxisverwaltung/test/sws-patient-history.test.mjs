@@ -348,6 +348,26 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(searchedGroup.total,3);
   assert.equal(searchedGroup.services.find(item => item.id === groupedBatch.id).hasSupplements,true);
   assert.notEqual(searchedGroup.services.find(item => item.id === result.id).hasSupplements,true);
+  assert.equal(searchedGroup.services.find(item => item.id === groupedBatch.id).invoiceReference,'RE-123');
+  assert.equal(Object.hasOwn(searchedGroup.services.find(item => item.id === result.id),'invoiceReference'),false);
+  const invoiceSearch = (await request(servicePath + '?invoice=%20RE-123%20',{cookie:clinical})).result;
+  assert.equal(invoiceSearch.total,1);
+  assert.deepEqual(invoiceSearch.services.map(({id,line,invoiceReference}) => ({id,line,invoiceReference})),[
+    {id:groupedBatch.id,line:group.line,invoiceReference:'RE-123'},
+  ]);
+  const allFilters = (await request(servicePath + '?code=KN01&plan=PLAN-1&invoice=RE-123',{cookie:clinical})).result;
+  assert.deepEqual(allFilters.services,invoiceSearch.services);
+  assert.equal((await request(servicePath + '?code=KN01&plan=PLAN-1&invoice=',{cookie:clinical})).result.total,3);
+  assert.equal((await request(servicePath + '?invoice=RE-123&invoice=andere',{cookie:clinical})).result.total,1);
+  for (const query of ['invoice=re-123','invoice=unbekannt','invoice=RE-123&code=PMMaterial','invoice=RE-123&plan=unbekannt']) {
+    assert.equal((await request(servicePath + '?' + query,{cookie:clinical})).result.total,0);
+  }
+  await request(servicePath + '?invoice=' + 'x'.repeat(1025),{cookie:clinical,status:400});
+  for (const cookie of [office,portal]) await request(servicePath + '?invoice=RE-123',{cookie,status:403});
+  assert.equal((await request(`patients/${otherPatient}/sws-services?invoice=RE-123`,{cookie:clinical})).result.total,0);
+  const afterGroupedImport = new DatabaseSync(database,{readOnly:true});
+  try { assert.deepEqual(afterGroupedImport.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
+  finally { afterGroupedImport.close(); }
   const duplicateGroup = (await preview(groupedFile)).result;
   assert.equal(duplicateGroup.total,0);
   assert.equal(duplicateGroup.duplicates,1);

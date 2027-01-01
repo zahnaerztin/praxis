@@ -67,6 +67,7 @@ import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsS
 import { swsParEbzReference,swsParMeasurement } from './sws-par.mjs';
 import { swsInvoiceDetails,swsReceivableAmounts } from './sws-invoices.mjs';
 import { swsMigrationTotals } from './sws-migration-review.mjs';
+import { migrationReviewPrint } from './migration-review-print.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -8380,16 +8381,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return migrationReviewSummary(get(migrationReviews + ' WHERE m.id=?',id));
     });
   });
-  route('GET', /^\/api\/migration\/reviews\/([0-9a-f-]+)\/export$/, ['admin'], ({req,res,account,match}) => {
-    const row = get(migrationReviews + ' WHERE m.id=?',match[1]);
+  function verifiedMigrationReview(id,req) {
+    check(req.headers['sec-fetch-site'] !== 'cross-site','Öffnen Sie den Abgleich aus der angemeldeten Praxisoberfläche.',403);
+    const row = get(migrationReviews + ' WHERE m.id=?',id);
     check(row,'Der Datenabgleich wurde nicht gefunden.',404);
-    const {id,actor,recorded,digest} = row;
     const report = JSON.parse(row.report);
-    check(sha(JSON.stringify({actor,report})) === digest,'Die Prüfsumme des gespeicherten Abgleichs stimmt nicht.',503);
-    check(req.headers['sec-fetch-site'] !== 'cross-site','Öffnen Sie den Export aus der angemeldeten Praxisoberfläche.',403);
+    check(sha(JSON.stringify({actor:row.actor,report})) === row.digest,'Die Prüfsumme des gespeicherten Abgleichs stimmt nicht.',503);
+    return {...row,report};
+  }
+  route('GET', /^\/api\/migration\/reviews\/([0-9a-f-]+)\/export$/, ['admin'], ({req,res,account,match}) => {
+    const {id,actor,recorded,digest,report} = verifiedMigrationReview(match[1],req);
     audit(account.id,'migration.review.export',id);
     res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Content-Disposition':'attachment; filename="Datenabgleich-' + id + '.json"'});
     res.end(JSON.stringify({id,actor,recorded,digest,report},null,2));
+  });
+  route('GET', /^\/api\/migration\/reviews\/([0-9a-f-]+)\/print$/, ['admin'], ({req,res,account,match}) => {
+    const review = verifiedMigrationReview(match[1],req);
+    audit(account.id,'migration.review.print',review.id);
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
+      'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"});
+    res.end(migrationReviewPrint({...review,agrees:migrationAgrees(review.report)}));
   });
   route('GET', /^\/api\/practice-website$/, ['admin'], () => readWebsite());
   route('PUT', /^\/api\/practice-website$/, ['admin'], async ({req,account}) => {

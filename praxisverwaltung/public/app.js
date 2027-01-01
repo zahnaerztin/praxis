@@ -12659,7 +12659,8 @@ async function migrationReviewPage(from,to,page) {
           esc(label),esc(migrationArchiveValue(key,review.expectedArchive?.[key])),esc(migrationArchiveValue(key,review.archive.totals[key])),
         ]),'','Archivvergleich') : '') +
       detailList([['Nachweis aus dem Altsystem',review.reference],['Erläuterung',review.note]]) +
-      '<p><a class="text-link" href="/api/migration/reviews/' + esc(review.id) + '/export">Nachweis herunterladen</a></p></details>',
+      '<p><a class="text-link" href="/api/migration/reviews/' + esc(review.id) + '/export">Nachweis herunterladen</a> · ' +
+      '<a class="text-link" href="/api/migration/reviews/' + esc(review.id) + '/print" target="_blank" rel="noopener">Druckansicht öffnen</a></p></details>',
   ]);
   const historyPath = number => 'migration-review/' + period.from + '/' + period.to + '/' + number;
   const historyNavigation = reviewPages > 1 ? '<div class="panel-copy actions">' +

@@ -727,6 +727,13 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(discrepancy.agrees,false);
   const review = (await request('migration/reviews',{cookie:admin,body:reviewBody})).result;
   const reviewExport = (await request(`migration/reviews/${review.id}/export`,{cookie:admin})).result;
+  const migrationPrint = await fetch(origin + `/api/migration/reviews/${review.id}/print`,{headers:{cookie:admin}});
+  assert.equal(migrationPrint.status,200);
+  const migrationHtml = await migrationPrint.text();
+  assert.ok(migrationHtml.includes('SWS-Archiv und zugeordnete Altforderungen'));
+  assert.ok(migrationHtml.includes('Archivierte Rechnungszeilen (R001)'));
+  assert.ok(migrationHtml.includes('Archivierte EBZ-Dateien'));
+  assert.ok(migrationHtml.includes(reviewExport.digest));
   const comparableArchive = archive => ({totals:archive.totals,
     batches:[...archive.batches].sort((a,b) => a.id.localeCompare(b.id)),
     ebzFiles:[...archive.ebzFiles].sort((a,b) => a.batch.localeCompare(b.batch) || a.line-b.line),

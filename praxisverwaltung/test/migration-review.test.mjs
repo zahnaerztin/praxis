@@ -37,7 +37,8 @@ test('migration review freezes a checked inventory of imports and rejects stale 
   const call = cookie => async (path,body,status=200,method) => (await request(path,{cookie,body,status,method})).result;
   const admin = call(adminCookie);
   await admin('accounts',{role:'office',name:'Fiktive Anmeldung',login:'migration-office',password:'Test-Office-Only-123'});
-  const office = call(await login('migration-office','Test-Office-Only-123'));
+  const officeCookie = await login('migration-office','Test-Office-Only-123');
+  const office = call(officeCookie);
   const portal = call(portalCookie);
   const own = (await admin('patients')).find(person => person.name === 'Mia Hoffmann');
   const today = (await admin('session')).today;
@@ -77,7 +78,7 @@ test('migration review freezes a checked inventory of imports and rejects stale 
   assert.ok(preview.events.some(event => event.target === invoice.id && event.opening === 4000));
   assert.notEqual(preview.fingerprint,empty.fingerprint);
   const expected = {patients:1,documents:1,invoices:1,opening:'40,00'};
-  const form = {...period,fingerprint:preview.fingerprint,expected,reference:'Fiktive geprüfte Ausgangsliste',note:'',confirmed:true};
+  const form = {...period,fingerprint:preview.fingerprint,expected,reference:'Fiktive <em>Ausgangsliste</em>',note:'',confirmed:true};
   await office('migration/reviews',form,403);
   await portal('migration/reviews',form,403);
   await admin('migration/reviews',{...form,fingerprint:empty.fingerprint},409);
@@ -92,6 +93,25 @@ test('migration review freezes a checked inventory of imports and rejects stale 
   assert.deepEqual(before.report.actual,preview.actual);
   assert.equal(before.report.events.length,3);
   assert.equal(before.digest,createHash('sha256').update(JSON.stringify({actor:before.actor,report:before.report})).digest('hex'));
+  const printPath = '/api/migration/reviews/' + reviewed.id + '/print';
+  const print = await fetch(origin + printPath,{headers:{cookie:adminCookie}});
+  assert.equal(print.status,200);
+  assert.match(print.headers.get('content-type'),/^text\/html\b/);
+  const printHtml = await print.text();
+  assert.ok(printHtml.includes(before.digest));
+  assert.ok(printHtml.includes('Fiktive &lt;em&gt;Ausgangsliste&lt;/em&gt;'));
+  assert.ok(!printHtml.includes('<em>Ausgangsliste</em>'));
+  assert.ok(printHtml.includes(today.split('-').reverse().join('.')));
+  assert.ok(printHtml.includes('Patientenstammdaten'));
+  assert.ok(printHtml.includes('Übernommene Altforderungen'));
+  assert.ok(printHtml.includes('40,00'));
+  assert.match(printHtml,/<meta name="viewport"/);
+  assert.match(printHtml,/@media\s*\(max-width:/);
+  assert.match(printHtml,/@media\s+print/);
+  assert.doesNotMatch(printHtml,/<script\b/i);
+  for (const cookie of [officeCookie,portalCookie]) {
+    assert.equal((await fetch(origin + printPath,{headers:{cookie}})).status,403);
+  }
   await office('migration/reviews/' + reviewed.id + '/export',undefined,403);
   await portal('migration/reviews/' + reviewed.id + '/export',undefined,403);
   const result = await admin(path);
@@ -107,6 +127,9 @@ test('migration review freezes a checked inventory of imports and rejects stale 
   assert.deepEqual(await admin('migration/reviews/' + reviewed.id + '/export'),before);
   const difference = await admin('migration/reviews',{...form,fingerprint:after.fingerprint,note:'Fiktive Abweichung wird geklärt.'});
   assert.ok(difference.id);
+  const differencePrint = await fetch(origin + '/api/migration/reviews/' + difference.id + '/print',{headers:{cookie:adminCookie}});
+  assert.equal(differencePrint.status,200);
+  assert.ok((await differencePrint.text()).includes('Fiktive Abweichung wird geklärt.'));
   const listed = await admin(path);
   assert.ok(listed.reviews.some(row => row.id === difference.id && !row.agrees));
   const large = await admin('migration/reviews',{...form,fingerprint:after.fingerprint,

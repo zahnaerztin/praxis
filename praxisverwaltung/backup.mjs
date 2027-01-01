@@ -211,6 +211,27 @@ function summary(db) {
         OR substr(e.order_number,14,2) NOT IN ('KG','KB') LIMIT 1`).get();
     assert(!invalid,'Ein EBZ-KB-Änderungsdatensatz hat einen widersprüchlichen Bezug zum vorherigen Testdatensatz.');
   }
+  if (tables.has('ebz_par_amendments')) {
+    const invalid = db.prepare(`SELECT m.amendment FROM ebz_par_amendments m
+      JOIN ebz_exports e ON e.id=m.amendment JOIN ebz_exports o ON o.id=m.original_export
+      JOIN ebz_test_replies r ON r.id=m.approval_reply
+      WHERE e.plan IS NOT o.plan OR e.plan_version<o.plan_version OR e.simulated_date<o.simulated_date
+        OR substr(e.order_number,14,2)<>'PA' OR substr(o.order_number,14,2)<>'PA'
+        OR r.export IS NOT o.id OR r.kind<>'ANW'
+        OR coalesce(json_extract(r.message,'$.outcome'),'')<>'Genehmigt'
+        OR json_extract(r.message,'$.decided')>e.simulated_date LIMIT 1`).get();
+    assert(!invalid,'Ein EBZ-PAR-Änderungsdatensatz hat einen widersprüchlichen Genehmigungsbezug.');
+  }
+  if (tables.has('ebz_par_inputs')) {
+    const invalid = db.prepare(`SELECT i.export FROM ebz_par_inputs i JOIN ebz_exports e ON e.id=i.export
+      WHERE substr(e.order_number,14,2)<>'PA' OR json_array_length(i.ait)>32
+        OR EXISTS (SELECT 1 FROM json_each(i.ait) a WHERE a.type<>'object'
+          OR coalesce(json_extract(a.value,'$.tooth'),'') NOT GLOB '[1-4][1-8]'
+          OR coalesce(json_extract(a.value,'$.code'),'') NOT IN ('AITa','AITb'))
+        OR json_array_length(i.ait)<>(SELECT count(DISTINCT json_extract(a.value,'$.tooth')) FROM json_each(i.ait) a)
+      LIMIT 1`).get();
+    assert(!invalid,'Eine AIT-Zuordnung in einer EBZ-PAR-Testdatei ist widersprüchlich.');
+  }
   if (tables.has('ebz_hkp_therapy_groups')) {
     const invalid = db.prepare(`SELECT g.id FROM ebz_hkp_therapy_groups g
       LEFT JOIN ebz_hkp_therapy_members m ON m.group_id=g.id

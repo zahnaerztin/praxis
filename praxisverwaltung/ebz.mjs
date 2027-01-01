@@ -337,7 +337,7 @@ const parToothStatuses = {'Fehlt':'1','Nicht erhaltungswürdig':'2','Herausnehmb
 const naturalTooth = /^[1-4][1-8]$/;
 const parClass = (entry,label) => one(entry,['1','2','3'],label);
 
-export function buildEbzTestPar({status,patient,practice,input,now}) {
+export function buildEbzTestPar({status,patient,practice,input,now,original = null}) {
   const d = status.data;
   check(status.kind === 'parstatus' && d.type === 'Erstbefund','Wählen Sie für einen PAR-Erstantrag einen Erstbefund.');
   check(d.teeth.length === 32 && !d.teeth.some(t => t.status === 'Nicht beurteilbar'),
@@ -346,6 +346,27 @@ export function buildEbzTestPar({status,patient,practice,input,now}) {
   const examinationDate = day(d.date,'Datum des Parodontalstatus');
   const issued = day(input.issueDate,'Ausstellungsdatum des PAR-Testantrags');
   check(issued >= examinationDate,'Der Testantrag kann erst ab dem Datum der Befunderhebung ausgestellt werden.');
+  let originalNumber = '';
+  if (original) {
+    check(input.synthetic === true && input.patientAgreement === true,
+      'Bestätigen Sie den Einsatz fiktiver Daten und die im Test dokumentierte Zustimmung.');
+    const previousDate = day(original.issued,'Ausstellungsdatum des ursprünglichen PAR-Testantrags');
+    check(previousDate <= issued,'Der PAR-Änderungsantrag liegt vor dem ursprünglichen Testantrag.');
+    originalNumber = code(original.orderNumber,'Ursprüngliche PAR-Antragsnummer',
+      /^(?:0\d{12}|(?:21|26)\d{11})PA[A-Za-z0-9]{15}$/,30);
+    check(originalNumber.slice(9,13) === formatDate(previousDate).slice(2,6),
+      'Die ursprüngliche PAR-Antragsnummer passt nicht zum Ausstellungsdatum.');
+    const {insured,provider,payerId} = original.parties || {};
+    check(insured && provider && payerId && typeof provider.Abrechnungsnummer === 'string' &&
+      provider.Abrechnungsnummer.length === 9 && originalNumber.startsWith(provider.Abrechnungsnummer),
+    'Die Stammdaten des ursprünglichen PAR-Testantrags fehlen oder passen nicht zur Antragsnummer.');
+    const member = patient?.details;
+    check(member?.insurance === 'Gesetzlich' && member.last === insured.Name && member.first === insured.Vorname &&
+      formatDate(day(member.birth,'Geburtsdatum')) === insured.Geburtsdatum &&
+      (!insured.Krankenversichertennummer || member.member === insured.Krankenversichertennummer),
+    'Die versicherte Person stimmt nicht mit dem ursprünglichen PAR-Testantrag überein.');
+    check(member.payer === insured.Krankenkasse,'Die Krankenkasse stimmt nicht mit dem ursprünglichen PAR-Testantrag überein.');
+  }
   const evidence = one(input.evidence,['bone','cal'],'Grundlage des Schweregrads');
   const severity = parClass(input.severity,evidence === 'bone' ? 'Röntgenologischer Knochenabbau' : 'Interdentaler CAL');
   const extent = {'Lokalisiert':'1','Generalisiert':'2','Molaren-Inzisiven-Muster':'3'}[d.extent];
@@ -401,10 +422,11 @@ export function buildEbzTestPar({status,patient,practice,input,now}) {
     Anzahl_Gebuehrennummer_AITb:[...treatment.values()].filter(entry => entry === 'AITb').length,
     Anzahl_Gebuehrennummer_BEVa:1,
   }));
-  return buildTestApplication({type:'PAR',issued,patient,practice,input,now,render:(orderNumber,newSchema) => [
-    ...tags('par',{Verarbeitungskennzeichen:'10',Antragsnummer:orderNumber,Ausstellungsdatum:formatDate(issued),
+  return buildTestApplication({type:'PAR',issued,patient,practice,input,now,parties:original?.parties,render:(orderNumber,newSchema) => [
+    ...tags('par',{Verarbeitungskennzeichen:original ? '21' : '10',Antragsnummer:orderNumber,Ausstellungsdatum:formatDate(issued),
       Datum_der_Befunderhebung:newSchema ? '' : formatDate(examinationDate),Art_des_Behandlungsplans:'01'}),
     block('par','PARA',[tag('para','Krankenkassenwechsel_Behandlerwechsel','0'),
+      ...(originalNumber ? [tag('para','Antragsnummer_urspruenglicher_Behandlungsplan',originalNumber)] : []),
       note || previous ? block('para','Anamnese',tags('para',{Sonstige_Anamnese:note,Spezielle_Vorgeschichte:previous})) : '',
       conditions,staging,tag('para','Ausmass_Verteilung',extent),progression,block('para','Befunde',toothFindings),planned,
     ]),

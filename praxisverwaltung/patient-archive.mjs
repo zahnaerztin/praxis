@@ -91,6 +91,8 @@ const additional = {
   ebzDeliveryReports:'Technische EBZ-Testzustellberichte',ebzHkpExtensions:'EBZ-Testmitteilungen zur HKP-Verlängerung',uptOrigins:'Referenzen zu UPT-Testanträgen',
   ebzAmendments:'EBZ-Teständerungen von Heil- und Kostenplänen',
   ebzKbAmendments:'EBZ-Teständerungen zu Kiefergelenk und Kieferbruch',
+  ebzParAmendments:'EBZ-Teständerungen zur Parodontitisbehandlung',
+  ebzParInputs:'AIT-Zuordnung je Zahn in PAR-Testanträgen',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
   individualProphylaxis:'IP-Vorabfragen und ergänzende Nachweise',
   ipQuestionnaires:'Portalanfragen zur Individualprophylaxe mit Antworten und Prüfvermerken',

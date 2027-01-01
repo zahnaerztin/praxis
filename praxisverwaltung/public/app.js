@@ -3439,7 +3439,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false) {
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,replies,dispatches,deliveryReports,origin,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb} = await api('/ebz/' + id);
+  const {entry,replies,dispatches,deliveryReports,origin,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const kbCase = entry.source_kind === 'gkvcase';
   const kbr = kbCase && entry.area === 'KB';
@@ -3449,10 +3449,12 @@ async function ebzDetail(id) {
       'ebz-hkp-extension:' + (correction ? hkpExtension.original_export : entry.id) + ':' + (correction ? entry.id : ''),'file') : '';
   const kbAmendmentAction = kbCase && canAmendKb && !state.recovery ?
     button(kbr ? 'Kieferbruch-Testanzeige ändern' : 'KGL-Änderungstest erstellen','ebz-kb-amendment:' + entry.id,'file') : '';
+  const parAmendmentAction = par && entry.area === 'PA' && canAmendPar && !state.recovery ?
+    button('PAR-Änderungstest erstellen','ebz-par-amendment:' + entry.id,'file') : '';
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
-    pageHead(entry.title,(kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
+    pageHead(entry.title,(parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
-      extensionAction + kbAmendmentAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
+      extensionAction + kbAmendmentAction + parAmendmentAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
         [kbr ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
@@ -3467,6 +3469,8 @@ async function ebzDetail(id) {
         ['Fassung des vorherigen Plans',amendment.original_version],['Interner Änderungsgrund',amendment.reason]] : []),
       ...(kbAmendment ? [[kbr ? 'Änderung zu Anzeigenummer' : 'Änderung zu Antragsnummer',kbAmendment.original_order_number],
         ['Fassung des vorherigen Falls',kbAmendment.original_version],['Interner Änderungsgrund',kbAmendment.reason]] : []),
+      ...(parAmendment ? [['Änderung zu Antragsnummer',parAmendment.original_order_number],
+        ['Fassung des vorherigen Befunds',parAmendment.original_version],['Interner Änderungsgrund',parAmendment.reason]] : []),
       ...(hkpExtension ? [['Ausstellungsdatum der Mitteilung',displayDate(hkpExtension.issued)],
         ['Ursprüngliche Antragsnummer',hkpExtension.original_order_number],
         ...(hkpExtension.previous_notice ? [['Berichtigte Mitteilungsnummer',hkpExtension.previous_notice_number]] : [])] : []),
@@ -3475,6 +3479,7 @@ async function ebzDetail(id) {
         (kbCase ? 'gkvcase/' : 'record/') + entry.plan) +
       (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
       (kbAmendment ? link(kbr ? 'Vorherige Testanzeige öffnen' : 'Vorherigen Testantrag öffnen','ebz/' + kbAmendment.original_export) : '') +
+      (parAmendment ? link('Vorherigen genehmigten PAR-Testantrag öffnen','ebz/' + parAmendment.original_export) : '') +
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
         (hkpExtension.previous_notice ? link('Berichtigte Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
       '</div>',ebzDownload(entry.id)) +
@@ -5134,13 +5139,14 @@ async function parView(row) {
     d.baselineId ? api('/periodontal/' + row.id + '/comparison') : null,
     api('/periodontal/' + row.id + '/test-applications'),
   ]);
+  const parInitialBlocked = d.type === 'Erstbefund' && applications.some(entry => entry.par_initial_blocked);
   return '<a class="text-link back" href="#patient/' + row.patient + '/par">‹ Parodontalstatus der Patientenakte</a>' +
     pageHead(d.title,d.type + ' · Fassung ' + row.version,
       button('Weitere Untersuchung erfassen','par-follow:' + row.id,'plus','primary') +
       (state.recovery ? '' : button('Wiedervorlage anlegen','followup-new:' + row.patient + ':' + row.id,'clock')) +
       (state.recovery ? '' : button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + row.id,'file') + diagnosisStart(row)) +
       link('Im Verlauf vergleichen','par-trend/' + row.patient + '/' + row.id + (d.baselineId ? '/' + d.baselineId : ''),'file') +
-      (d.type === 'Erstbefund' ? button('PAR-Testantrag erstellen','ebz:' + row.id,'file') : '') +
+      (d.type === 'Erstbefund' && !state.recovery && !parInitialBlocked ? button('PAR-Testantrag erstellen','ebz:' + row.id,'file') : '') +
       (d.type === 'Erstbefund' ? button('UPT-Genehmigung erfassen','upt-approval-new:' + row.patient + ':' + row.id,'file') +
         link('UPT-Verlauf öffnen','upt-course/' + row.id,'clock') : '') +
       (d.type === 'UPT' ? button('UPT-Testverlängerung erstellen','ebz:' + row.id,'file') : '') +
@@ -5149,7 +5155,9 @@ async function parView(row) {
       (comparison ? link('Aktuellen Vergleichsbefund öffnen','record/' + comparison.id,'plan') : '') +
       (d.caseId ? link('PAR-Abrechnungsfall öffnen','gkvcase/' + d.caseId,'plan') : '') + '</div>' +
       (d.correction ? detailList([['Letzte Berichtigung',d.correction]]) : ''),
-    button('Versionen anzeigen','history:' + row.id,'clock')) + ebzApplications(applications,row.version,'Befundfassung');
+    button('Versionen anzeigen','history:' + row.id,'clock')) +
+    (parInitialBlocked ? '<p class="panel-copy">Zu diesem Erstbefund ist eine Testübergabe oder Rückmeldung dokumentiert. Öffnen Sie den Testvorgang, um seine Rückmeldungen und verfügbaren weiteren Schritte zu prüfen.</p>' : '') +
+    ebzApplications(applications,row.version,'Befundfassung');
 }
 async function uptCourseView(id) {
   const [row,{sourceVersion,revisions,positions}] = await Promise.all([
@@ -5214,6 +5222,7 @@ function ebzApplications(applications,version,versionLabel,scrollLabel) {
     applications.map(entry => [
       '<a class="text-link" href="#ebz/' + entry.id + '">' + esc(entry.order_number) + '</a>' +
         (entry.original_hkp_export ? '<small>HKP-Verlängerung</small>' : '') +
+        (entry.original_par_export ? '<small>Änderung zu ' + esc(entry.original_par_order_number) + '</small>' : '') +
         (entry.original_kb_export ? '<small>Änderung zu ' + esc(entry.original_kb_order_number) + '</small>' : ''),
       esc(entry.plan_version) + (entry.plan_version === version ? ' · aktuell' : ' · frühere Fassung'),
       esc(displayDate(entry.simulated_date)),entry.response ? esc(entry.response.outcome) +
@@ -7080,10 +7089,14 @@ async function ebzKbForm(id,kbr = false,original = '') {
   syncHospital();
   syncServices();
 }
-async function ebzForm(id,therapyGroup = false) {
-  const row = await api('/records/' + id);
+async function ebzForm(id,therapyGroup = false,parOriginal = '') {
+  const [row,previous] = await Promise.all([api('/records/' + id),parOriginal ? api('/ebz/' + parOriginal) : null]);
   const par = row.kind === 'parstatus';
   const upt = par && row.data.type === 'UPT';
+  if (parOriginal && (!par || upt || !previous?.canAmendPar || previous.entry.plan !== id || !previous.parInput)) {
+    throw new Error('Dieser PAR-Testantrag kann nicht mehr geändert werden. Laden Sie die Ansicht erneut.');
+  }
+  const parInput = previous?.parInput || {};
   let candidates = [];
   if (therapyGroup) {
     const accepted = (await list('plan',row.patient)).filter(plan => plan.data.hkp && plan.data.status === 'Angenommen');
@@ -7103,7 +7116,7 @@ async function ebzForm(id,therapyGroup = false) {
     modal('PAR-Testantrag erstellen','<p>Der Testantrag benötigt einen eindeutigen Zahnstatus für alle 32 FDI-Positionen. Ergänzen Sie den Erstbefund in der Patientenakte.</p>','');
     return;
   }
-  const [person,p,origins] = await Promise.all([api('/patients/' + row.patient),api('/profile'),
+  const [person,p,origins] = await Promise.all([api('/patients/' + row.patient),parOriginal ? {} : api('/profile'),
     upt ? api('/ebz/upt/' + id + '/origins') : null]);
   const d = person.details;
   const splitCity = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
@@ -7118,6 +7131,8 @@ async function ebzForm(id,therapyGroup = false) {
     return;
   }
   const uptFields = !upt ? '' : sub('Angaben zur UPT-Verlängerung',
+    (origins.amendedOriginsBlocked > 0 ? '<p class="wide">Für ' + esc(origins.amendedOriginsBlocked) +
+      ' PAR-Testvorgang bzw. -vorgänge liegt eine genehmigte Änderung vor. Die Zuordnung für eine UPT-Testverlängerung ist für diese Vorgänge noch nicht verfügbar.</p>' : '') +
     select('originType','Ursprünglicher PAR-Antrag',[['electronic','Genehmigter EBZ-Testantrag'],['paper','Dokumentierter Testfall in Papierform']],
       origins.applications.length ? 'electronic' : 'paper') +
     '<div data-upt-origin="electronic">' + select('originalTest','Genehmigter PAR-Testantrag',[['','Bitte auswählen'],...origins.applications.map(a =>
@@ -7135,24 +7150,35 @@ async function ebzForm(id,therapyGroup = false) {
     boolField('finalUptExam','Diese Erhebung enthält die letzte UPTd/g der regulären UPT-Strecke.') + '</div>') +
     sub('Noch behandlungsbedürftige Zähne aus der letzten UPT-Erhebung',
       uptake.map(tooth => boolField('upt-tooth-' + tooth.tooth,'Zahn ' + tooth.tooth)).join(''));
+  const naturalTeeth = par && !upt ? row.data.teeth.filter(tooth => tooth.status === 'Zahn') : [];
+  const previousAit = new Map((parInput.ait || []).map(item => [String(item.tooth),item.code]));
+  const missingAit = [...previousAit.keys()].filter(tooth => !naturalTeeth.some(item => String(item.tooth) === tooth));
+  const parDate = [state.today,parInput.issueDate,previous?.entry.simulated_date,previous?.parAmendmentDate].filter(Boolean).sort().at(-1);
   const parFields = !par || upt ? '' : sub('Angaben zum PAR-Antrag',
-    input('issueDate','Ausstellungsdatum des PAR-Testantrags',state.today,'date',true) +
-    select('evidence','Grundlage des Schweregrads',[['bone','Röntgenologischer Knochenabbau'],['cal','Interdentaler Attachmentverlust (CAL)']]) +
+    input('issueDate','Ausstellungsdatum des PAR-Testantrags',parOriginal ? parDate : state.today,'date',true) +
+    select('evidence','Grundlage des Schweregrads',[['bone','Röntgenologischer Knochenabbau'],['cal','Interdentaler Attachmentverlust (CAL)']],parInput.evidence) +
     '<div data-par-severity="bone">' + select('boneSeverity','Röntgenologischer Knochenabbau',
-      [['','Bitte auswählen'],['1','Unter 15 %'],['2','15 bis 33 %'],['3','Über 33 %']]) + '</div>' +
+      [['','Bitte auswählen'],['1','Unter 15 %'],['2','15 bis 33 %'],['3','Über 33 %']],parInput.evidence === 'bone' ? parInput.severity : '') + '</div>' +
     '<div data-par-severity="cal">' + select('calSeverity','Interdentaler CAL',
-      [['','Bitte auswählen'],['1','1 bis 2 mm'],['2','3 bis 4 mm'],['3','Ab 5 mm']]) + '</div>' +
-    select('boneIndex','Knochenabbauindex',[['','Bitte auswählen'],['1','Unter 0,25'],['2','0,25 bis 1,0'],['3','Über 1,0']]) +
+      [['','Bitte auswählen'],['1','1 bis 2 mm'],['2','3 bis 4 mm'],['3','Ab 5 mm']],parInput.evidence === 'cal' ? parInput.severity : '') + '</div>' +
+    select('boneIndex','Knochenabbauindex',[['','Bitte auswählen'],['1','Unter 0,25'],['2','0,25 bis 1,0'],['3','Über 1,0']],parInput.boneIndex) +
     select('complexity','Komplexitätsfaktor',[['','Ohne Schlüssel'],['1','ST 5 mm oder vorwiegend horizontaler Knochenabbau'],
-      ['2','ST ab 6 mm, vertikaler Knochenabbau ab 3 mm oder Furkationsgrad II/III'],['3','Komplexe Rehabilitation mastikatorischer Dysfunktion']], '',false) +
-    select('systemic','Systemische Erkrankung',[['','Bitte auswählen'],['0','Nein'],['1','Ja']]) +
-    select('other','Andere parodontale Zustände',[['','Bitte auswählen'],['0','Nein'],['1','Ja']]) +
-    area('systemicDetails','Systemische Erkrankungen bei Angabe „Ja“','',false) +
-    input('previous','Jahr einer früheren PAR-Therapie') +
-    area('anamnesis','Anamnese für den Testantrag','',false) +
-    '<div class="wide">' + boolField('parodontitis','Parodontitis ist für diesen fiktiven Erstantrag dokumentiert.') + '</div>') +
-    sub('Geplante AIT je natürlichem Zahn',row.data.teeth.filter(t => t.status === 'Zahn').map(tooth =>
-      select('ait-' + tooth.tooth,'Zahn ' + tooth.tooth,[['','Keine AIT'],'AITa','AITb'],'',false)).join(''));
+      ['2','ST ab 6 mm, vertikaler Knochenabbau ab 3 mm oder Furkationsgrad II/III'],['3','Komplexe Rehabilitation mastikatorischer Dysfunktion']],parInput.complexity || '',false) +
+    select('systemic','Systemische Erkrankung',[['','Bitte auswählen'],['0','Nein'],['1','Ja']],parInput.systemic) +
+    select('other','Andere parodontale Zustände',[['','Bitte auswählen'],['0','Nein'],['1','Ja']],parInput.other) +
+    area('systemicDetails','Systemische Erkrankungen bei Angabe „Ja“',parInput.systemicDetails,false) +
+    input('previous','Jahr einer früheren PAR-Therapie',parInput.previous) +
+    area('anamnesis','Anamnese für den Testantrag',parInput.anamnesis,false) +
+    '<div class="wide">' + boolField('parodontitis','Parodontitis ist für diesen fiktiven Testantrag dokumentiert.',parInput.parodontitis === true) + '</div>') +
+    (parInput.aitUnresolved ? '<p>Im vorherigen Testantrag lässt sich die Zuordnung von AITa und AITb zu einzelnen Zähnen nicht vollständig feststellen. Wählen Sie diese Positionen für jeden betroffenen Zahn ausdrücklich aus.</p>' : '') +
+    (missingAit.length ? '<p>Im vorherigen Testantrag war AIT für folgende Zähne erfasst, die im aktuellen Befund nicht als natürliche Zähne geführt werden: ' + esc(missingAit.join(', ')) + '. Prüfen Sie die Änderung anhand des Befunds.</p>' +
+      boolField('missingAitReviewed','Die Abweichung zur vorherigen Zahnauswahl wurde geprüft.') : '') +
+    sub('Geplante AIT je natürlichem Zahn',naturalTeeth.map(tooth => {
+      const oldCode = previousAit.get(String(tooth.tooth));
+      const unresolved = previousAit.has(String(tooth.tooth)) && !oldCode;
+      const choices = unresolved ? [['','Bitte auswählen'],['none','Keine AIT'],'AITa','AITb'] : [['','Keine AIT'],'AITa','AITb'];
+      return select('ait-' + tooth.tooth,'Zahn ' + tooth.tooth,choices,oldCode || '',unresolved);
+    }).join(''));
   const stepOptions = [['','Bitte auswählen'],...candidates.map(plan => [plan.id,
     plan.data.title + ' · ' + displayDate(plan.data.date) + ' · Fassung ' + plan.version])];
   const therapyFields = therapyGroup ? sub('Therapieschritte in geplanter Reihenfolge',
@@ -7162,13 +7188,16 @@ async function ebzForm(id,therapyGroup = false) {
     input('totalSubsidy','Festzuschuss für den gesamten Behandlungsfall (€)','','text',true) +
     area('totalSubsidyReference','Nachweis zum Festzuschuss des gesamten Behandlungsfalls','') +
     '<div class="wide">' + boolField('reviewConfirmed','Gesamtbefund, Reihenfolge, Versorgungsplanung und Festzuschuss des gesamten Behandlungsfalls sind geprüft.') + '</div>') : '';
-  modal(therapyGroup ? 'EBZ-Testgruppe für Therapieschritte' : upt ? 'EBZ-Testdatei für UPT-Verlängerung' : par ? 'EBZ-Testdatei für Parodontitis' : 'EBZ-Testdatei für Zahnersatz',
+  modal(parOriginal ? 'PAR-Änderungstest erstellen' : therapyGroup ? 'EBZ-Testgruppe für Therapieschritte' : upt ? 'EBZ-Testdatei für UPT-Verlängerung' : par ? 'EBZ-Testdatei für Parodontitis' : 'EBZ-Testdatei für Zahnersatz',
     '<p>Der Download enthält eine unsignierte XML-Datei für den Testfall. Verwenden Sie ausschließlich erfundene Versicherten-, Praxis- und Kostenträgerdaten.</p>' +
     (!par && !therapyGroup ? '<p>Ein Kassenwechsel während eines bereits genehmigten Testfalls wird hier noch nicht unterstützt. Erstellen Sie dafür keinen neuen Erstantrag.</p>' : '') +
     '<p>' + esc(row.data.title) + ' · Fassung ' + row.version + (par ? '' : ' · ' + esc(money(row.data.amount))) + '</p>' +
+    (parOriginal ? '<p>Bezug zum genehmigten PAR-Testantrag ' + esc(previous.entry.order_number) + ' · Befundfassung ' + esc(previous.entry.plan_version) +
+      '. Die Angaben zu versicherter Person, Krankenkasse und Praxis werden aus der vorherigen Testdatei übernommen. Prüfen Sie die vorbelegte Planung anhand des aktuellen Befunds.</p>' : '') +
     (therapyGroup ? '<p>Wählen Sie zwei bis vier aktuelle, angenommene Pläne derselben Akte. Der aktuelle Plan muss enthalten sein. Alle Schritte müssen denselben Gesamtbefund beschreiben und werden gemeinsam geprüft.</p>' + therapyFields : '') +
-    grid(input('submissionDate','Simuliertes Erstellungsdatum',row.data.date > state.today ? row.data.date : state.today,'date',true)) +
-    sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse','','text',true) +
+    grid(input('submissionDate','Simuliertes Erstellungsdatum',parOriginal ? parDate : row.data.date > state.today ? row.data.date : state.today,'date',true) +
+      (parOriginal ? area('reason','Interner Grund für die Änderung','') : '')) +
+    (parOriginal ? '' : sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse','','text',true) +
       input('replacementNumber','Ersatznummer, falls keine KVNR vorliegt') +
       select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
       select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') +
@@ -7177,9 +7206,10 @@ async function ebzForm(id,therapyGroup = false) {
       input('country','Ländercode DEÜV','D','text',true) + input('cardDate','Karteneinlesedatum','','date')) +
     sub('Behandelnde Praxis',input('billingNumber','Fiktive Abrechnungsnummer','','text',true) + input('dentistNumber','Fiktive Zahnarztnummer','','text',true) +
       input('dentistName','Name',state.account.name,'text',true) + input('practicePhone','Telefon','','tel') +
-      input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) + input('practiceCity','Praxisort',practiceCity,'text',true)) +
-    parFields + uptFields + boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
-    therapyGroup ? 'Testgruppe erstellen' : 'Testdatei erstellen',async form => {
+      input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) + input('practiceCity','Praxisort',practiceCity,'text',true))) +
+    parFields + uptFields + boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.') +
+    (parOriginal ? boolField('confirmed','Dieselbe Krankenkasse und Praxis sind weiterhin zuständig.') : ''),
+    parOriginal ? 'Änderungstest erstellen' : therapyGroup ? 'Testgruppe erstellen' : 'Testdatei erstellen',async form => {
       const value = serialize(form);
       if (therapyGroup) {
         const ids = [1,2,3,4].map(number => value['step' + number]).filter(Boolean);
@@ -7204,15 +7234,16 @@ async function ebzForm(id,therapyGroup = false) {
       } else if (par) {
         value.parodontitis = form.elements.parodontitis.checked;
         value.severity = value.evidence === 'bone' ? value.boneSeverity : value.calSeverity;
-        value.ait = Object.entries(value).filter(([key,code]) => key.startsWith('ait-') && code)
+        value.ait = Object.entries(value).filter(([key,code]) => key.startsWith('ait-') && code && code !== 'none')
           .map(([key,code]) => ({tooth:key.slice(4),code}));
       }
-      await api('/ebz/' + (upt ? 'upt/' : par ? 'periodontal/' : 'plans/') + id,'POST',{
+      const saved = await api('/ebz/' + (upt ? 'upt/' : par ? 'periodontal/' : 'plans/') + id + (parOriginal ? '/amendment' : ''),'POST',{
         ...value,version:row.version,synthetic:form.elements.synthetic.checked,
         patientAgreement:form.elements.patientAgreement.checked,
+        ...(parOriginal ? {original:parOriginal,confirmed:form.elements.confirmed.checked} : {}),
       });
-      success('EBZ-Testdatei erstellt. Sie steht unter Kostenträger & TI zum Download bereit.');
-      go('payers');
+      success(saved.existing ? 'Diese Testdatei ist bereits vorhanden.' : parOriginal ? 'PAR-Änderungstest erstellt.' : 'EBZ-Testdatei erstellt.');
+      go(par && !upt ? 'ebz/' + saved.id : 'payers');
     });
   if (therapyGroup) {
     const form = dialog.querySelector('form');
@@ -7232,6 +7263,11 @@ async function ebzForm(id,therapyGroup = false) {
     sync();
   } else if (par) {
     const form = dialog.querySelector('form');
+    form.elements.synthetic.required = form.elements.patientAgreement.required = form.elements.parodontitis.required = true;
+    if (parOriginal) {
+      form.elements.confirmed.required = true;
+      if (form.elements.missingAitReviewed) form.elements.missingAitReviewed.required = true;
+    }
     const sync = () => {
       for (const section of form.querySelectorAll('[data-par-severity]')) setFormGroup(section,section.dataset.parSeverity === form.elements.evidence.value);
       form.elements.systemicDetails.required = form.elements.systemic.value === '1';
@@ -9472,6 +9508,12 @@ async function runAction(action, target) {
       break;
     }
     case 'ebz': await ebzForm(a); break;
+    case 'ebz-par-amendment': {
+      const {entry} = await api('/ebz/' + a);
+      if (entry.source_kind !== 'parstatus' || entry.area !== 'PA') throw new Error('Der PAR-Testantrag wurde nicht gefunden.');
+      await ebzForm(entry.plan,false,a);
+      break;
+    }
     case 'ebz-kgl': await ebzKbForm(a); break;
     case 'ebz-kbr': await ebzKbForm(a,true); break;
     case 'ebz-kb-amendment': {

@@ -256,6 +256,47 @@ export function readEbzHkpParties(xml) {
   return readEbzApplicationParties(root,header);
 }
 
+export function readEbzParApplication(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'PAR','Wählen Sie als Bezug einen PAR-Testantrag.');
+  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
+  const [application] = root.children;
+  const group = application.children.find(node => node.local === 'Leistung');
+  identity(group,'Leistung',antNamespace);
+  const [payload] = group.children;
+  identity(payload,'PAR',antNamespace);
+  const child = (parent,name) => parent?.children.find(node => node.local === name);
+  const value = (parent,name) => {
+    const node = child(parent,name);
+    return node ? elementText(node) : '';
+  };
+  const para = child(payload,'PARA');
+  check(para && value(para,'Krankenkassenwechsel_Behandlerwechsel') === '0',
+    'Wählen Sie einen PAR-Testantrag ohne Wechsel der Krankenkasse oder Praxis.');
+  const issued = date(value(payload,'Ausstellungsdatum'),'Ausstellungsdatum');
+  const staging = child(para,'Schweregrad');
+  const diagnosis = child(para,'Diagnose');
+  const anamnesis = child(para,'Anamnese');
+  const bone = value(staging,'Knochenabbau');
+  const planned = child(para,'Geplante_Leistungen');
+  const aitA = Number(value(planned,'Anzahl_Gebuehrennummer_AITa'));
+  const aitB = Number(value(planned,'Anzahl_Gebuehrennummer_AITb'));
+  const aitUnresolved = aitA > 0 && aitB > 0;
+  const ait = (child(para,'Befunde')?.children || []).filter(tooth => value(tooth,'AIT') === '1')
+    .map(tooth => ({tooth:value(tooth,'Zahnangabe'),code:aitUnresolved ? '' : aitA > 0 ? 'AITa' : 'AITb'}));
+  const readClinical = node => [node.local,node.children.length ?
+    node.children.filter(child => child.local !== 'Antragsnummer_urspruenglicher_Behandlungsplan').map(readClinical) : elementText(node)];
+  return {orderNumber:value(payload,'Antragsnummer'),issued,submissionDate:header.date,
+    parties:readEbzApplicationParties(root,header),clinical:JSON.stringify(readClinical(para)),
+    input:{issueDate:issued,parodontitis:value(diagnosis,'Parodontitis') === '1',evidence:bone ? 'bone' : 'cal',
+      severity:bone || value(staging,'Interdentaler_CAL'),complexity:value(staging,'Komplexitaetsfaktor'),
+      boneIndex:value(child(para,'Progression'),'Knochenabbauindex'),
+      systemic:value(diagnosis,'Kennzeichen_systemische_Erkrankung'),systemicDetails:value(diagnosis,'Systemische_Erkrankungen'),
+      other:value(diagnosis,'Andere_Zustaende'),previous:value(anamnesis,'Spezielle_Vorgeschichte'),
+      anamnesis:value(anamnesis,'Sonstige_Anamnese'),ait,aitUnresolved}};
+}
+
 function readEbzApplicationParties(root,header) {
   const [application] = root.children;
   identity(application,'Antrag',rootNamespace);

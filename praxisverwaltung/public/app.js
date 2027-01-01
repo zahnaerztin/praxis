@@ -3285,7 +3285,8 @@ const slotLabel = slot => displayDate(slot.date) + ' · ' + slot.start + '–' +
 function requestOfferPanel(row,portal) {
   const {offer} = row.data;
   const explanation = offer.expired ? 'Die Auswahlfrist ist abgelaufen.' :
-    'Auswahl bis ' + displayDate(offer.deadline.date) + ' um ' + offer.deadline.start + ' Uhr. Bis zur Buchung können Zeiten anderweitig vergeben werden.';
+    row.data.rescheduleUnavailable ? 'Der bisherige Termin steht für eine Umbuchung nicht mehr zur Verfügung.' :
+      'Auswahl bis ' + displayDate(offer.deadline.date) + ' um ' + offer.deadline.start + ' Uhr. Bis zur Buchung können Zeiten anderweitig vergeben werden.';
   return panel('Zeitvorschläge', '<p class="panel-copy">' + esc(explanation) + '</p>' +
     table(['Termin', ...(!portal ? ['Behandlungsplatz'] : []),'Verfügbarkeit'],offer.slots.map(slot => [
       esc(slotLabel(slot)),...(!portal ? [esc(slot.room)] : []),
@@ -3298,18 +3299,24 @@ async function requestView(row) {
   const portal = isPortal();
   const patient = portal ? null : await api('/patients/' + row.patient);
   const open = openRequestStates.includes(d.status);
-  const action = (name,mode) => button(requestActions[name],'request-action:' + row.id + ':' + name,'calendar',mode);
+  const action = (name,mode) => button(d.reschedule && name === 'book' ? 'Termin verschieben' : requestActions[name],
+    'request-action:' + row.id + ':' + name,'calendar',mode);
   let actions = '';
   if (open) {
     if (portal) actions += action('withdraw');
-    else actions += (d.offer ? button('Neue Zeitvorschläge','request-action:' + row.id + ':offer','calendar','primary') +
-      action('revoke') : action('offer','primary')) + action('book') + (d.status === 'Neu' ? action('start') : '') + action('decline') + action('finish');
+    else actions += (d.rescheduleUnavailable ? '' : (d.offer ? button('Neue Zeitvorschläge','request-action:' + row.id + ':offer','calendar','primary') +
+      action('revoke') : action('offer','primary')) + action('book') + (d.status === 'Neu' ? action('start') : '')) + action('decline') + action('finish');
   }
   if (d.appointment) actions += link('Zugehörigen Termin öffnen','record/' + d.appointment,'calendar','primary');
+  else if (d.reschedule && open) actions += link('Bisherigen Termin öffnen','record/' + d.reschedule.id,'calendar');
   return '<a class="text-link back" href="#' + (portal ? 'calendar' : 'portal') + '">‹ ' + (portal ? 'Meine Termine' : 'Terminanfragen') + '</a>' +
     pageHead(d.title,patient ? patient.name + ' · ' + d.status : d.status,actions) +
-    panel('Terminanfrage',detailList([['Wunschdatum',displayDate(d.date)],
+    panel(d.reschedule ? 'Anfrage zur Terminverschiebung' : 'Terminanfrage',detailList([['Wunschdatum',displayDate(d.date)],
+      ['Bisheriger Termin',d.reschedule && slotLabel(d.reschedule)],
       ...(!portal && d.delegation ? [['Angefragt durch',d.delegation.name + ' · Vertretung']] : [])]) +
+      (d.reschedule && open ? '<p class="panel-copy">' + (d.rescheduleUnavailable ?
+        'Der bisherige Termin steht für eine Umbuchung nicht mehr zur Verfügung.' :
+        'Der bisherige Termin bleibt bis zur bestätigten Umbuchung bestehen.') + '</p>' : '') +
       (d.body ? '<p class="panel-copy long-text">' + esc(d.body) + '</p>' : '') +
       (d.response ? '<div class="panel-copy"><h3>Mitteilung der Praxis</h3><p class="long-text">' + esc(d.response) + '</p></div>' : '') +
       (patient ? '<div class="panel-copy">' + link('Patientenakte öffnen','patient/' + row.patient,'people') + '</div>' : ''),
@@ -3323,17 +3330,18 @@ function requestOfferForm(data) {
     return '<h3>' + (required ? 'Erster Vorschlag' : 'Weiterer Vorschlag (optional)') + '</h3>' + grid(
       input('date' + n,'Termindatum',required ? date : '','date',required) +
       input('room' + n,'Behandlungsplatz',required ? 'Zimmer 1' : '','text',required) +
-      input('start' + n,'Beginn',required ? '09:00' : '','time',required) +
-      input('end' + n,'Ende',required ? '09:30' : '','time',required));
+      input('start' + n,'Beginn',required ? data.reschedule?.start || '09:00' : '','time',required) +
+      input('end' + n,'Ende',required ? data.reschedule?.end || '09:30' : '','time',required));
   }).join('');
-  return grid(input('title','Terminbezeichnung',data.title,'text',true) +
+  return grid((data.reschedule ? '' : input('title','Terminbezeichnung',data.title,'text',true)) +
     input('deadlineDate','Datum der Auswahlfrist',state.today,'date',true) +
     input('deadlineTime','Uhrzeit der Auswahlfrist (Berliner Zeit)','','time',true) +
-    area('body','Interne Terminnotiz','',false)) + fields;
+    (data.reschedule ? '' : area('body','Interne Terminnotiz','',false))) + fields;
 }
 async function requestActionForm(id,action,slotId) {
   const row = await api('/records/' + id);
   const d = row.data;
+  const move = d.reschedule;
   const portal = isPortal();
   const note = portal ? '' : area('response','Optionale Mitteilung im Patientenportal',action === 'offer' ? d.response || '' : '',false);
   const selected = action === 'accept' ? d.offer?.slots.find(slot => slot.id === slotId && slot.available) : null;
@@ -3342,21 +3350,24 @@ async function requestActionForm(id,action,slotId) {
     throw new Error('Dieser Zeitvorschlag ist inzwischen nicht mehr verfügbar.');
   }
   const booking = action === 'book' ? grid(
-    input('title','Terminbezeichnung',d.title,'text',true) + input('date','Termindatum',d.date < state.today ? state.today : d.date,'date',true) +
-    input('start','Beginn','09:00','time',true) + input('end','Ende','09:30','time',true) +
-    input('room','Behandlungsplatz','Zimmer 1','text',true) + area('body','Interne Terminnotiz','',false),
+    (move ? '' : input('title','Terminbezeichnung',d.title,'text',true)) +
+    input('date','Termindatum',d.date < state.today ? state.today : d.date,'date',true) +
+    input('start','Beginn',move?.start || '09:00','time',true) + input('end','Ende',move?.end || '09:30','time',true) +
+    input('room','Behandlungsplatz','Zimmer 1','text',true) + (move ? '' : area('body','Interne Terminnotiz','',false)),
   ) : action === 'offer' ? requestOfferForm(d) : '';
   const statement = {
-    book:'Der gebuchte Termin erscheint im Portal der betroffenen Person. Wunschdatum ' + displayDate(d.date) + '.',
+    book:move ? 'Die neue Zeit ersetzt den bisherigen Termin. Die Änderung erscheint im Patientenportal.' :
+      'Der gebuchte Termin erscheint im Portal der betroffenen Person. Wunschdatum ' + displayDate(d.date) + '.',
     start:'Die Anfrage bleibt im Kalender zur weiteren Bearbeitung sichtbar.',
     decline:'Das Portal zeigt der betroffenen Person die Ablehnung der Anfrage.',
     finish:'Schließen Sie die Anfrage ab, wenn sie außerhalb dieses Buchungsablaufs geklärt wurde.',
     withdraw:'Die Praxis sieht, dass Sie Ihren Terminwunsch zurückgezogen haben.',
     offer:'Bieten Sie bis zu drei Zeiten an. Die Verfügbarkeit wird bei der Buchung erneut geprüft.',
     revoke:'Die betroffene Person kann die bisherigen Zeiten im Portal anschließend nicht mehr wählen.',
-    accept:selected ? 'Sie buchen den Termin am ' + slotLabel(selected) + '.' : '',
+    accept:selected ? (move ? 'Ihr bisheriger Termin wird verschoben auf ' : 'Sie buchen den Termin am ') + slotLabel(selected) + '.' : '',
   }[action];
-  modal(requestActions[action],'<p>' + esc(statement) + '</p>' + booking + note,requestActions[action],async form => {
+  const label = move && ['book','accept'].includes(action) ? 'Termin verbindlich verschieben' : requestActions[action];
+  modal(label,'<p>' + esc(statement) + '</p>' + booking + note,label,async form => {
     const {response,...appointment} = serialize(form);
     const offer = action === 'offer' ? {
       title:appointment.title,body:appointment.body,deadline:{date:appointment.deadlineDate,time:appointment.deadlineTime},
@@ -3367,10 +3378,25 @@ async function requestActionForm(id,action,slotId) {
       action,version:row.version,response,appointment:action === 'book' ? appointment : undefined,offer,slot:slotId,
     });
     const booked = ['book','accept'].includes(action);
-    success(booked ? 'Termin gebucht.' : action === 'offer' ? 'Zeitvorschläge im Portal bereitgestellt.' : 'Terminanfrage aktualisiert.');
+    success(booked ? move ? 'Termin verschoben.' : 'Termin gebucht.' :
+      action === 'offer' ? 'Zeitvorschläge im Portal bereitgestellt.' : 'Terminanfrage aktualisiert.');
     if (booked) go('record/' + saved.data.appointment);
     else await render();
   });
+}
+async function rescheduleAppointmentForm(id) {
+  const {data,version} = await api('/records/' + id);
+  if (!data.canReschedule) throw new Error('Für diesen Termin kann derzeit keine Verschiebung angefragt werden.');
+  modal('Terminverschiebung anfragen',
+    detailList([['Bisheriger Termin',slotLabel(data)]]) +
+    '<p class="panel-copy">Der bisherige Termin bleibt bis zur bestätigten Umbuchung bestehen.</p>' +
+    grid(input('date','Neues Wunschdatum',data.date,'date',true) + area('body','Hinweis für die Praxis (optional)','',false)),
+  'Verschiebung anfragen',async form => {
+    const saved = await api('/appointments/' + id + '/reschedule','POST',{...serialize(form),version});
+    success('Anfrage zur Terminverschiebung gesendet.');
+    return () => go('record/' + saved.id);
+  });
+  dialog.querySelector('[name=date]').min = state.today;
 }
 async function cancelAppointmentForm(id) {
   const {data,version} = await api('/records/' + id);
@@ -5117,6 +5143,10 @@ async function recordView(id) {
   if (kind === 'appointment' && d.websiteRequest && !isPortal()) actions += link('Patientenakte öffnen','patient/' + row.patient,'people');
   if (kind === 'note' && clinical() && !state.recovery) actions += button('Praxisbrief anlegen','letter-start:' + row.patient + ':' + id,'file') + diagnosisStart(row);
   if (isPortal() && kind === 'appointment' && d.canCancel) actions += button('Termin absagen','appointment-cancel:' + id,'close');
+  if (kind === 'appointment' && d.rescheduleRequest) actions += link('Anfrage zur Verschiebung öffnen','record/' + d.rescheduleRequest,'calendar');
+  else if (isPortal() && kind === 'appointment' && d.canReschedule && !state.recovery) {
+    actions += button('Terminverschiebung anfragen','appointment-reschedule:' + id,'calendar');
+  }
   if (kind === 'appointment' && d.request) actions += link('Zur Terminanfrage','record/' + d.request,'calendar');
   if (kind === 'attachment') actions += '<a class="btn primary" href="/api/attachments/' + row.id + '">' + icon('file',17) + 'PDF herunterladen</a>';
   if (kind === 'plan') actions += button('Drucken / PDF','print','file');
@@ -7971,6 +8001,7 @@ async function runAction(action, target) {
     case 'edit': await recordForm(null,a); break;
     case 'request-action': await requestActionForm(a,b,c); break;
     case 'appointment-cancel': await cancelAppointmentForm(a); break;
+    case 'appointment-reschedule': await rescheduleAppointmentForm(a); break;
     case 'appointment-mail': await appointmentMailForm(a,b); break;
     case 'reminder-policy': await reminderPolicyForm(); break;
     case 'par-new': await parForm(null,a,b); break;

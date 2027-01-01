@@ -55,6 +55,8 @@ Im Patientenportal können Sie unter **Meine Termine → Termin anfragen** einen
 
 Der gebuchte Termin erscheint im Portal und ist mit der Anfrage verknüpft. Änderungen der Praxis sind dort sichtbar. Die betroffene Person kann offene Anfragen zurückziehen und bevorstehende geplante Termine selbst absagen. Eine Absage gibt den Behandlungsplatz frei und bleibt in Anfrage und Kalender nachvollziehbar. Optionale interne Terminnotizen bleiben beim Praxisteam.
 
+Öffnen Sie einen bevorstehenden Termin und wählen Sie **Terminverschiebung anfragen**. Das Team kann die neue Zeit direkt eintragen oder Zeitvorschläge ins Portal stellen. Die bisherige Buchung bleibt bis zur erfolgreichen Umbuchung bestehen. Bei der Umbuchung prüft die Software Belegung und Sperrzeiten erneut. Termin, Besuchsvorbereitung und bisherige Aktenbezüge bleiben verbunden.
+
 ### Tages- und Wochenplanung mit Sperrzeiten
 
 Im **Terminkalender** wechseln Sie zwischen **Tag** und **Woche**. Die Woche beginnt am Montag. Mit dem Filter können Sie einen Behandlungsplatz auswählen. Über **Termin anlegen** werden das gewählte Datum und, falls ausgewählt, der Behandlungsplatz in den Termin übernommen.

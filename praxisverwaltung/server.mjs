@@ -811,19 +811,25 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         "AND json_type(c.data,'$.received') IS NULL",row.id).total;
       return {...row,data:{...data,...(account.role !== 'patient' && cancelReason ? {cancelReason} : {}),financial:invoiceBalance(data,invoiceNet(row.id))}};
     }
+    if (row.kind === 'request' && row.data.reschedule && openRequestStates.includes(row.data.status)) {
+      row = {...row,data:{...row.data,rescheduleUnavailable:!rescheduleSource(row)}};
+    }
     if (row.kind === 'request' && row.data.offer) {
       const {deadline,slots} = row.data.offer;
       const expired = !startsInFuture(deadline);
       return {...row,data:{...row.data,offer:{deadline,expired,slots:slots.map(({id,appointment}) => ({
         id,date:appointment.date,start:appointment.start,end:appointment.end,
         ...(account.role === 'patient' ? {} : {room:appointment.room}),
-        available:!expired && startsInFuture(appointment) && !appointmentConflict(row.patient,appointment),
+        available:!expired && startsInFuture(appointment) && !row.data.rescheduleUnavailable &&
+          !appointmentConflict(row.patient,appointment,row.data.reschedule?.id),
       }))}}};
     }
     if (account.role !== 'patient') return row;
     if (row.kind === 'appointment') {
       const {body,cancellation,visit,websiteRequest,...data} = row.data;
-      return {...row,data:{...data,canCancel:canCancelAppointment(data)}};
+      const request = pendingReschedule(row.id);
+      return {...row,data:{...data,canCancel:canCancelAppointment(data),canReschedule:canCancelAppointment(data) && !row.data.visit && !request,
+        rescheduleRequest:request?.id || ''}};
     }
     if (portalShareKinds.includes(row.kind)) {
       const revision = get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',row.id,row.sharedVersion);
@@ -952,9 +958,30 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function canCancelAppointment(data) {
     return data.status === 'Geplant' && startsInFuture(data);
   }
-  function saveAppointment(data,account,previous) {
+  function pendingReschedule(id) {
+    return parseRecord(get(`SELECT * FROM current_records WHERE kind='request'
+      AND json_extract(data,'$.reschedule.id')=? AND json_extract(data,'$.status') IN ('Neu','In Bearbeitung','Zeitvorschläge')
+      ORDER BY created,id LIMIT 1`,id));
+  }
+  function rescheduleSource(request) {
+    const ref = request.data.reschedule;
+    if (!ref) return null;
+    const row = readRecord(ref.id);
+    return row?.kind === 'appointment' && row.patient === request.patient && row.version === ref.version &&
+      canCancelAppointment(row.data) && !row.data.visit ? row : null;
+  }
+  function saveAppointment(data,account,previous,executingRequest='') {
     validateRelations('appointment',previous.patient,data,previous.id);
     const saved = saveRecord('appointment',previous.patient,data,account.id,previous);
+    const pending = pendingReschedule(previous.id);
+    if (pending && pending.id !== executingRequest) {
+      const response = data.status === 'Abgesagt' ? 'Der ursprüngliche Termin wurde abgesagt. Bitte stellen Sie bei Bedarf eine neue Anfrage.' :
+        'Der ursprüngliche Termin wurde geändert. Bitte stellen Sie bei Bedarf eine neue Anfrage.';
+      const updated = {...pending.data,status:'Erledigt',response};
+      delete updated.offer;
+      saveRecord('request',pending.patient,updated,account.id,pending);
+      audit(account.id,'appointment.reschedule.invalidate',pending.id);
+    }
     if (data.request && data.status === 'Abgesagt' && previous.data.status !== 'Abgesagt') {
       const request = readRecord(data.request);
       check(request?.kind === 'request' && request.patient === previous.patient && request.data.appointment === previous.id &&
@@ -1027,11 +1054,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(Array.isArray(input.slots) && input.slots.length >= 1 && input.slots.length <= 3,
       'Geben Sie einen bis drei Zeitvorschläge ein.');
     const slots = Array.from(input.slots,slot => {
-      const appointment = validateRecord('appointment',{...slot,title:input.title,body:input.body,status:'Geplant'});
+      const source = request.data.reschedule ? rescheduleSource(request) : null;
+      if (request.data.reschedule) check(source,'Der ursprüngliche Termin wurde geändert oder abgesagt.',409);
+      const appointment = validateRecord('appointment',{...slot,title:source?.data.title || input.title,body:source?.data.body || input.body,status:'Geplant'});
       check(!grant || appointment.date <= grant.valid_until,'Wählen Sie für die Vertretung Termine innerhalb des Freigabezeitraums.');
       check(appointment.date + appointment.start > deadline.date + deadline.start,
         'Jeder vorgeschlagene Termin muss nach der Auswahlfrist beginnen.');
-      validateRelations('appointment',request.patient,appointment);
+      validateRelations('appointment',request.patient,appointment,source?.id);
       return {id:randomUUID(),appointment};
     }).sort((a,b) => (a.appointment.date + a.appointment.start).localeCompare(b.appointment.date + b.appointment.start));
     check(new Set(slots.map(({appointment}) => appointment.date + appointment.start)).size === slots.length,
@@ -3028,6 +3057,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(openRequestStates.includes(request.data.status) && (action !== 'start' || request.data.status === 'Neu'),
         'Die Aktion ist für diesen Stand der Terminanfrage nicht verfügbar.',409);
       const data = {...request.data,status:actions[action]};
+      const source = request.data.reschedule && ['offer','book','accept'].includes(action) ? rescheduleSource(request) : null;
+      if (request.data.reschedule && ['offer','book','accept'].includes(action))
+        check(source,'Der ursprüngliche Termin wurde geändert oder abgesagt.',409);
       if (!portalIdentity(account.role)) data.response = field(input.response,'Mitteilung an die betroffene Person',2000);
       if (action === 'revoke') check(data.offer,'Es liegen keine Zeitvorschläge vor.',409);
       if (action === 'offer') data.offer = prepareRequestOffer(input.offer || {},request);
@@ -3039,22 +3071,47 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           check(slot,'Wählen Sie einen der angebotenen Zeitvorschläge.',409);
           appointment = slot.appointment;
           check(!grant || appointment.date <= grant.valid_until,'Der Termin liegt außerhalb der Vertretungsfreigabe.',409);
-          check(!appointmentConflict(request.patient,appointment),
+          check(!appointmentConflict(request.patient,appointment,source?.id),
             'Diese Zeit ist inzwischen belegt. Laden Sie die Anfrage neu und wählen Sie einen anderen Vorschlag oder kontaktieren Sie die Praxis.',409);
           data.selection = {slot:slot.id,version:request.version};
         } else {
-          appointment = validateRecord('appointment',{...input.appointment,status:'Geplant'});
+          appointment = validateRecord('appointment',{...input.appointment,
+            ...(source ? {title:source.data.title,body:source.data.body} : {}),status:'Geplant'});
         }
         check(startsInFuture(appointment),'Wählen Sie für die Buchung eine künftige Terminzeit.');
-        validateRelations('appointment',request.patient,appointment);
-        const booked = saveRecord('appointment',request.patient,{...appointment,request:request.id},account.id);
-        appointmentMail.appointment(booked);
-        appointmentMail.reminder(booked);
+        validateRelations('appointment',request.patient,appointment,source?.id);
+        let booked;
+        if (source) {
+          const moved = {...source.data,date:appointment.date,start:appointment.start,end:appointment.end,room:appointment.room};
+          booked = saveAppointment(moved,account,source,request.id);
+        } else {
+          booked = saveRecord('appointment',request.patient,{...appointment,request:request.id},account.id);
+          appointmentMail.appointment(booked);
+          appointmentMail.reminder(booked);
+        }
         data.appointment = booked.id;
       }
       if (action !== 'offer') delete data.offer;
       audit(account.id,'appointment.request.' + action,request.id);
       return response(saveRecord('request',request.patient,data,account.id,request));
+    });
+  });
+  route('POST', /^\/api\/appointments\/([0-9a-f-]+)\/reschedule$/, ['patient'], async ({req,account,match}) => {
+    const input = await requestBody(req);
+    return transaction(db,() => {
+      const appointment = recordAccess(account,match[1]);
+      check(appointment.kind === 'appointment','Termin nicht gefunden.',404);
+      check(appointment.version === input.version,'Der Termin wurde zwischenzeitlich geändert.',409);
+      check(canCancelAppointment(appointment.data) && !appointment.data.visit,'Nur bevorstehende geplante Termine können verschoben werden.',409);
+      check(!pendingReschedule(appointment.id),'Für diesen Termin besteht bereits eine offene Verschiebungsanfrage.',409);
+      const date = day(input.date,'Wunschdatum');
+      check(date >= localDay(),'Das Wunschdatum liegt in der Vergangenheit.');
+      const body = field(input.body,'Hinweis zur Terminverschiebung',2000);
+      const {start,end} = appointment.data;
+      const request = saveRecord('request',appointment.patient,{title:'Terminverschiebung',date,body,status:'Neu',
+        reschedule:{id:appointment.id,version:appointment.version,date:appointment.data.date,start,end}},account.id);
+      audit(account.id,'appointment.reschedule.request',request.id);
+      return visibleRecord(account,request);
     });
   });
   route('POST', /^\/api\/appointments\/([0-9a-f-]+)\/cancel$/, ['patient'], async ({req,account,match}) => {

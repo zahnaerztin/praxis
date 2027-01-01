@@ -77,6 +77,25 @@ test('document emails require separate consent and skip stale or acknowledged re
   await waitFor(async()=>(await staff('appointment-mail/summary')).documentCounts.skipped>=3);
   await waitFor(()=>sent[3]);
   assert.equal(sent.length,4);
+  const date=(await staff('session')).today;
+  const estimate=await staff('records/plan',{patient:own.id,date,type:'KVA',
+    title:'Vertraulicher Kostenvoranschlag',body:'Fiktive Behandlung',
+    items:[{type:'GOZ',code:'0010',factor:'2,3',quantity:'1'}]});
+  const issued=await staff('kva/'+estimate.id+'/action',{action:'issue',version:estimate.version});
+  const letter=await staff('correspondence',{patient:own.id,template:'referral',title:'Vertraulicher Praxisbrief',
+    recipient:{name:'Fiktive Praxis',street:'Musterweg 1',city:'10115 Berlin'},
+    sections:{reason:'Fiktiver Anlass',request:'Bitte um Rückmeldung'},sources:[]});
+  const letterAction='correspondence/'+letter.id+'/action';
+  const released=await staff(letterAction,{action:'release',version:letter.version,confirmed:true});
+  assert.equal(sent.length,4);
+  await staff('publications/'+estimate.id,{publish:true,version:issued.version,sharedVersion:null,patientFacing:true});
+  await staff(letterAction,{action:'publish',version:released.version,confirmed:true});
+  await waitFor(()=>sent[5]);
+  for (const laterNotice of sent.slice(4)) {
+    assert.equal(laterNotice.to,address);
+    assert.equal(laterNotice.subject,notice.subject);
+    assert.equal(laterNotice.text,notice.text);
+  }
   await patient('appointment-mail/disable',{purpose:'document'});
   assert.equal((await patient('appointment-mail')).documentEnabled,false);
   assert.equal((await staff('records/'+first.id)).sharedVersion,first.version);

@@ -4148,8 +4148,13 @@ function eebReceivedPanel(record,rows) {
     state.recovery ? '' : button('Empfangene eEB importieren','eeb-received-import:' + record.id + ':' + record.version,'plus'));
 }
 
-function eebReceivedForm(id,version) {
+function eebReceivedForm(id,version,selection = null) {
   modal('Empfangene eEB importieren',
+    (selection ? '<p>Ausgewählter Kassenfall:</p>' + detailList([
+      ['Patientenakte',selection.patient.name + ' · #' + selection.patient.number + ' · ' + displayDate(selection.patient.details.birth)],
+      ['Fall',selection.row.data.title],['Quartal',quarterLabel(selection.row.data.quarter)],
+      ['Kostenträger',selection.row.data.payer || 'Nicht angegeben'],
+      ['Nachweis',selection.row.data.proof || 'Nicht angegeben']]) : '') +
     '<p>Wählen Sie die aus dem externen KIM-System exportierten XML-Nutzdaten bis 1 MiB. Geben Sie zusätzlich den vollständigen Namen der signierten Originaldatei aus KIM ein.</p>' +
     '<p>Der Import prüft die Zuordnung zum Fall. Absender und Signatur prüfen Sie im externen KIM-System, bevor Sie die Bescheinigung als Nachweis übernehmen.</p>' +
     (state.demo ? '<p>Verwenden Sie in der Demo ausschließlich Beispieldaten.</p>' : '') +
@@ -4161,8 +4166,57 @@ function eebReceivedForm(id,version) {
       const result = await api('/gkv/cases/' + id + '/eeb-received?version=' + encodeURIComponent(version),'POST',file,
         {'X-Praxis-EEB-Original':filename.trim()});
       success(result.existing ? 'Die Bescheinigung ist diesem Fall bereits zugeordnet.' : 'XML-Nutzdaten zum Fall abgelegt.');
-      return () => render();
+      return () => selection ? go('gkvcase/' + id) : render();
     });
+}
+
+function eebFindPatient(query = '',message = '') {
+  modal('Empfangene eEB zuordnen',
+    '<p>Suchen Sie die Patientenakte und wählen Sie anschließend den Kassenfall aus. Der Nachweis wird erst nach gesonderter Prüfung übernommen.</p>' +
+    (message ? '<p role="status">' + esc(message) + '</p>' : '') +
+    input('query','Name, Aktennummer oder Geburtsdatum',query,'search',true),
+    'Patienten suchen',async form => {
+      const value = form.elements.query.value.trim();
+      if (!value) throw new Error('Geben Sie einen Suchbegriff ein.');
+      const people = await api('/patients?' + new URLSearchParams({q:value}));
+      if (!people.length) return () => eebFindPatient(value,'Keine Patientenakten gefunden. Ändern Sie den Suchbegriff.');
+      return () => eebChoosePatient(people,value);
+    },{focusErrors:true});
+}
+
+function eebChoosePatient(people,query) {
+  modal('Patientenakte auswählen',
+    '<p>Suchergebnis für „' + esc(query) + '“. Prüfen Sie Name und Geburtsdatum.</p>' +
+    select('patient','Patientenakte',[['','Bitte auswählen'],...people.map(person => [person.id,
+      person.name + ' · #' + person.number + ' · ' + displayDate(person.details.birth)])],''),
+    'Kassenfälle anzeigen',async form => {
+      const patient = people.find(person => person.id === form.elements.patient.value);
+      if (!patient) throw new Error('Wählen Sie eine Patientenakte.');
+      const cases = await list('gkvcase',patient.id);
+      return () => eebChooseCase(patient,cases);
+    },{focusErrors:true});
+}
+
+function eebChooseCase(patient,cases) {
+  const rows = cases.slice().sort((a,b) => b.data.quarter.localeCompare(a.data.quarter));
+  if (!rows.length) {
+    const eligible = ['Gesetzlich','Sonstige'].includes(patient.details.insurance);
+    modal('Kein Kassenfall gefunden','<p>Für ' + esc(patient.name) + ' ist noch kein Kassenfall angelegt. ' +
+      (eligible ? 'Legen Sie zuerst den passenden Kassenfall an und prüfen Sie das Leistungsquartal.' :
+        'Prüfen Sie zunächst die Versicherungsart in der Patientenakte.') + '</p>' +
+      (eligible ? button('Kassenfall anlegen','gkv-case-new:' + currentQuarter() + ':' + patient.id,'plus') : ''));
+    return;
+  }
+  modal('Kassenfall für die eEB auswählen',
+    '<p>' + esc(patient.name) + ' · #' + esc(patient.number) + ' · ' + esc(displayDate(patient.details.birth)) +
+    '</p><p>Wählen Sie den passenden Fall. Angezeigt werden Fälle aus allen Quartalen.</p>' +
+    select('caseId','Kassenfall · Quartal · Kasse · Nachweis',[['','Bitte auswählen'],...rows.map(row => [row.id,
+      row.data.title + ' · ' + quarterLabel(row.data.quarter) + ' · ' + (row.data.payer || 'Keine Kasse angegeben') + ' · ' + (row.data.proof || 'Kein Nachweis angegeben')])],''),
+    'Import öffnen',form => {
+      const row = rows.find(entry => entry.id === form.elements.caseId.value);
+      if (!row) throw new Error('Wählen Sie einen Kassenfall.');
+      return () => eebReceivedForm(row.id,row.version,{patient,row});
+    },{focusErrors:true});
 }
 
 async function applyReceivedEeb(id,document) {
@@ -4920,6 +4974,7 @@ async function eebPage() {
   const settings = admin() && !state.recovery ? button('KIM-Adresse bearbeiten','eeb-qr-edit','edit') : '';
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
     pageHead('Elektronische Ersatzbescheinigung','Praxis-QR-Code zur Anforderung mit der Krankenkassen-App.',
+      (!state.recovery ? button('Empfangene eEB einem Kassenfall zuordnen','eeb-received-find','file') : '') +
       link('Kassenfälle öffnen','gkv','plan') + settings +
       (address ? button('QR-Code drucken','print','file','primary') : '')) +
     (address ? '<section class="invoice-print eeb-qr-print"><h2>' + esc(practice || 'Zahnarztpraxis') + '</h2>' +
@@ -14589,6 +14644,7 @@ async function runAction(action, target) {
     case 'gkv-case-edit': await gkvCaseForm(a); break;
     case 'eeb-test-import': eebTestForm(a,b); break;
     case 'eeb-received-import': eebReceivedForm(a,b); break;
+    case 'eeb-received-find': eebFindPatient(); break;
     case 'eeb-received-apply': await applyReceivedEeb(a,b); break;
     case 'eeb-received-withdraw': await withdrawReceivedEeb(a); break;
     case 'eeb-qr-edit': await editEebQr(); break;

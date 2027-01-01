@@ -1818,9 +1818,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(bytes?.length === pending.size,'Eine eingereichte Unterlage fehlt oder ist unvollständig.',503);
         files.push({...pending,bytes});
       }
-      if (entry.kind === 'payerdocument') files.push({...file('Kostentraeger/Nachweis-' + entry.id + '.pdf',
-        details?.filename || 'Kostenträgernachweis',entry.id,'attachments','content','record=?',[entry.id],false,details?.size),
-        digest:details?.digest});
+      if (entry.kind === 'payerdocument') {
+        const version = entry.versions[0].version;
+        const original = versioned(version,'Kostentraeger/Nachweis-' + entry.id + '.pdf',
+          details.filename || 'Kostenträgernachweis',entry.id,'attachments','content','record=?',[entry.id],false,details.size);
+        files.push({...original,digest:details.digest,references:[
+          {record:entry.id,version},{record:details.payerRecord,version:details.payerVersion},
+        ]});
+      }
       const issuedLetter = entry.kind === 'letter' && entry.versions.find(version => version.data.released);
       if (issuedLetter) files.push(versioned(issuedLetter.version,'Praxisbriefe/' + issuedLetter.data.number + '.pdf',issuedLetter.data.title,entry.id,
         'correspondence_documents','pdf','record=?',[entry.id],true));

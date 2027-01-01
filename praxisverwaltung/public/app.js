@@ -5410,12 +5410,14 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
   const validity = {valid:'Gültigkeitszeitraum nicht überschritten',expired:'Gültigkeitsende überschritten',unknown:'Gültigkeitsende offen'};
   const entries = overview.items;
   const currentDecisionCount = entries.filter(entry => entry.current && entry.decision).length;
+  const currentCoverageEnd = entries.some(entry => entry.current && entry.decision?.coverageEnd);
   const waiver = row.data.hkp.approvalWaiver;
   const canPrepare = !state.recovery && !partialBlocked && !row.data.hkp.continuation && clinical() && row.data.status === 'Angenommen';
   return panel(waiver ? 'Abrechnung der Akutreparatur' : 'Kassenbescheide zum Zahnersatz',
     '<p class="panel-copy">Geplanter Festzuschuss <strong>' + esc(money(overview.estimatedSubsidy)) + '</strong></p>' +
     (waiver ? '<p class="panel-copy">Geprüfte genehmigungsfreie Berliner Akutreparatur. ' + esc(waiver.reference) + '</p>' : '') +
     (currentDecisionCount > 1 ? '<p class="panel-copy">Für diese Planfassung sind mehrere Bescheide dokumentiert. Gleichen Sie die Originale ab.</p>' : '') +
+    (currentCoverageEnd ? '<p class="panel-copy">Bei Kassenwechsel den neuen Anspruchsnachweis prüfen, den zuletzt genehmigten HKP an die neue Krankenkasse übermitteln und ihre Kostenübernahme separat dokumentieren.</p>' : '') +
     (waiver && !entries.length ? '' : table(['Kostenträger und Planfassung','Stand und Bescheid','Festzuschuss laut Bescheid','Nachweis'],entries.map(entry => {
       const {decision} = entry;
       const note = decision ? '<small>Bescheid vom ' + esc(displayDate(decision.noticeDate)) + ' · Vorgangsfassung ' + esc(decision.version) + '</small>' +
@@ -5423,8 +5425,8 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
           (decision.validUntil ? ' · bis ' + esc(displayDate(decision.validUntil)) +
             (decision.validitySource === 'standard' ? ' · errechnet' :
               decision.validitySource === 'extension' ? ' · laut Verlängerung' : ' · laut Bescheid') : '') + '</small>' : '') +
-        (decision.coverageEnd ? '<small>Letzter leistungsberechtigter Tag dieser Krankenkasse: ' + esc(displayDate(decision.coverageEnd.validUntil)) +
-          '. Bei Kassenwechsel neuen Anspruchsnachweis prüfen, den zuletzt genehmigten HKP an die neue Kasse übermitteln und ihre Kostenübernahme in einem eigenen Kostenträgervorgang für diese Planfassung dokumentieren. Eine EBZ-Testdatei übermittelt nichts an die Kasse.</small>' : '') +
+        (decision.coverageEnd ? '<small><strong>Letzter leistungsberechtigter Tag</strong> ' +
+          esc(displayDate(decision.coverageEnd.validUntil)) + '</small>' : '') +
         (decision.conditions ? '<small class="long-text">' + esc(decision.conditions) + '</small>' : '') : '<small>Kein Fachbescheid zugeordnet</small>';
       return [
         '<strong>' + esc(entry.insurer) + '</strong><small>Planfassung ' + esc(entry.planVersion || '–') +
@@ -5443,7 +5445,8 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
       (canPrepare && waiver ? button('Patientenrechnung für Akutreparatur','hkp-repair-invoice:' + row.id,'file','primary') :
         canPrepare && entries.some(entry => entry.current && entry.decision?.status === 'Genehmigt') ?
         button('Zahnersatzrechnung vorbereiten','hkp-invoice:' + row.id,'file','primary') : '')) +
-    (!state.recovery && row.data.status === 'Angenommen' && !waiver ? button('Kostenträgervorgang anlegen',
+    (!state.recovery && row.data.status === 'Angenommen' && !waiver ? button(
+      currentCoverageEnd ? 'Weiteren Kostenträgervorgang anlegen' : 'Kostenträgervorgang anlegen',
       'add:payer:' + row.patient + ':' + row.id,'plus') : '') + '</div>');
 }
 async function hkpView(row) {

@@ -40,7 +40,7 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     const discussed = await team(path + '/action',{version:plan.version,action:'discuss',date:approved,confirmed:true});
     const accepted = await team(path + '/action',{version:discussed.version,action:'accept',date:approved,confirmed:true,reference:'Zusage'});
     const payer = await team('records/payer',{patient:patient.id,date:approved,title:'Kasse alt',status:'Offen',body:'Fiktiv',
-      category:'Zahnersatz und HKP',plan:plan.id});
+      category:'Zahnersatz und HKP',plan:plan.id,insurer:'Fiktive bisherige Krankenkasse'});
     const event = (version,action,extra={}) => team('payers/' + payer.id + '/events',{version,action,date:today,note:'Fiktiv',
       channel:'Post',reference:'Fiktive Rückmeldung',hkpConfirmed:true,...extra});
     const approval = await event(payer.version,'approve',{noticeDate:approved,subsidy:'239,03',document});
@@ -81,7 +81,7 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
   const nextStop = await next.stop(next.approval.version);
   await next.invoice(next.payer.id,nextStop.version,'2026-12-16',409);
   const newPayer = await team('records/payer',{patient:patient.id,date:today,title:'Kasse neu',status:'Offen',body:'Fiktiv',
-    category:'Zahnersatz und HKP',plan:next.plan.id});
+    category:'Zahnersatz und HKP',plan:next.plan.id,insurer:'Fiktive neue Krankenkasse'});
   const newApproval = await team('payers/' + newPayer.id + '/events',{version:newPayer.version,action:'approve',date:today,
     note:'Kostenübernahme',channel:'Post',reference:'Neue Kasse',hkpConfirmed:true,noticeDate:today,subsidy:'239,03'});
   const newDraft = await next.invoice(newPayer.id,newApproval.version,today);

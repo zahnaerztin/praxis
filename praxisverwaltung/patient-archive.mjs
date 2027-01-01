@@ -61,6 +61,7 @@ const labels = {
   approvalVersion:'Fassung der ursprünglichen Bewilligung',previousDecisionVersion:'Fassung der vorherigen Entscheidung',
   extension:'Bewilligte Fristverlängerung',requestedOn:'Verlängerungsantrag übermittelt am',previousEnd:'Bisheriges Fristende',
   increase:'Erhöhter Festzuschuss',previousSubsidy:'Bisheriger Festzuschuss in Cent',
+  coverageEnd:'Ende des bisherigen Leistungsanspruchs',
   treatmentState:'Tatsächlich erbrachter Behandlungsstand',insurerInformation:'Kasseninformation und Prüfvermerk',
   confirmedAmount:'Geprüfter Teilzuschuss in Cent',confirmedTotal:'Summe der geprüften Teilzuschüsse in Cent',quarterCents:'Exakter Rechenwert in Viertelcent',
   caseNumber:'Teilleistungsbefund',baseFinding:'Basisbefund',baseAmount:'Festzuschuss je Basisbefund in Cent',percent:'Teilzuschuss in Prozent',
@@ -140,6 +141,13 @@ const archivePageStart = '<!doctype html><html lang="de"><head><meta charset="ut
 function valueHtml(value, format = '', key = '') {
   if (value === null || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'Ja' : 'Nein';
+  if (format === 'payer' && key === 'action' && value === 'hkpCoverageEnd') return labels.coverageEnd;
+  if (format === 'payer' && key === 'coverageEnd' && typeof value === 'object') {
+    const localDate = day => escape(day?.split('-').reverse().join('.') || '—');
+    return '<dl><dt>Datum der Kassenmitteilung</dt><dd>' + localDate(value.date) +
+      '</dd><dt>Letzter leistungsberechtigter Tag</dt><dd>' + localDate(value.validUntil) +
+      '</dd><dt>' + labels.previousDecisionVersion + '</dt><dd>' + escape(value.previousDecisionVersion) + '</dd></dl>';
+  }
   if (format === 'mkv' && typeof value === 'number' && ['amount','subsidy','credit','fee'].includes(key))
     return escape(new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'}).format(value / 100));
   if (format === 'mkv' && typeof value === 'number' && key === 'pointRate')

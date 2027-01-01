@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {inspectDatabase,saveBackup} from '../backup.mjs';
 import {DatabaseSync} from 'node:sqlite';
+import {unzipSync} from 'fflate';
 import {createApp} from '../server.mjs';
 import {pdfPython} from '../invoice-pdf.mjs';
 
@@ -65,7 +66,8 @@ test('HKP coverage end is evidence based, chronological and reversible',async t 
   await event(approval.version,'hkpCoverageEnd',{...details,reference:''},400);
   await event(approval.version,'hkpCoverageEnd',{...details,validUntil:'2026-06-29'},400);
   await event(approval.version,'hkpCoverageEnd',{...details,noticeDate:'2027-01-04'},400);
-  const ended = await event(approval.version,'hkpCoverageEnd',details);
+  const ended = await event(approval.version,'hkpCoverageEnd',{...details,
+    document:{title:'Fiktive Mitteilung zum Anspruchsende',filename:'mitteilung.pdf',content:pdf.stdout.toString('base64')}});
   const overview = (await call(planPath + '/payer-decisions')).items[0].decision;
   assert.deepEqual(overview.coverageEnd,{date:'2027-01-02',validUntil:'2027-01-31',previousDecisionVersion:approval.version});
   assert.equal(overview.approvalVersion,approval.version);
@@ -80,8 +82,22 @@ test('HKP coverage end is evidence based, chronological and reversible',async t 
   assert.equal((await call(payerPath)).options.includes('hkpCoverageEnd'),true);
   assert.equal((await call(payerPath)).options.includes('reopen'),true);
   const history=await call(payerPath);
-  assert.ok(history.events.some(item=>item.version===ended.version && item.hkpDecision.coverageEnd.validUntil==='2027-01-31'));
+  const historicalEnd = history.events.find(item => item.version === ended.version);
+  assert.equal(historicalEnd.hkpDecision.coverageEnd.validUntil,'2027-01-31');
   assert.ok(corrected.version>ended.version);
+  const caseFiles = unzipSync(await call('patients/' + patient.id + '/archive'));
+  const archivedHtml = Buffer.from(caseFiles['Akte.html']).toString('utf8');
+  assert.match(archivedHtml,/Datum der Kassenmitteilung<\/dt><dd>02\.01\.2027/);
+  assert.match(archivedHtml,/Letzter leistungsberechtigter Tag<\/dt><dd>31\.01\.2027/);
+  const file = 'Kostentraeger/Nachweis-' + historicalEnd.document.id + '.pdf';
+  const archiveIndex = JSON.parse(Buffer.from(caseFiles['Dateiverzeichnis.json']).toString('utf8'));
+  const archivedEvidence = archiveIndex.files.find(entry => entry.path === file);
+  assert.equal(archivedEvidence?.version,historicalEnd.document.version);
+  assert.deepEqual(archivedEvidence.references,[
+    {record:historicalEnd.document.id,version:historicalEnd.document.version},{record:payer.id,version:ended.version},
+  ]);
+  assert.ok(archivedHtml.includes('href="#eintrag-' + payer.id + '-fassung-' + ended.version + '"'));
+  assert.deepEqual(Buffer.from(caseFiles[file]),pdf.stdout);
   const backup=join(directory,'backup.sqlite');
   await saveBackup(database,backup);
   await inspectDatabase(backup);

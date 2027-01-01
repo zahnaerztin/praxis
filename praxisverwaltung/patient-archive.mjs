@@ -267,6 +267,19 @@ function overview(archive,files) {
     return valueHtml(fields,'note') + '<dl><dt>Behandlungsbesuch</dt><dd>' +
       revisionReference(id,version,'Zugeordnete Terminfassung ' + version) + '</dd></dl>';
   }
+  function periodontalFields(data) {
+    const {baselineId,baselineVersion,caseId,...fields} = data;
+    const unknownVersion = (id,label) => entries.has(id) ?
+      '<a href="#eintrag-' + escape(id) + '">' + escape(label) + ' öffnen</a> · Fassung nicht dokumentiert' :
+      escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)';
+    const baseline = baselineId ? '<dt>Vergleichsbefund</dt><dd>' +
+      (Number.isSafeInteger(baselineVersion) && baselineVersion > 0 ?
+        revisionReference(baselineId,baselineVersion,'Vergleichsbefund · Fassung ' + baselineVersion) :
+        unknownVersion(baselineId,'Vergleichsbefund')) + '</dd>' : '';
+    const billingCase = caseId ? '<dt>PAR-Abrechnungsfall</dt><dd>' +
+      unknownVersion(caseId,'PAR-Abrechnungsfall') + '</dd>' : '';
+    return valueHtml(fields,'parstatus') + (baseline || billingCase ? '<dl>' + baseline + billingCase + '</dl>' : '');
+  }
   function labFields(data) {
     const {events,planId,planVersion,planTitle,...fields} = data;
     const plan = planId && planVersion ? '<dl><dt>Behandlungsplan</dt><dd>' +
@@ -359,6 +372,7 @@ function overview(archive,files) {
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
+    ['parstatus',periodontalFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',kfoPlanFields],
     ['swshistory',data => valueHtml({

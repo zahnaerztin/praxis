@@ -221,6 +221,23 @@ function overview(archive,files) {
     return valueHtml({...fields,event:details},'followup') + '<dl><dt>Terminbezug</dt><dd>' +
       revisionReference(appointment,appointmentVersion,'Zugeordnete Terminfassung ' + appointmentVersion) + '</dd></dl>';
   }
+  function intakeFields(data,kind) {
+    const {attachment,attachmentVersion,sourceIntake,sourceIntakeVersion,...fields} = data;
+    const incoming = kind === 'incomingdocument';
+    const record = incoming ? attachment : sourceIntake;
+    const version = incoming ? attachmentVersion : sourceIntakeVersion;
+    if (!record || !version) return valueHtml(data,kind);
+    const title = incoming ? 'Übernommenes Dokument' : 'Geprüfte Einreichung';
+    return valueHtml(fields,kind) + '<dl><dt>' + title + '</dt><dd>' +
+      revisionReference(record,version,title + ' · Fassung ' + version) + '</dd></dl>';
+  }
+  function letterFields(data) {
+    const {sources,...fields} = data;
+    return valueHtml(fields,'letter') + (sources?.length ? '<h4>Aktenbezüge</h4><ul>' + sources.map(source => {
+      const title = source.title || kinds[source.kind] || 'Akteneintrag';
+      return '<li>' + revisionReference(source.id,source.version,title + ' · Fassung ' + source.version) + '</li>';
+    }).join('') + '</ul>' : '');
+  }
   function fileReferences(file) {
     const references = file.references || (file.record ? [file] : []);
     return references.map(({record,version}) => {
@@ -235,6 +252,7 @@ function overview(archive,files) {
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
+    ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
   ]);
   const sections = archive.entries.map(entry => {
     const renderFields = fieldRenderers.get(entry.kind);

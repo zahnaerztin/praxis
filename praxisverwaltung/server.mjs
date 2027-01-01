@@ -906,6 +906,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           version:revision.version,timestamp:revision.timestamp,data:{title:'Heil- und Kostenplan für Zahnersatz',
             type:'HKP',date:data.date,status:data.status,amount:data.amount,subsidy:data.subsidy,hkp:patientHkp}};
       }
+      if (row.kind === 'attachment') {
+        delete data.sourceIntake;
+        delete data.sourceIntakeVersion;
+      }
       delete data.document;
       return {id:row.id,kind:row.kind,patient:row.patient,version:revision.version,timestamp:revision.timestamp,data};
     }
@@ -4429,10 +4433,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(input.confirmed === true,'Bestätigen Sie den Abgleich des Dokuments mit dieser Patientenakte.');
         const {filename,size,pages,category,fileScan} = row.data;
         const title = field(input.title,'Titel in der Behandlungsakte',200,true);
-        const file = saveRecord('attachment',row.patient,{title,filename,size,pages,category,fileScan,sourceIntake:row.id},account.id);
+        const file = saveRecord('attachment',row.patient,{title,filename,size,pages,category,fileScan,
+          sourceIntake:row.id,sourceIntakeVersion:row.version},account.id);
         check(run('UPDATE attachments SET record=? WHERE record=?',file.id,row.id).changes === 1,
           'Die Originaldatei konnte nicht in die Behandlungsakte übernommen werden.',409);
         data.attachment = file.id;
+        data.attachmentVersion = file.version;
       } else if (['decline','withdraw'].includes(action)) {
         run('DELETE FROM attachments WHERE record=?',row.id);
         data.fileRemoved = now();

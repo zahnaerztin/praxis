@@ -4450,7 +4450,9 @@ async function documentIntakeDetail(id) {
         ['Signaturstand',timestamp(d.fileScan.signatureDate)]]) : '') +
       (d.review ? '<p class="panel-copy long-text">' + esc(d.review) + '</p>' : '') +
       '<div class="panel-copy actions">' + link('Patientenakte öffnen','patient/' + row.patient + '/files','people') +
-      (d.attachment ? link('Übernommenes Dokument öffnen','record/' + d.attachment,'file') : '') + '</div>',
+      (d.attachment ? link('Übernommenes Dokument öffnen','record/' + d.attachment,'file') : '') +
+      (d.attachmentVersion ? button('Übernommene Fassung ' + d.attachmentVersion + ' ansehen',
+        'letter-source:' + d.attachment + ':' + d.attachmentVersion,'clock') : '') + '</div>',
       button('Versionen anzeigen','history:' + id,'clock')));
 }
 function uploadIntakeDocument() {
@@ -4468,11 +4470,16 @@ function uploadIntakeDocument() {
   });
 }
 async function intakeDocumentAction(id,action) {
+  const context = clinicalRecordFormContext();
   const endpoint = '/document-intake/' + id;
   const row = await api(endpoint);
-  const complete = async fields => {
+  if (!context.canOpen()) return;
+  const person = !isPortal() && action !== 'start' ? await api('/patients/' + row.patient) : null;
+  if (!context.canOpen()) return;
+  const complete = async (fields,form) => {
+    context.checkView();
     await api(endpoint + '/action','POST',{action,version:row.version,...fields});
-    await render();
+    if (form ? context.onOriginalView(form) : context.canOpen()) await render();
   };
   if (action === 'start') {
     await complete({});
@@ -4486,8 +4493,8 @@ async function intakeDocumentAction(id,action) {
     boolField('confirmed','Ich habe den Inhalt mit der zugehörigen Patientenakte abgeglichen.')) :
     '<p>Die PDF-Datei steht anschließend im Eingangsbereich nicht mehr zum Download bereit.</p>' +
     (withdraw ? '' : grid(area('feedback','Begründung im Patientenportal','') + area('review','Interner Prüfvermerk','',false)));
-  modal(title,content,title,async form => {
-    await complete({...serialize(form),confirmed:form.elements.confirmed?.checked === true});
+  modal(title,(person ? patientFormIdentity(person) : '') + content,title,async form => {
+    await complete({...serialize(form),confirmed:form.elements.confirmed?.checked === true},form);
     success(accept ? 'Dokument in die Akte übernommen.' : withdraw ? 'Einreichung zurückgezogen.' : 'Einreichung abgelehnt.');
   });
 }
@@ -6330,7 +6337,10 @@ async function recordView(id) {
     panel('Details',detailList(extra) + (d.body ? '<p class="panel-copy long-text">' + esc(d.body) + '</p>' : '') +
       sections.filter(([,value]) => value).map(([label,value]) => '<div class="panel-copy"><h3>' + esc(label) + '</h3><p class="long-text">' + esc(value) + '</p></div>').join('') +
       (d.plan ? '<p class="panel-copy">' + link('Zugehörigen Plan öffnen','record/' + d.plan,'plan') + '</p>' : '') +
-      (d.sourceIntake && clinical() ? '<p class="panel-copy">' + link('Ursprüngliche Einreichung öffnen','record/' + d.sourceIntake,'file') + '</p>' : ''))) +
+      (d.sourceIntake && clinical() ? '<div class="panel-copy actions">' +
+        link('Ursprüngliche Einreichung öffnen','record/' + d.sourceIntake,'file') +
+        (d.sourceIntakeVersion ? button('Geprüfte Einreichungsfassung ' + d.sourceIntakeVersion + ' ansehen',
+          'letter-source:' + d.sourceIntake + ':' + d.sourceIntakeVersion,'clock') : '') + '</div>' : ''))) +
     (kind === 'appointment' && d.visit ? panel('Besuchsstand',visitDetails(d.visit)) : '') +
     (preparation ? visitPreparationPanel(row,preparation) : '') +
     (kind === 'note' && clinical() ? (d.visitAppointment ? panel('Behandlungsbesuch','<div class="panel-copy">' +

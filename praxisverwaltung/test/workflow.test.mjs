@@ -2640,6 +2640,11 @@ test('practice letters freeze the PDF, preserve cited revisions and replace port
   const zip = unzipSync(await clinician('patients/' + first.id + '/archive'));
   assert.deepEqual(Buffer.from(zip['Praxisbriefe/' + issued.data.number + '.pdf']),originalPdf);
   assert.deepEqual(Buffer.from(zip['Praxisbriefe/' + newLetter.data.number + '.pdf']),newPdf);
+  const letterHtml = Buffer.from(zip['Akte.html']).toString();
+  for (const id of [issued.id,newLetter.id]) {
+    const article = letterHtml.split('<article id="eintrag-' + id + '">')[1].split('</article>')[0];
+    assert.ok(article.includes('href="#eintrag-' + source.id + '-fassung-1"'));
+  }
   await saveBackup(database,join(directory,'letters-backup.sqlite'));
 });
 
@@ -3849,11 +3854,15 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(accepted.data.fileScan.engine,'ClamAV 1.4.7');
   const acceptedRecord = await admin('records/' + accepted.data.attachment);
   assert.equal(acceptedRecord.data.sourceIntake,incoming.id);
+  assert.equal(acceptedRecord.data.sourceIntakeVersion,reviewed.version);
+  assert.equal(accepted.data.attachmentVersion,acceptedRecord.version);
   assert.deepEqual(acceptedRecord.data.fileScan,accepted.data.fileScan);
   const ownIntake = await ada(intakePath);
   assert.equal(ownIntake.data.feedback,acceptance.feedback);
   assert.equal(ownIntake.data.review,undefined);
   assert.equal(ownIntake.data.attachment,undefined);
+  assert.equal(ownIntake.data.attachmentVersion,undefined);
+  assert.equal(ownIntake.data.sourceIntakeVersion,undefined);
   await ada('attachments/' + accepted.data.attachment,undefined,404);
   for (const [path,cookie] of [[intakePath + '/download',initialAdaCookie],['attachments/' + accepted.data.attachment,adminCookie]]) {
     const download = await fetch(origin + '/api/' + path,{headers:{cookie}});
@@ -3865,6 +3874,10 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(intakeArchive.status,200);
   const archiveFiles = unzipSync(new Uint8Array(await intakeArchive.arrayBuffer()));
   assert.deepEqual(Buffer.from(archiveFiles['PDF/' + accepted.data.attachment + '.pdf']),originalPdf);
+  const intakePage = Buffer.from(archiveFiles['Akte.html']).toString();
+  const intakeArticle = id => intakePage.split('<article id="eintrag-' + id + '">')[1].split('</article>')[0];
+  assert.ok(intakeArticle(acceptedRecord.id).includes('href="#eintrag-' + incoming.id + '-fassung-' + reviewed.version + '"'));
+  assert.ok(intakeArticle(incoming.id).includes('href="#eintrag-' + acceptedRecord.id + '-fassung-' + acceptedRecord.version + '"'));
   assert.equal(archiveFiles['PDF/' + incoming.id + '.pdf'],undefined);
   assert.equal(archiveFiles['PDF/Eingang-' + incoming.id + '.pdf'],undefined);
   for (const action of ['decline','withdraw']) {

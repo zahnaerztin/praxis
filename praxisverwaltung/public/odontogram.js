@@ -205,6 +205,12 @@ class DentalChart extends HTMLElement {
       this.dentition = target.dataset.dentition;
       for (const button of this.querySelectorAll('[data-dentition]')) button.setAttribute('aria-pressed',String(button === target));
       this.drawRows();
+      if (this.selected && !this.arches.some(row => row.includes(this.selected))) {
+        // Use the ordinary selection event so editors can save the previous tooth draft.
+        const next = this.arches[0][0];
+        this.setState(this.states,next,'');
+        this.pick(next);
+      }
       if (this.mode === '3d') this.showMode('3d');
     }
   };

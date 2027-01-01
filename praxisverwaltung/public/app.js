@@ -1084,27 +1084,28 @@ async function scanView(row) {
       (d.context ? '<p class="panel-copy">' + imagingSourceVersion(d.context) + '</p>' : ''),
     button('Versionen anzeigen','history:' + row.id,'clock'));
 }
-let imagingFormRequest = 0;
-function imagingFormContext() {
-  const request = ++imagingFormRequest;
+let clinicalRecordFormRequest = 0;
+function clinicalRecordFormContext() {
+  const request = ++clinicalRecordFormRequest;
   const route = routeVersion;
   const originView = location.hash;
   const initialForm = dialog.querySelector('form');
   return {
-    canOpen:() => request === imagingFormRequest && route === routeVersion && !dialog.open && dialog.querySelector('form') === initialForm,
+    canOpen:() => request === clinicalRecordFormRequest && route === routeVersion && location.hash === originView &&
+      !dialog.open && dialog.querySelector('form') === initialForm,
     checkView() {
-      if (location.hash !== originView) throw new Error('Kehren Sie zur ursprünglichen Ansicht zurück, um die Aufnahme zu speichern. Ihre Eingaben bleiben im Formular.');
+      if (location.hash !== originView) throw new Error('Kehren Sie zum Speichern zur ursprünglichen Ansicht zurück. Ihre Eingaben bleiben im Formular.');
     },
     onOriginalView:form => location.hash === originView && dialog.open && dialog.querySelector('form') === form,
   };
 }
-const imagingPatient = patient => '<p><strong>' + esc(patient.name) + '</strong> · Akte #' + esc(patient.number) +
+const patientFormIdentity = patient => '<p><strong>' + esc(patient.name) + '</strong> · Akte #' + esc(patient.number) +
   ' · geboren am ' + esc(displayDate(patient.details.birth)) + '</p>';
 const imagingDateNotice = (patient,date) => date && date < patient.details.birth ?
   '<p class="panel-copy form-error">Das gespeicherte Aufnahmedatum liegt vor dem Geburtsdatum in der Akte. Prüfen Sie beide Angaben anhand der Originalunterlagen.</p>' : '';
 
 async function scanForm(patientId,id) {
-  const context = imagingFormContext();
+  const context = clinicalRecordFormContext();
   const scan = id ? await api('/records/' + id) : null;
   const owner = scan?.patient || patientId;
   const [patient,records] = await Promise.all([api('/patients/' + owner),list(null,owner)]);
@@ -1113,7 +1114,7 @@ async function scanForm(patientId,id) {
   const d = scan?.data || {};
   const linked = [['','Ohne Zuordnung'],...entries.map(row => [row.id,kindNames[row.kind] + ' · ' + row.data.title + ' · ' + displayDate(row.data.date)])];
   const attach = '<label class="wide">STL-Datei bis 64 MiB<input name="file" type="file" accept=".stl,model/stl,application/octet-stream" required></label>';
-  modal(id ? 'Scandaten berichtigen' : 'STL-Scan zur Akte hinzufügen',imagingPatient(patient) + imagingDateNotice(patient,d.date) + grid(
+  modal(id ? 'Scandaten berichtigen' : 'STL-Scan zur Akte hinzufügen',patientFormIdentity(patient) + imagingDateNotice(patient,d.date) + grid(
     input('title','Scanbezeichnung',d.title,'text',true) + input('date','Aufnahmedatum',d.date || state.today,'date',true) +
     select('region','Aufnahmebereich',scanRegions,d.region) + select('origin','Herkunft',scanOrigins,d.origin) +
     select('units','Maßeinheit laut Scanquelle',scanUnits,d.units) + select('contextId','Zugehöriger Akteneintrag',linked,d.context?.id || '',false) +
@@ -1239,7 +1240,7 @@ async function radiographSeriesView(id) {
 }
 
 async function radiographForm(patientId,id,batch=false) {
-  const context = imagingFormContext();
+  const context = clinicalRecordFormContext();
   const row = id ? await api('/records/' + id) : null;
   const [patient,records,dicom] = await Promise.all([api('/patients/' + (row?.patient || patientId)),
     list(null,row?.patient || patientId),row && radiographHeaderFor(row)]);
@@ -1260,7 +1261,7 @@ async function radiographForm(patientId,id,batch=false) {
     worker = null;
   }
   modal(id ? 'Röntgendokumentation ergänzen' : batch ? 'DICOM-Serie hinzufügen' : 'DICOM-Aufnahme hinzufügen',
-    imagingPatient(patient) + imagingDateNotice(patient,d.date) + (dicom ? radiographIdentityNotice(dicom) : '') +
+    patientFormIdentity(patient) + imagingDateNotice(patient,d.date) + (dicom ? radiographIdentityNotice(dicom) : '') +
     grid((id ? '' : upload) + input('title','Aufnahmebezeichnung',d.title,'text',true) +
       input('date','Aufnahmedatum',d.date,'date',true) +
       select('type','Aufnahmeart',[['','Bitte auswählen'],...radiographTypes],d.type) +
@@ -1388,11 +1389,11 @@ async function radiographForm(patientId,id,batch=false) {
   });
 }
 async function radiographFindingForm(id) {
-  const context = imagingFormContext();
+  const context = clinicalRecordFormContext();
   const row = await api('/records/' + id);
   const [patient,dicom] = await Promise.all([api('/patients/' + row.patient),radiographHeaderFor(row)]);
   if (!context.canOpen()) return;
-  modal('Röntgenbefund separat ergänzen',imagingPatient(patient) + imagingDateNotice(patient,row.data.date) + radiographIdentityNotice(dicom) +
+  modal('Röntgenbefund separat ergänzen',patientFormIdentity(patient) + imagingDateNotice(patient,row.data.date) + radiographIdentityNotice(dicom) +
     '<p>Das Aufnahmedatum und die DICOM-Originaldatei bleiben bei dieser Befundergänzung unverändert.</p>' +
     grid(area('finding','Röntgenbefund',row.data.finding) + area('correction','Grund der Befundergänzung','') + radiographIdentityFields(dicom)),
     'Befund speichern',async form => {
@@ -1404,12 +1405,12 @@ async function radiographFindingForm(id) {
     });
 }
 async function radiographIdentityForm(id) {
-  const context = imagingFormContext();
+  const context = clinicalRecordFormContext();
   const row = await api('/records/' + id);
   const [patient,dicom] = await Promise.all([api('/patients/' + row.patient),radiographHeaderFor(row)]);
   if (!context.canOpen()) return;
   if (!dicom.birthReviewRequired) throw new Error('Für diese Aufnahme ist derzeit kein Identitätsabgleich offen.');
-  modal('Identitätsabgleich dokumentieren',imagingPatient(patient) + radiographIdentityNotice(dicom) +
+  modal('Identitätsabgleich dokumentieren',patientFormIdentity(patient) + radiographIdentityNotice(dicom) +
     '<p>Halten Sie fest, mit welchen Unterlagen Sie die Aufnahme der Patientenakte zugeordnet haben.</p>' +
     grid(radiographIdentityFields(dicom)),'Abgleich dokumentieren',async form => {
       context.checkView();
@@ -1420,7 +1421,7 @@ async function radiographIdentityForm(id) {
     });
 }
 async function radiographSeriesIdentityForm(id) {
-  const context = imagingFormContext();
+  const context = clinicalRecordFormContext();
   const row = await api('/records/' + id);
   const path = '/radiographs/' + id + '/series/identity';
   let [patient,snapshot] = await Promise.all([api('/patients/' + row.patient),api(path)]);
@@ -1430,7 +1431,7 @@ async function radiographSeriesIdentityForm(id) {
   const files = current => current.pending ? '<details><summary>Betroffene Aufnahmen anzeigen</summary><ul>' +
     current.files.map(file => '<li>' + esc(file.filename) + ' · Fassung ' + esc(file.version) + '</li>').join('') + '</ul></details>' : '';
   modal('Identitätsabgleich der Serie',
-    '<div data-series-identity-patient>' + imagingPatient(patient) + '</div>' +
+    '<div data-series-identity-patient>' + patientFormIdentity(patient) + '</div>' +
     '<p data-series-identity-status role="status">' + summary(snapshot) + '</p>' +
     '<div data-series-identity-files>' + files(snapshot) + '</div>' +
     '<p>Der Abgleich gilt für alle derzeit offenen Aufnahmen dieser Serie. Bereits dokumentierte Abgleiche bleiben bestehen.</p>' +
@@ -1470,7 +1471,7 @@ async function radiographSeriesIdentityForm(id) {
       context.checkView();
       patient = currentPatient;
       snapshot = current;
-      form.querySelector('[data-series-identity-patient]').innerHTML = imagingPatient(patient);
+      form.querySelector('[data-series-identity-patient]').innerHTML = patientFormIdentity(patient);
       form.querySelector('[data-series-identity-files]').innerHTML = files(snapshot);
       form.elements.confirmIdentityReview.checked = false;
       status.textContent = current.pending ? current.pending + ' von ' + current.total + ' Aufnahmen benötigen einen Abgleich. Bitte prüfen und bestätigen Sie den aktualisierten Stand.' :
@@ -6113,29 +6114,31 @@ function diagnosisLookup(form,kind) {
   return {results,choices};
 }
 
-async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth) {
+async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=clinicalRecordFormContext()) {
   const data = row?.data || {};
   const sourceKinds = ['note','tooth','parstatus','psi','radiograph','scan','attachment','letter'];
-  const entries = (await list(null,patient)).filter(entry => sourceKinds.includes(entry.kind));
-  const sourceOptions = new Map(entries.map(entry => [entry.id + '/' + entry.version,{id:entry.id,version:entry.version,
+  const [person,entries] = await Promise.all([api('/patients/' + patient),list(null,patient)]);
+  if (!context.canOpen()) return;
+  const sourceOptions = new Map(entries.filter(entry => sourceKinds.includes(entry.kind)).map(entry => [entry.id + '/' + entry.version,{id:entry.id,version:entry.version,
     title:entry.data.title,kind:entry.kind,tooth:entry.data.tooth,date:entry.data.date}]));
   const oldSource = data.source ? data.source.id + '/' + data.source.version : '';
   if (oldSource && !sourceOptions.has(oldSource)) sourceOptions.set(oldSource,data.source);
   const selection = sourceId ? sourceId + '/' + sourceVersion : oldSource;
   const linked = sourceOptions.get(selection);
   if (sourceId && !linked) throw new Error('Der Befund wurde geändert. Öffnen Sie seine aktuelle Fassung.');
+  const date = data.date || (linked?.date >= person.details.birth && linked.date <= state.today ? linked.date : state.today);
   const submenu = kind => grid(input(kind + 'Search',kind === 'primary' ? 'Primärkode oder Bezeichnung suchen' : 'Zusatzkode oder Bezeichnung suchen',
     '', 'search',false,'off') + select(kind + 'Results',kind === 'primary' ? 'Primärkode auswählen' : 'Zusatzkode auswählen',
     [['','Bitte auswählen']],'',false)) + '<p data-diagnosis-message="' + kind + '" aria-live="polite"></p>';
   let chosen = data.icd;
   const additional = new Map((data.secondary || []).map(entry => [entry.code,entry]));
   modal(row ? 'Diagnose berichtigen' : 'Diagnose erfassen',
-    '<p>Suchen Sie in der ICD-10-GM und wählen Sie den Kode für Ihren Befund aus.</p>' + submenu('primary') +
+    patientFormIdentity(person) + '<p>Suchen Sie in der ICD-10-GM und wählen Sie den Kode für Ihren Befund aus.</p>' + submenu('primary') +
     '<p data-diagnosis-primary aria-live="polite"></p>' +
     '<details' + (additional.size ? ' open' : '') + '><summary>Zusatzkodes</summary>' +
     '<p>Wählen Sie Stern- oder Ausrufezeichenkodes zum Primärkode. Prüfen Sie die fachliche Zulässigkeit der Kombination.</p>' +
     submenu('secondary') + '<div data-diagnosis-secondary aria-live="polite"></div></details>' + grid(
-      input('date','Befunddatum',data.date || linked?.date || state.today,'date',true) +
+      input('date','Befunddatum',date,'date',true) +
       select('certainty','Diagnosesicherheit',[['','Bitte auswählen'],...Object.entries(diagnosisCertainty)],data.certainty) +
       select('laterality','Seitenlokalisation',[['','Ohne Angabe'],...Object.entries(diagnosisSides)],data.laterality,false) +
       input('teeth','Zähne nach FDI',data.teeth?.join(' ') || tooth || linked?.tooth || '') +
@@ -6144,6 +6147,7 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth) {
       '<p class="wide" id="diagnosis-source-status" role="status" aria-live="polite"></p>' +
       area('body','Klinische Einordnung und weiteres Vorgehen',data.body,false) +
       (row ? area('reason','Grund der Berichtigung','') : '')),'Diagnose speichern',async form => {
+      context.checkView();
       if (!chosen) throw new Error('Wählen Sie einen Primärkode aus der ICD-10-GM-Suche.');
       const {date,certainty,laterality,teeth,source,body,reason} = serialize(form);
       const origin = sourceOptions.get(source);
@@ -6151,9 +6155,11 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth) {
         source:origin ? {id:origin.id,version:origin.version} : null};
       const saved = await api(row ? '/diagnoses/' + row.id + '/action' : '/patients/' + patient + '/diagnoses','POST',
         row ? {...payload,action:'correct',version:row.version,reason} : payload);
-      return () => row ? render() : go('record/' + saved.id);
+      if (context.onOriginalView(form)) return () => row ? render() : go('record/' + saved.id);
     });
   const form = dialog.querySelector('form');
+  form.elements.date.min = person.details.birth;
+  form.elements.date.max = state.today;
   const sourceField = form.elements.source;
   const sourceStatus = form.querySelector('#diagnosis-source-status');
   sourceField.setAttribute('aria-describedby','diagnosis-source-status');
@@ -6235,13 +6241,18 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth) {
 }
 
 async function diagnosisAction(id,action) {
+  const context = clinicalRecordFormContext();
   const row = await api('/records/' + id);
-  if (action === 'correct') return diagnosisForm(row.patient,null,null,row);
-  modal(diagnosisActions[action],'<p>' + esc(diagnosisCodeLabel(row.data.icd)) + '</p>' + grid(
+  if (!context.canOpen()) return;
+  if (action === 'correct') return diagnosisForm(row.patient,null,null,row,null,context);
+  const patient = await api('/patients/' + row.patient);
+  if (!context.canOpen()) return;
+  modal(diagnosisActions[action],patientFormIdentity(patient) + '<p>' + esc(diagnosisCodeLabel(row.data.icd)) + '</p>' + grid(
     (action === 'close' ? input('closedDate','Abschlussdatum',state.today,'date',true) : '') +
     area('reason','Begründung','')),'Speichern',async form => {
+    context.checkView();
     await api('/diagnoses/' + id + '/action','POST',{...serialize(form),version:row.version,action});
-    return () => render();
+    if (context.onOriginalView(form)) return () => render();
   });
 }
 

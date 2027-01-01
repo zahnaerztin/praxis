@@ -177,6 +177,15 @@ export function openDatabase(path) {
       BEGIN SELECT RAISE(ABORT,'SWS patient import is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS sws_patient_import_no_delete BEFORE DELETE ON sws_patient_imports
       BEGIN SELECT RAISE(ABORT,'SWS patient import is append-only'); END;
+    CREATE TABLE IF NOT EXISTS sws_history_items (
+      patient TEXT NOT NULL REFERENCES patients(id), fingerprint TEXT NOT NULL,
+      record TEXT NOT NULL REFERENCES records(id), PRIMARY KEY(patient,fingerprint)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS sws_history_items_record ON sws_history_items(record);
+    CREATE TRIGGER IF NOT EXISTS sws_history_item_no_update BEFORE UPDATE ON sws_history_items
+      BEGIN SELECT RAISE(ABORT,'SWS history import is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS sws_history_item_no_delete BEFORE DELETE ON sws_history_items
+      BEGIN SELECT RAISE(ABORT,'SWS history import is append-only'); END;
     CREATE TABLE IF NOT EXISTS attachments (
       record TEXT PRIMARY KEY REFERENCES records(id), content BLOB NOT NULL
     ) STRICT;

@@ -89,6 +89,34 @@ function summary(db) {
         action === 'patient.import' && actor,'Ein SWS-Stammdatenimport hat keinen passenden Importnachweis.');
     }
   }
+  if (tables.has('sws_history_items')) {
+    const index = db.prepare('SELECT patient,fingerprint FROM sws_history_items WHERE record=?');
+    const invalid = 'Ein übernommener SWS-Behandlungsverlauf stimmt nicht mit seinem Importnachweis überein.';
+    let indexedTotal = 0;
+    for (const {id,patient,data:raw,versions} of db.prepare(`SELECT r.id,r.patient,v.data,
+      (SELECT count(*) FROM revisions history WHERE history.record=r.id) AS versions
+      FROM records r JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.kind='swshistory'`).iterate()) {
+      const data = JSON.parse(raw);
+      assert(versions === 1 && data && /^[a-f0-9]{64}$/.test(data.fileDigest) &&
+        Array.isArray(data.events) && data.events.length === data.count && data.count > 0 && data.count <= 2500,invalid);
+      const indexed = index.all(id);
+      const fingerprints = new Set(indexed.map(row => row.fingerprint));
+      assert(indexed.length === data.count && indexed.every(row => row.patient === patient),invalid);
+      for (const event of data.events) {
+        assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
+          Number.isSafeInteger(event.occurrence) && event.occurrence > 0 && typeof event.raw === 'string' &&
+          event.raw.length <= 1368,invalid);
+        const bytes = Buffer.from(event.raw,'base64');
+        assert(bytes.toString('base64') === event.raw && bytes.subarray(0,4).toString('ascii') === 'L001' &&
+          createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&
+          createHash('sha256').update(JSON.stringify([event.fields,event.occurrence])).digest('hex') === event.fingerprint &&
+          fingerprints.delete(event.fingerprint),invalid);
+      }
+      assert(fingerprints.size === 0,invalid);
+      indexedTotal += indexed.length;
+    }
+    assert(db.prepare('SELECT count(*) AS total FROM sws_history_items').get().total === indexedTotal,invalid);
+  }
   const mode = db.prepare("SELECT data FROM settings WHERE key='mode'").get()?.data;
   assert(['demo','test'].includes(mode),'Die Datenbank enthält keinen gültigen Praxiszimmer-Betriebsmodus.');
   const missing = db.prepare(`SELECT r.id FROM records r LEFT JOIN revisions v ON v.record=r.id

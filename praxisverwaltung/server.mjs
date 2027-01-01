@@ -371,7 +371,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (portalShareKinds.includes(row.kind)) return !!row.sharedVersion;
       return ['appointment','message','request'].includes(row.kind);
     }
-    return !clinicalKinds.includes(row.kind) || clinicalRoles.includes(account.role);
+    return !(row.kind === 'swshistory' || clinicalKinds.includes(row.kind)) || clinicalRoles.includes(account.role);
   }
   function recordAccess(account, id) {
     const row = readRecord(id);
@@ -822,6 +822,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   const patientMkvBaseline = ({tooth,bema,surfaces,points,credit}) => ({tooth,bema,surfaces,points,credit});
   function visibleRecord(account, row) {
+    if (row.kind === 'swshistory') {
+      const {events,...data} = row.data;
+      return {...row,data};
+    }
     if (row.kind === 'diagnosis') return {...row,data:diagnosisViewData(row.patient,row.data)};
     if (row.kind === 'gkvservice' && !clinicalRoles.includes(account.role)) return {...row,data:gkvBillingData(row.data)};
     if (row.kind === 'invoice') {
@@ -2480,9 +2484,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     draft.expires = Date.now() + swsDraftLifetime;
     draft.expiryTimer = setTimeout(() => discardSwsDraft(draft.owner,draft),swsDraftLifetime).unref();
   }
-  function ownedSwsDraft(id,account,session,status = 404) {
+  function ownedSwsDraft(id,account,session,status = 404,purpose = 'patients') {
     const draft = swsDrafts.get(account.id);
-    check(draft && draft.id === id && draft.session === sha(session) && draft.expires > Date.now(),
+    check(draft && draft.purpose === purpose && draft.id === id && draft.session === sha(session) && draft.expires > Date.now(),
       'Die Vorschau ist nicht mehr verfügbar. Wählen Sie die Systemwechseldatei erneut aus.',status);
     return draft;
   }
@@ -2533,7 +2537,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const token = createHmac('sha256',patientImportKey).update(JSON.stringify([draft.id,page,visible])).digest('hex');
     return {parsed:parsed.slice(start,start + swsPageSize),preview:{draft:draft.id,page,pages,total,counts,rows:visible,token}};
   }
-  route('POST', /^\/api\/migration\/sws-patients\/preview$/, ['admin'], async ({req,account,url,token}) => {
+  async function stageSwsUpload(req,account,token,work) {
     check(req.headers['content-type']?.split(';')[0] === 'application/octet-stream','Wählen Sie eine Systemwechseldatei.',415);
     check(!req.headers['content-length'] || Number(req.headers['content-length']) <= swsSourceLimit,
       'Die Systemwechseldatei darf höchstens 128 MiB groß sein.',413);
@@ -2545,24 +2549,33 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const session = sha(token);
     swsUploadActive = true;
     try {
-      const {stamp,rows,fileDigest} = await parseSwsPatientStream(req.iterator({destroyOnReturn:false}),url.searchParams.get('name'),billingNumber);
+      const staged = await work(req.iterator({destroyOnReturn:false}),billingNumber);
       check(generation === swsSettingsGeneration && swsSettings().billingNumber === billingNumber,
         'Die Einstellungen wurden während des Einlesens geändert. Prüfen Sie die Datei erneut.',409);
       check(get('SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?',session,account.id,Date.now()),
         'Die Anmeldung ist abgelaufen. Melden Sie sich erneut an.',401);
-      const draft = {id:randomUUID(),owner:account.id,session,billingNumber,fileDigest,
-        entries:rows.map(({sourceId,...entry}) => ({...entry,source:sha(JSON.stringify([billingNumber,stamp,sourceId]))}))};
-      const {preview} = reviewSwsPage(draft,1);
-      audit(account.id,'sws.patient.preview');
-      discardSwsDraft(account.id);
-      swsDrafts.set(account.id,draft);
-      renewSwsDraft(draft,1);
-      return preview;
+      return {...staged,id:randomUUID(),owner:account.id,session,billingNumber};
     } finally { swsUploadActive = false; }
+  }
+  function saveSwsDraft(draft) {
+    discardSwsDraft(draft.owner);
+    swsDrafts.set(draft.owner,draft);
+    renewSwsDraft(draft,1);
+  }
+  route('POST', /^\/api\/migration\/sws-patients\/preview$/, ['admin'], async ({req,account,url,token}) => {
+    const draft = await stageSwsUpload(req,account,token,async (chunks,billingNumber) => {
+      const {stamp,rows,fileDigest} = await parseSwsPatientStream(chunks,url.searchParams.get('name'),billingNumber);
+      return {purpose:'patients',fileDigest,
+        entries:rows.map(({sourceId,...entry}) => ({...entry,source:sha(JSON.stringify([billingNumber,stamp,sourceId]))}))};
+    });
+    const {preview} = reviewSwsPage(draft,1);
+    audit(account.id,'sws.patient.preview');
+    saveSwsDraft(draft);
+    return preview;
   });
   route('GET', /^\/api\/migration\/sws-patients\/current$/, ['admin'], ({account,token}) => {
     const draft = swsDrafts.get(account.id);
-    if (!draft || draft.session !== sha(token) || draft.expires <= Date.now()) return {draft:null};
+    if (!draft || draft.purpose !== 'patients' || draft.session !== sha(token) || draft.expires <= Date.now()) return {draft:null};
     const {preview} = reviewSwsPage(draft,draft.page);
     renewSwsDraft(draft,draft.page);
     return preview;
@@ -2605,6 +2618,98 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     });
     renewSwsDraft(draft,result.preview.page);
     return result;
+  });
+  const swsHistoryPageSize = 50;
+  const swsHistoryPage = (events,page) => {
+    const total = events.length;
+    const pages = Math.max(1,Math.ceil(total / swsHistoryPageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    const offset = (page - 1) * swsHistoryPageSize;
+    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,...event}) => event),
+      page,pages,total,from:events[0]?.date || '',to:events.at(-1)?.date || ''};
+  };
+  function checkSwsHistory(draft,page) {
+    const known = new Set(all('SELECT fingerprint FROM sws_history_items WHERE patient=?',draft.patient).map(row => row.fingerprint));
+    const events = draft.events.filter(event => !known.has(event.fingerprint));
+    const token = createHmac('sha256',patientImportKey)
+      .update(JSON.stringify([draft.id,events.map(event => event.fingerprint)])).digest('hex');
+    return {events,preview:{id:draft.id,token,duplicates:draft.events.length - events.length,...swsHistoryPage(events,page)}};
+  }
+  const swsHistoryLink = patient => get('SELECT source,file_digest FROM sws_patient_imports WHERE patient=?',patient);
+  const swsIdentityName = value => String(value ?? '').normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('de-DE');
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history$/, clinicalRoles, ({account,match}) => {
+    const patient = readPatient(match[1]);
+    audit(account.id,'sws.history.list',patient.id);
+    const batches = all(`SELECT id,timestamp AS recorded,json_extract(data,'$.count') AS count,
+      json_extract(data,'$.from') AS "from",json_extract(data,'$.to') AS "to"
+      FROM current_records WHERE patient=? AND kind='swshistory' ORDER BY timestamp DESC,id`,patient.id);
+    return {linked:Boolean(swsHistoryLink(patient.id)),batches};
+  });
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/preview$/, ['admin'], async ({req,account,url,token,match}) => {
+    const patient = readPatient(match[1]);
+    const source = swsHistoryLink(patient.id);
+    check(source,'Für diese Akte fehlt die Zuordnung aus einer SWS-Stammdatenübernahme.',409);
+    const draft = await stageSwsUpload(req,account,token,async (chunks,billingNumber) => {
+      const historyMatch = (stamp,sourceId) => source.source === sha(JSON.stringify([billingNumber,stamp,sourceId]));
+      const {fileDigest,stamp,encoding,rows,history} = await parseSwsPatientStream(chunks,url.searchParams.get('name'),billingNumber,{historyMatch});
+      const identity = rows.find(row => historyMatch(stamp,row.sourceId));
+      const current = readPatient(patient.id);
+      const matches = identity && !identity.issue && identity.input.birth === current.details.birth &&
+        ['first','last'].every(key => swsIdentityName(identity.input[key]) === swsIdentityName(current.details[key]));
+      check(identity && !identity.issue && (fileDigest === source.file_digest || matches),
+        'Identität und Quellkennung dieser Akte konnten im Export nicht bestätigt werden.',409);
+      if (current.details.birth) check(history.every(event => event.date >= current.details.birth && event.date <= localDay()),
+        'Mindestens ein Leistungsdatum liegt außerhalb der plausiblen Zeitspanne dieser Akte.');
+      const occurrences = new Map();
+      const events = history.map(event => {
+        const canonical = JSON.stringify(event.fields);
+        const occurrence = (occurrences.get(canonical) || 0) + 1;
+        occurrences.set(canonical,occurrence);
+        return {...event,occurrence,fingerprint:sha(JSON.stringify([event.fields,occurrence])),rawDigest:sha(Buffer.from(event.raw,'base64'))};
+      }).sort((a,b) => a.date.localeCompare(b.date) || a.line - b.line);
+      return {purpose:'history',patient:patient.id,events,fileDigest,stamp,encoding,patientVersion:current.version};
+    });
+    const {preview} = checkSwsHistory(draft,1);
+    audit(account.id,'sws.history.preview',patient.id);
+    saveSwsDraft(draft);
+    return preview;
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/previews\/([0-9a-f-]+)$/, ['admin'], ({account,token,match,url}) => {
+    const draft = ownedSwsDraft(match[2],account,token,404,'history');
+    check(draft.patient === match[1],'Vorschau nicht gefunden.',404);
+    const {preview} = checkSwsHistory(draft,Number(url.searchParams.get('page') ?? 1));
+    renewSwsDraft(draft,preview.page);
+    return preview;
+  });
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history$/, ['admin'], async ({req,account,token:session,match}) => {
+    const {draft:id,token,confirmed} = await requestBody(req);
+    check(confirmed === true,'Bestätigen Sie den geprüften historischen Verlauf.');
+    const draft = ownedSwsDraft(id,account,session,409,'history');
+    check(draft.patient === match[1],'Vorschau nicht gefunden.',404);
+    const result = transaction(db,() => {
+      check(readPatient(draft.patient).version === draft.patientVersion && swsSettings().billingNumber === draft.billingNumber,
+        'Die Akte oder die Übernahmeeinstellungen wurden geändert. Prüfen Sie die Datei erneut.',409);
+      const current = checkSwsHistory(draft,1);
+      check(typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) &&
+        timingSafeEqual(Buffer.from(token,'hex'),Buffer.from(current.preview.token,'hex')),
+        'Die Vorschau ist nicht mehr aktuell. Prüfen Sie die Datei erneut.',409);
+      check(current.events.length,'In diesem Export liegen keine weiteren Leistungssätze für diese Akte vor.',409);
+      const row = saveRecord('swshistory',draft.patient,{title:'Leistungen aus Altsystem',
+        date:current.preview.to,from:current.preview.from,to:current.preview.to,count:current.events.length,
+        fileDigest:draft.fileDigest,stamp:draft.stamp,encoding:draft.encoding,events:current.events},account.id);
+      for (const event of current.events) run('INSERT INTO sws_history_items(patient,fingerprint,record) VALUES (?,?,?)',
+        draft.patient,event.fingerprint,row.id);
+      return {id:row.id,created:current.events.length};
+    });
+    discardSwsDraft(account.id,draft);
+    return result;
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)$/, clinicalRoles, ({account,match,url}) => {
+    const row = recordAccess(account,match[2]);
+    check(row.patient === match[1] && row.kind === 'swshistory','Historischer Verlauf nicht gefunden.',404);
+    const page = swsHistoryPage(row.data.events,Number(url.searchParams.get('page') ?? 1));
+    audit(account.id,'sws.history.read',row.id);
+    return {id:row.id,recorded:row.timestamp,...page};
   });
   route('POST', /^\/api\/patients$/, staffRoles, async ({ req,account }) => {
     const details = patientFields(await requestBody(req));
@@ -2691,7 +2796,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/records$/, [...staffRoles,'patient'], ({ account,url }) => {
     const kind = url.searchParams.get('kind');
     const patient = account.patient || url.searchParams.get('patient');
-    if (kind) one(kind,recordKinds,'Dokumenttyp');
+    if (kind) one(kind,[...recordKinds,'swshistory'],'Dokumenttyp');
     if (patient) readPatient(patient);
     const rows = all(`SELECT ${recordFields} FROM ${recordJoin} WHERE c.kind<>'demographics'
       AND (? IS NULL OR c.kind=?) AND (? IS NULL OR c.patient=?) ORDER BY c.timestamp DESC,c.id`,kind,kind,patient,patient);
@@ -3749,6 +3854,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const input = await requestBody(req);
     return transaction(db, () => {
       const previous = recordAccess(account,match[1]);
+      check(previous.kind !== 'swshistory','Der übernommene SWS-Verlauf ist als Original festgeschrieben.',409);
       check(previous.kind !== 'patientinfo' || !previous.data.hkpSource,
         'Berichtigen Sie diese Besprechungsunterlage am zugehörigen Heil- und Kostenplan.',409);
       check(previous.kind !== 'laborder','Verwenden Sie die Bearbeitung bei den Laboraufträgen.',409);

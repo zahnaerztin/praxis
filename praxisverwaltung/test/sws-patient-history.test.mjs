@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {test} from 'node:test';
+import {unzipSync} from 'fflate';
+import {saveBackup} from '../backup.mjs';
+import {createApp} from '../server.mjs';
+
+// Ausschließlich künstliche Patientendaten und Leistungssätze.
+const header = ['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
+  'X005 987654321^Testpraxis','X015 n^1^1000'];
+const bytes = lines => Buffer.from([...header,...lines,
+  'X006 0^0^0^0^1^0^' + lines.filter(line => line.startsWith('L001 ')).length + '^0^0^0^0^0^0^0',''].join('\n'),'latin1');
+const patientFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980']);
+const service = i => `L001 02012020^${i}^ZA^1^e^KN01^16^mo^^^^^^^^^Fiktive Notiz ${i}`;
+const historyFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
+  // Die Nachbarschaft zum Stammsatz darf nicht als Zuordnung dienen.
+  'L000 2',service('FREMD'),'L000 0001',...Array.from({length:151},(_,i) => service(i+1))]);
+
+test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen und gesichert',async t => {
+  const directory = await mkdtemp(join(tmpdir(),'praxis-sws-history-'));
+  const probe = createServer();
+  await new Promise((resolve,reject) => probe.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const origin = 'http://127.0.0.1:' + port;
+  const database = join(directory,'praxis.sqlite');
+  const app = createApp({origin,demo:true,database});
+  await new Promise((resolve,reject) => app.once('error',reject).listen(port,'127.0.0.1',resolve));
+  t.after(async () => { await new Promise(resolve => app.close(resolve)); await rm(directory,{force:true,recursive:true}); });
+  async function request(path,{cookie='',body,method=body === undefined ? 'GET' : 'POST',status=200,binary=false}={}) {
+    const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,
+      'content-type':binary ? 'application/octet-stream' : 'application/json'},
+      body:body === undefined ? undefined : binary ? body : JSON.stringify(body)});
+    const text = await response.text();
+    assert.equal(response.status,status,JSON.stringify({path,text}));
+    return {result:text ? JSON.parse(text) : null,cookie:response.headers.get('set-cookie')?.split(';')[0]};
+  }
+  const login = async (login,password) => (await request('login',{body:{login,password}})).cookie;
+  const admin = await login('demo','PraxisDemo-2026');
+  const otherAdmin = await login('demo','PraxisDemo-2026');
+  const portal = await login('mia.demo','PortalDemo-2026');
+  await request('accounts',{cookie:admin,body:{name:'Fiktive Behandlung',login:'sws-clinical',role:'clinical',password:'Test-Clinical-Only-123'}});
+  await request('accounts',{cookie:admin,body:{name:'Fiktiver Empfang',login:'sws-office',role:'office',password:'Test-Office-Only-123'}});
+  const clinical = await login('sws-clinical','Test-Clinical-Only-123');
+  const office = await login('sws-office','Test-Office-Only-123');
+  await request('migration/sws-settings',{cookie:admin,method:'PUT',body:{billingNumber:'987654321',sourceLabel:'Fiktives SWS-System'}});
+  const importedPreview = (await request('migration/sws-patients/preview?name=SWS-KART.001',
+    {cookie:admin,body:patientFile,binary:true})).result;
+  const imported = (await request('migration/sws-patients',{cookie:admin,body:{draft:importedPreview.draft,
+    page:importedPreview.page,token:importedPreview.token,confirmed:true,
+    selections:[{line:importedPreview.rows[0].line,insurance:'Privat'}]}})).result;
+  const patient = imported.created[0].id;
+  const otherPatient = (await request('patients',{cookie:admin})).result.find(row => row.id !== patient).id;
+  const base = `patients/${patient}/sws-history`;
+  const preview = (file=historyFile,cookie=admin,status=200) => request(base + '/preview?name=SWS-KART.001',{cookie,body:file,binary:true,status});
+  const initial = (await request(base,{cookie:admin})).result;
+  assert.ok(initial.linked);
+  assert.deepEqual(initial.batches,[]);
+  assert.deepEqual((await request(base,{cookie:clinical})).result,initial);
+  for (const cookie of [office,portal]) {
+    await request(base,{cookie,status:403});
+    await preview(historyFile,cookie,403);
+    await request(base,{cookie,body:{draft:'invalid',token:'invalid',confirmed:true},status:403});
+  }
+  await preview(historyFile,clinical,403);
+  await request(`patients/${otherPatient}/sws-history/preview?name=SWS-KART.001`,{cookie:admin,body:historyFile,binary:true,status:409});
+  await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1','L001 32012020^^^^^01']),admin,400);
+  await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',service(1)]),admin,400);
+  await preview(Buffer.from(historyFile.toString('latin1').replace('Mustermann^Adele','Andere^Person'),'latin1'),admin,409);
+  await request(base + '/preview?name=invalid',{cookie:admin,body:historyFile,binary:true,status:400});
+
+  const db = new DatabaseSync(database,{readOnly:true});
+  const before = db.prepare('SELECT * FROM records WHERE patient=? ORDER BY id').all(patient);
+  db.close();
+  const checked = (await preview()).result;
+  assert.ok(checked.id && checked.token);
+  assert.equal(checked.page,1);
+  assert.equal(checked.total,151);
+  assert.ok(checked.pages > 1);
+  assert.equal(checked.from,'2020-01-02');
+  assert.equal(checked.to,'2020-01-02');
+  assert.ok(checked.events.every(event => event.session !== 'FREMD'));
+  assert.equal(checked.events[0].code,'KN01');
+  assert.equal(checked.events[0].date,'2020-01-02');
+  assert.equal(checked.events[0].teeth,'16');
+  const draftPath = `${base}/previews/${checked.id}`;
+  const last = (await request(draftPath + '?page=' + checked.pages,{cookie:admin})).result;
+  assert.equal(last.page,checked.pages);
+  assert.ok(last.events.length);
+  await request(draftPath + '?page=0',{cookie:admin,status:400});
+  await request(draftPath + '?page=1',{cookie:otherAdmin,status:404});
+  await request(`patients/${otherPatient}/sws-history/previews/${checked.id}?page=1`,{cookie:admin,status:404});
+  for (const cookie of [clinical,office,portal]) await request(draftPath + '?page=1',{cookie,status:403});
+  const body = {draft:checked.id,token:checked.token,confirmed:true};
+  await request(base,{cookie:admin,body:{...body,confirmed:false},status:400});
+  await request(base,{cookie:admin,body:{...body,token:'invalid'},status:409});
+  const result = (await request(base,{cookie:admin,body})).result;
+  assert.ok(result.id);
+  assert.equal(result.created,151);
+  await request(base,{cookie:admin,body,status:409});
+  const index = (await request(base,{cookie:clinical})).result;
+  assert.equal(index.batches.length,1);
+  assert.equal(index.batches[0].id,result.id);
+  assert.equal(index.batches[0].count,151);
+  const batch = (await request(`${base}/${result.id}?page=1`,{cookie:clinical})).result;
+  assert.equal(batch.total,151);
+  assert.deepEqual(batch.events,checked.events);
+  assert.equal(batch.from,checked.from);
+  assert.equal(batch.to,checked.to);
+  assert.ok(batch.recorded);
+  await request(`patients/${otherPatient}/sws-history/${result.id}?page=1`,{cookie:admin,status:404});
+  for (const cookie of [office,portal]) await request(`${base}/${result.id}?page=1`,{cookie,status:403});
+  const after = new DatabaseSync(database,{readOnly:true});
+  assert.deepEqual(after.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before);
+  after.close();
+  await request('records/' + result.id,{cookie:admin,method:'PUT',body:{version:1},status:409});
+  const zip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(zip.status,200);
+  const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+  const data = JSON.parse(new TextDecoder().decode(files['Akte.json']));
+  const archived = data.entries.find(entry => entry.id === result.id);
+  const firstOriginal = archived.versions[0].data.events[0];
+  assert.equal(Buffer.from(firstOriginal.raw,'base64').toString('latin1'),service(1));
+  assert.equal(archived.versions[0].data.events.length,151);
+  // Ein anderer Export mit gleichem Inhalt muss als bereits importiert erkannt werden.
+  const duplicate = (await preview(Buffer.from(historyFile.toString('latin1').replace('Testprogramm','Testprogramm2'),'latin1'))).result;
+  assert.ok(duplicate.duplicates > 0);
+  const archive = join(directory,'backup.sqlite');
+  await saveBackup(database,archive);
+  const backup = new DatabaseSync(archive,{readOnly:true});
+  try {
+    const tables = backup.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sws%history%'").all();
+    assert.ok(tables.length > 0);
+    assert.ok(tables.some(({name}) => backup.prepare(`SELECT count(*) AS n FROM "${name.replaceAll('"','""')}"`).get().n > 0));
+  } finally { backup.close(); }
+});

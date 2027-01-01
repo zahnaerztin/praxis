@@ -65,6 +65,7 @@ kindNames.letter = 'Praxisbrief';
 kindNames.psi = 'PSI-Erhebung';
 kindNames.diagnosis = 'Diagnose';
 kindNames.privatecharge = 'Privatleistung';
+kindNames.swshistory = 'Historischer Verlauf aus Altsystem';
 kindNames.kfoplan = 'KFO-Behandlungsplan';
 let state = {};
 let routeVersion = 0;
@@ -105,7 +106,7 @@ const link = (label,path,symbol,kind = '') => '<a class="btn ' + kind + '" href=
 const empty = (text = 'Hier sind noch keine Einträge vorhanden.') => '<div class="empty">' + icon('file',24) + '<p>' + esc(text) + '</p></div>';
 const pageHead = (title, text, action = '') => '<div class="page-head"><div><h1>' + esc(title) + '</h1><p>' + esc(text) + '</p></div><div class="actions">' + action + '</div></div>';
 const panel = (title, body, action = '') => '<section class="panel"><div class="panel-heading"><h2>' + esc(title) + '</h2>' + action + '</div>' + body + '</section>';
-const recordLink = (row, label = 'Öffnen') => '<a class="text-link" aria-label="' + esc((label || 'Öffnen') + ' · ' + row.data.title) + '" href="' +
+const recordLink = (row, label = 'Öffnen') => row.kind === 'swshistory' ? '<a class="text-link" href="#patient/' + esc(row.patient) + '/sws-history/' + esc(row.id) + '">' + esc(label) + '</a>' : '<a class="text-link" aria-label="' + esc((label || 'Öffnen') + ' · ' + row.data.title) + '" href="' +
   href(({followup:'followup/',letter:'letter/'}[row.kind] || 'record/') + row.id) + '">' + esc(label) + icon('chevron',15) + '</a>';
 function table(headers, rows, message, scrollLabel) {
   if (!rows.length) return empty(message);
@@ -399,7 +400,7 @@ async function patientView(id, tab = 'entries', tooth = '') {
   const [patient, rows, health] = await Promise.all([api('/patients/' + id),list(null,id),
     clinical() ? api('/patients/' + id + '/health-profile') : null]);
   const d = patient.details;
-  const tabs = [['entries','Verlauf'],...(clinical() ? [['anamnesis','Anamnese'],['health','Medikation und Allergien'],['diagnoses','Diagnosen']] : []),['teeth','Zahnschema'],['followups','Wiedervorlagen'],
+  const tabs = [['entries','Verlauf'],...(clinical() ? [['sws-history','Verlauf aus Altsystem'],['anamnesis','Anamnese'],['health','Medikation und Allergien'],['diagnoses','Diagnosen']] : []),['teeth','Zahnschema'],['followups','Wiedervorlagen'],
     ...(clinical() ? [['par','Parodontalstatus'],['radiographs','Röntgen'],['scans','Scans'],['labor','Labor']] : []),['files','Dokumente'],['data','Stammdaten']];
   const history = rows.filter(row => row.kind === 'anamnesis').sort((a,b) => b.created.localeCompare(a.created));
   const actions = (clinical() ? button('Behandlung dokumentieren','add:note:' + id,'plus','primary') : '') + button('Termin anlegen','add:appointment:' + id,'calendar');
@@ -413,6 +414,8 @@ async function patientView(id, tab = 'entries', tooth = '') {
         panel('Aktenkopien für Patientinnen und Patienten','',link('Anfragen dieser Akte','case-copies/' + id,'file')) : '') +
       (admin() ? await patientPortalAccess(id) : '') +
       (clinical() ? panel('Vertretungszugänge','',link('Freigaben der Vertretung verwalten','delegation-management/' + id,'shield')) : '');
+  } else if (tab === 'sws-history' && clinical()) {
+    body = await swsHistoryPage(id,patient,tooth);
   } else if (tab === 'health' && health) {
     body = healthProfilePage(health,id);
   } else if (tab === 'diagnoses' && clinical()) {
@@ -494,6 +497,122 @@ async function patientView(id, tab = 'entries', tooth = '') {
   return '<a class="text-link back" href="#patients">‹ Patientenakten</a>' + pageHead(patient.name,'Akte #' + patient.number + ' · ' + d.insurance,actions) +
     '<nav class="tabs" aria-label="Patientenakte">' + tabs.map(([key,label]) => '<a class="' + (tab === key ? 'selected' : '') + '"' + (tab === key ? ' aria-current="page"' : '') + ' href="#patient/' + id + '/' + key + '">' + label + '</a>').join('') + '</nav>' +
     (health && tab === 'entries' ? panel('Medikation und Allergien',healthSummary(health),link('Übersicht öffnen','patient/' + id + '/health','file')) : '') + body;
+}
+async function swsHistoryPage(id,patient,selected) {
+  const data = await api('/patients/' + encodeURIComponent(id) + '/sws-history');
+  const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryPeriod(batch.from,batch.to)),
+    '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
+  return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selected || '') + '">' +
+    panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
+      esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
+      (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
+      table(['Übernommen am','Einträge','Zeitraum',''],rows,'Noch kein historischer Verlauf übernommen.','Übernommene Verläufe') +
+      '<div class="panel-copy" data-history-batch-result></div>') +
+    (admin() && data.linked && !state.recovery ? panel('Verlauf aus Datei übernehmen',
+      '<div class="panel-copy"><p>Wählen Sie die zu dieser Akte gehörende Datei SWS-KART.nnn. Prüfen Sie die Vorschau und den gesamten Zeitraum vor der Übernahme.</p>' +
+      '<form data-history-file><label>Systemwechseldatei <input type="file" name="file" required></label> <button class="btn" type="submit">Datei prüfen</button></form>' +
+      '<div data-history-preview></div></div>') : '') +
+    '<p class="panel-copy" data-history-error role="alert" hidden></p></div>';
+}
+function swsHistoryPeriod(from,to) {
+  return from || to ? (from ? displayDate(from) : '–') + ' bis ' + (to ? displayDate(to) : '–') : 'Kein Datum';
+}
+function swsHistoryEvents(events) {
+  if (!events?.length) return empty('Keine Einträge vorhanden.');
+  const value = item => Array.isArray(item) ? item.join(', ') : item;
+  const billingModes = {a:'Abgerechnet',e:'Erbracht',k:'Kassenabgerechnet',o:'Ohne Berechnung'};
+  return events.map(event => {
+    const details = [['Zahnbezug',value(event.teeth)],['Flächen',value(event.surfaces)],['Leistungscode',event.code],
+      ['Anzahl',event.quantity],['Kennzeichnung im Altsystem',billingModes[event.mode] || event.mode],
+      ['Behandlerkennung',event.practitioner],['Sitzung',event.session],['Bemerkungen',value(event.remarks)]]
+      .filter(([,v]) => v !== null && v !== undefined && String(v) !== '');
+    const summary = [event.date ? displayDate(event.date) : 'Ohne Datum',event.code,value(event.teeth) ? 'Zahnangabe ' + value(event.teeth) : '',
+      'Zeile ' + event.line].filter(Boolean).join(' · ');
+    return '<details class="qm-review"><summary>' + esc(summary) + '</summary>' + detailList(details) + '</details>';
+  }).join('');
+}
+function swsHistoryPages(data,kind) {
+  return '<nav aria-label="' + (kind === 'preview' ? 'Vorschauseiten' : 'Verlaufsseiten') + '"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) +
+    ' · ' + esc(data.total) + ' Einträge · ' + esc(swsHistoryPeriod(data.from,data.to)) + '</p><div class="actions">' +
+    '<button type="button" class="btn" data-history-page="' + kind + '" data-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+    '<button type="button" class="btn" data-history-page="' + kind + '" data-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+}
+function setupSwsHistory(screen) {
+  const path = '/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-history';
+  const batchResult = screen.querySelector('[data-history-batch-result]');
+  const previewResult = screen.querySelector('[data-history-preview]');
+  const fileForm = screen.querySelector('[data-history-file]');
+  const error = screen.querySelector('[data-history-error]');
+  let preview = null, batch = null, busy = false;
+  const showError = message => { error.textContent = message; error.hidden = !message; };
+  const setBusy = value => {
+    busy = value;
+    screen.querySelectorAll('button,input').forEach(control => {
+      if (value) { control.dataset.historyDisabled = control.disabled ? '1' : '0'; control.disabled = true; }
+      else if (control.dataset.historyDisabled !== undefined) { control.disabled = control.dataset.historyDisabled === '1'; delete control.dataset.historyDisabled; }
+    });
+  };
+  async function run(action) {
+    if (busy) return;
+    setBusy(true); showError('');
+    try { await action(); } catch (problem) { if (screen.isConnected) showError(problem.message || 'Die Anfrage konnte nicht abgeschlossen werden.'); }
+    finally { setBusy(false); }
+  }
+  function renderPreview() {
+    previewResult.innerHTML = '<h3>Vorschau des historischen Verlaufs</h3><p>Die Übernahme umfasst alle ' + esc(preview.total) +
+      ' neuen Einträge dieser Vorschau für die ausgewählte Akte, auch auf anderen Seiten. ' + esc(preview.duplicates ?? 0) + ' Einträge sind bereits übernommen.</p>' +
+      swsHistoryPages(preview,'preview') + swsHistoryEvents(preview.events) +
+      (preview.total ? '<form data-history-confirm><label class="check-field"><input type="checkbox" name="confirmed" required> Ich habe die Zuordnung zur angezeigten Patientenakte und den gesamten Umfang geprüft und bestätige die Übernahme.</label>' +
+        '<div class="actions"><button class="btn primary" type="submit">Gesamten Verlauf übernehmen</button></div></form>' : '');
+  }
+  async function loadBatch(id,page) {
+    const data = await api(path + '/' + encodeURIComponent(id) + '?' + new URLSearchParams({page:String(page)}));
+    if (!screen.isConnected) return;
+    batch = id;
+    batchResult.innerHTML = '<h3>Übernommener Verlauf</h3><p>Übernommen am ' + esc(displayDate(data.recorded)) + '.</p>' + swsHistoryPages(data,'batch') + swsHistoryEvents(data.events);
+  }
+  if (fileForm) {
+    fileForm.elements.file.addEventListener('change',() => { preview = null; previewResult.replaceChildren(); showError(''); });
+    fileForm.addEventListener('submit',event => {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      const file = fileForm.elements.file.files[0];
+      if (!file) return showError('Wählen Sie eine Systemwechseldatei aus.');
+      if (file.size > 128 * 1024 * 1024) return showError('Die Datei darf höchstens 128 MiB groß sein.');
+      preview = null; previewResult.replaceChildren();
+      run(async () => {
+        const response = await fetch('/api' + path + '/preview?' + new URLSearchParams({name:file.name}),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Die Datei konnte nicht geprüft werden.');
+        if (screen.isConnected) { preview = data; renderPreview(); }
+      });
+    });
+  }
+  screen.addEventListener('click',event => {
+    const batchButton = event.target.closest('[data-history-batch]');
+    const pageButton = event.target.closest('[data-history-page]');
+    if (batchButton) return run(() => loadBatch(batchButton.dataset.historyBatch,1));
+    if (!pageButton) return;
+    const page = Number(pageButton.dataset.page);
+    if (pageButton.dataset.historyPage === 'batch' && batch) return run(() => loadBatch(batch,page));
+    if (pageButton.dataset.historyPage === 'preview' && preview) return run(async () => {
+      const data = await api(path + '/previews/' + encodeURIComponent(preview.id) + '?' + new URLSearchParams({page:String(page)}));
+      if (screen.isConnected) { preview = {...preview,...data}; renderPreview(); }
+    });
+  });
+  screen.addEventListener('submit',event => {
+    if (!event.target.matches('[data-history-confirm]')) return;
+    event.preventDefault(); event.stopPropagation();
+    if (!preview || !event.target.elements.confirmed.checked) return;
+    run(async () => {
+      const imported = await api(path,'POST',{draft:preview.id,token:preview.token,confirmed:true});
+      if (screen.isConnected) {
+        success('Der historische Verlauf wurde übernommen.');
+        go('patient/' + screen.dataset.patient + '/sws-history/' + imported.id);
+      }
+    });
+  });
+  if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1));
 }
 function toothSurfaceMap(tooth,surfaces,interactive = false,active='') {
   const place = toothSurfacePositions(tooth);
@@ -11485,6 +11604,8 @@ async function render() {
       if (swsSettings) setupSwsSettings(swsSettings);
       const swsPatients = root.querySelector('#sws-patients');
       if (swsPatients) setupSwsPatients(swsPatients);
+      const swsHistory = root.querySelector('[data-sws-history]');
+      if (swsHistory) setupSwsHistory(swsHistory);
       const chart = root.querySelector('[data-workspace-tooth]');
       if (chart) refreshToothWorkspace(chart);
     }

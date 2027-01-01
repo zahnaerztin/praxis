@@ -165,7 +165,13 @@ Unter **Einstellungen → Datenübernahme** kann die Praxisleitung eine Datei `S
 
 Die Übernahme umfasst Namen, Geburtsdatum und die abbildbaren Kontakt- und Adressangaben aus Dateien mit bis zu 25.000 Patienten und 128 MiB. Die Datei wird einmal eingelesen. Anschließend können Sie bis zu 75 Datensätze je Seite prüfen und übernehmen. Die Dublettenprüfung berücksichtigt alle Stammdaten der Datei. Für die Vorschau hält der Praxisserver die ausgewerteten Stammdaten im Arbeitsspeicher. Sie können die Vorschau verwerfen. Nach 30 Minuten ohne Nutzung, beim Abmelden oder nach einem Serverneustart verfällt sie. Bereits angelegte Akten bleiben erhalten.
 
-Versicherungsnachweise, Behandlungen, Rechnungen, Pläne und Anhänge bleiben im Altbestand. Übernommene Patienten erscheinen im nachstehenden Abgleich. Bei Nachlieferungen prüft der Server die Quell-Patientenkennung je Abrechnungs- und Stempelnummer.
+Übernommene Patienten erscheinen im nachstehenden Abgleich. Bei Nachlieferungen prüft der Server die Quell-Patientenkennung je Abrechnungs- und Stempelnummer.
+
+### Leistungen aus dem Altsystem in der Patientenakte ablegen
+
+Für Akten mit einer übernommenen SWS-Patientenkennung kann die Praxisleitung unter **Verlauf aus Altsystem** bis zu 2.500 historische Leistungssätze aus einem SWS-Export vorprüfen und bestätigen. Die Vorschau zeigt Leistungsdatum, ursprüngliche Bezeichnung, Zahnbezug und Bemerkungen. Der Server prüft die Patientenkennung und die Zuordnung zur Akte. Er erkennt bereits übernommene Leistungssätze in einer weiteren Datei. Das Behandlungsteam kann den bestätigten Verlauf später in der Akte und im internen Aktenexport einsehen. Die Originalzeilen bleiben in der geschützten Aktenfassung erhalten.
+
+Die Übernahme legt einen historischen Nachweis an. Abrechnungen, aktuelle Zahnbefunde, Versicherungsnachweise, Behandlungspläne und Anhänge werden in diesem Schritt nicht angelegt.
 
 Unter **Einstellungen → Datenübernahme** wählt die Praxisleitung den Prüfzeitraum. Die Übersicht summiert die übernommenen Patientenstammdaten, Altunterlagen und Altforderungen. Bei den Altforderungen wird der beim Import belegte Restbetrag berücksichtigt. Die letzten Importereignisse führen zur jeweiligen Akte oder zum Beleg.
 

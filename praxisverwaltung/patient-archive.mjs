@@ -20,6 +20,7 @@ const kinds = {
   hkpform:'Unterschriebene HKP-Patienteninformation',
   hkpstart:'Nachweis des HKP-Behandlungsbeginns',
   kfoplan:'Kieferorthopädischer Behandlungsplan',
+  swshistory:'Historischer SWS-Behandlungsverlauf',
 };
 const labels = {
   plannedStart:'Geplanter Behandlungsbeginn',kigEvidence:'KIG-Messwert oder Befundnachweis',
@@ -267,6 +268,13 @@ function overview(archive,files) {
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],
+    ['swshistory',data => valueHtml({
+      'Leistungen aus Altsystem':data.events.map(event => ({
+        'Leistungsdatum':event.date,'Bezeichnung im Altsystem':event.code,'Zahnangaben':event.teeth,
+        'Flächenangaben':event.surfaces,'Anzahl':event.quantity,'Bemerkungen':event.remarks,
+      })),
+      'Zeichensatz der Originalzeilen in Akte.json':data.encoding,
+    })],
   ]);
   const sections = archive.entries.map(entry => {
     const renderFields = fieldRenderers.get(entry.kind);

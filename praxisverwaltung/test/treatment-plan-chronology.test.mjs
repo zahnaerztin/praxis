@@ -62,8 +62,10 @@ test('treatment links use the event date of the exact plan revision, including c
   assert.ok(sources.plans.some(item => item.id === mkv && item.version === 1));
   assert.ok(!sources.plans.some(item => [draft,foreign].includes(item.id)));
   assert.deepEqual(sources.findings.filter(item => item.id === finding),[
-    {id:finding,version:2,title:'Fiktiver berichtigter Befund',tooth:'16',date:'2026-12-24',current:true},
-    {id:finding,version:1,title:'Fiktiver Befund',tooth:'16',date:'2026-12-02',current:false},
+    {id:finding,version:2,title:'Fiktiver berichtigter Befund',tooth:'16',date:'2026-12-24',current:true,
+      examinationTime:null,timestamp:'2026-12-31T12:00:00Z'},
+    {id:finding,version:1,title:'Fiktiver Befund',tooth:'16',date:'2026-12-02',current:false,
+      examinationTime:null,timestamp:'2026-12-31T12:00:00Z'},
   ]);
   const note = {patient:patient.id,title:'Fiktive Behandlung',body:'Fiktiv'};
   const create = (id,version,date,status=200) => req('records/note',{...note,date,treatmentPlan:{id,version}},status);

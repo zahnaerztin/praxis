@@ -1,5 +1,5 @@
 import { check, decimal, field, one } from './domain.mjs';
-import { bemaPartialBases,bemaPartialDeferredBases,bemaPartialPercentOptions,gozPartialBases } from './hkp-partial-codes.mjs';
+import { bemaPartialBases,bemaPartialDeferredBases,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn,gozPartialBases } from './hkp-partial-codes.mjs';
 const ancillary = new Set(['Labor','Material','Auslage']);
 
 /**
@@ -48,6 +48,7 @@ export function prepareContinuationFeeReview(invoice,input) {
       'Das Resthonorar übersteigt den geprüften vollen Betrag abzüglich der bereits berechneten Leistung.');
     let previousPercent = 100;
     let scope = 'Gebührenposition';
+    let metalBaseTryInConfirmed = false;
     if (completion === 'Vollständig') {
       check(fullAmount === previousAmount && remainingAmount === 0,
         'Für eine bereits vollständig abgerechnete Leistung ist kein Resthonorar anzusetzen.');
@@ -73,6 +74,11 @@ export function prepareContinuationFeeReview(invoice,input) {
         previousPercent = Number(one(String(value.previousPercent),['50','75'],'Geprüfter BEMA-Honorarstand'));
         check(bemaPartialPercentOptions(code,basis).includes(previousPercent),
           'Der geprüfte Honorarstand passt nicht zur BEMA-Teilleistung und ihrer Grundleistung.',409);
+        if (requiresBemaMetalBaseTryIn(code,basis,previousPercent)) {
+          check(value.metalBaseTryInConfirmed === true,
+            'Bestätigen Sie die tatsächlich erfolgte Einprobe der Metallbasis für die 75-%-Teilbewertung.',409);
+          metalBaseTryInConfirmed = true;
+        }
       } else check(false,'Für diese Teilleistungsart ist eine gesonderte fachliche Prüfung erforderlich.');
       // Auf einen Cent begrenzte Abweichung erkennt fehlerhafte Zuordnungen,
       // ohne eine verbindliche kaufmännische Rundung für die Abrechnung zu setzen.
@@ -86,7 +92,8 @@ export function prepareContinuationFeeReview(invoice,input) {
     return {sourceIndex:index,source:{type:item.type,code:item.code,partialBasis:item.partialBasis || '',
       tooth:item.tooth || '',date:item.date,quantity:item.quantity,fee:item.fee ?? null,factor:item.factor ?? null,
       description:item.description || '',amount:previousAmount,completion},
-      fullAmount,previousAmount,previousPercent,remainingAmount,reference,feeScope:scope};
+      fullAmount,previousAmount,previousPercent,remainingAmount,reference,feeScope:scope,
+      ...(metalBaseTryInConfirmed ? {metalBaseTryInConfirmed:true} : {})};
   });
   return {format:'praxiszimmer.hkp-resthonorar-pruefung.v1',patient:invoice.patient,
     invoice:{id:invoice.id,version:invoice.version,number:invoice.data.number},

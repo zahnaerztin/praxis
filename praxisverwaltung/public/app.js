@@ -7407,7 +7407,10 @@ async function hkpFeeReviewForm(id) {
         (bemaFraction(item) && (item.previousPercentNote || !item.previousPercentOptions.length) ?
           '<p>' + esc(item.previousPercentNote || 'Prüfen Sie den Honorarstand für diese Kombination gesondert.') + '</p>' : '') +
         input('remainingAmount','Geprüftes Resthonorar (€)',decimal(done ? 0 : saved?.remainingAmount),'text',true) +
-        area('reference','Nachweis und fachlicher Prüfvermerk',saved?.reference)) + '</fieldset>';
+        area('reference','Nachweis und fachlicher Prüfvermerk',saved?.reference)) +
+      (item.metalBaseTryInPercent ? '<div data-fee-metal-base="' + esc(item.metalBaseTryInPercent) + '">' +
+        boolField('metalBaseTryInConfirmed','Die Einprobe der Metallbasis ist für diese Position belegt.',
+          saved?.metalBaseTryInConfirmed === true) + '</div>' : '') + '</fieldset>';
   }).join('');
   modal(previous ? 'Resthonorar-Prüfung berichtigen' : 'Resthonorare fachlich prüfen',
     '<p>Teilrechnung ' + esc(record.origin.number) + ' · Ursprungsfassung ' + esc(record.origin.version) +
@@ -7430,6 +7433,16 @@ async function hkpFeeReviewForm(id) {
   if (positions.some(({item}) => bemaFraction(item) && !item.previousPercentOptions.length)) {
     form.querySelector('button[type="submit"]').disabled = true;
   }
+  form.querySelectorAll('[data-fee-metal-base]').forEach(group => {
+    const percent = group.closest('fieldset').querySelector('[name="previousPercent"]');
+    const sync = () => {
+      const required = percent.value === group.dataset.feeMetalBase;
+      setFormGroup(group,required);
+      group.querySelector('input').required = required;
+    };
+    percent.addEventListener('change',sync);
+    sync();
+  });
   form.querySelectorAll('[data-fee-reviewed-in-full]').forEach(row => {
     row.querySelector('[name="fullAmount"]').readOnly = true;
     row.querySelector('[name="remainingAmount"]').readOnly = true;
@@ -7449,7 +7462,8 @@ async function hkpFeeReviewDetails(id,reviewId) {
       ['Fachlicher Prüfvermerk',d.note],['Berichtigungsgrund',d.correction]]) +
     table(['Ausgangsposition','Bereits berechnet','Geprüftes volles Honorar','Geprüfter Rest','Nachweis'],d.positions.map(position => [
       [position.source.type,position.source.code,position.source.tooth].filter(Boolean).join(' · '),money(position.previousAmount),
-      money(position.fullAmount),money(position.remainingAmount),position.reference].map(esc))) +
+      money(position.fullAmount),money(position.remainingAmount),
+      position.reference + (position.metalBaseTryInConfirmed ? ' · Einprobe der Metallbasis bestätigt' : '')].map(esc))) +
     '<p>Diese Dokumentation ist keine Rechnung und keine Freigabe.</p>');
 }
 

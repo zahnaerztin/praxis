@@ -24,14 +24,21 @@ export function bemaPartialPercentOptions(code,basis) {
   if (code === '99C') return [75];
   return [50,75];
 }
+
+// Die erhöhte Teilbewertung bei 99b für Metallbasis-Leistungen setzt die
+// tatsächlich erfolgte Einprobe voraus; die Auswahl allein belegt sie nicht.
+export function requiresBemaMetalBaseTryIn(code,basis,percent) {
+  return String(code || '').toUpperCase() === '99B' &&
+    /^(?:98E|98G|98H\/1|98H\/2)$/.test(String(basis || '').toUpperCase()) && Number(percent) === 75;
+}
 export function bemaPartialPercentNote(code,basis) {
   const partial = String(code || '').toUpperCase();
   const base = String(basis || '').toUpperCase();
   if (bemaPartialDeferredBases[partial]?.includes(base)) {
     return 'Prüfen Sie die Interimsversorgung und die Abgrenzung zu BEMA 98g für diese Position gesondert.';
   }
-  if (partial === '99B' && /^(?:98E|98G|98H\/[12])$/.test(base)) {
-    return 'Dokumentieren Sie bei einem Honorarstand von 75 % die Einprobe der Metallbasis im Prüfvermerk.';
+  if (requiresBemaMetalBaseTryIn(partial,base,75)) {
+    return 'Für 75 % gehört der Nachweis der Metallbasis-Einprobe in den Prüfvermerk.';
   }
   return '';
 }

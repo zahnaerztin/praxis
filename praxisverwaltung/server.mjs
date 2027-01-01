@@ -37,7 +37,7 @@ import { berlinInstant } from './berlin-time.mjs';
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
 import { estimateHkpSubsidy,hkpSubsidyRateChoices } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
-import { bemaPartialPercentNote,bemaPartialPercentOptions } from './hkp-partial-codes.mjs';
+import { bemaPartialPercentNote,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
 import { renderHkpPatientForm } from './hkp-patient-form.mjs';
 import { renderHkpPatientSupplement } from './hkp-patient-supplement.mjs';
 import { calculatePartialSubsidy } from './hkp-partial-subsidy.mjs';
@@ -6210,10 +6210,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function verifyHkpFeeReviewAmounts(plan,positions) {
     const quantities = new Map();
     const sums = {BEMA:0,GOZ:0};
-    for (const {source,remainingAmount,previousPercent} of positions) {
+    for (const {source,remainingAmount,previousPercent,metalBaseTryInConfirmed} of positions) {
       if (source.type === 'BEMA' && source.completion === 'Teilleistung' && source.code.toUpperCase() !== '99A') {
         check(bemaPartialPercentOptions(source.code,source.partialBasis).includes(previousPercent),
           'Der erfasste BEMA-Honorarstand passt nicht zur Teil- und Grundleistung. Prüfen Sie die Position erneut.',409);
+        check(!requiresBemaMetalBaseTryIn(source.code,source.partialBasis,previousPercent) || metalBaseTryInConfirmed === true,
+          'Bestätigen Sie die Einprobe der Metallbasis für den angesetzten Honorarstand.',409);
       }
       if (remainingAmount === 0) continue;
       check(source.completion === 'Teilleistung' && Object.hasOwn(sums,source.type),
@@ -6255,9 +6257,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return {...row,current:problem === null,problem};
     });
     audit(account.id,'hkp.fee-review.read',plan.id);
-    const items = snapshot.data.items.map(item => item.type === 'BEMA' && item.completion === 'Teilleistung' ?
-      {...item,previousPercentOptions:bemaPartialPercentOptions(item.code,item.partialBasis),
-        previousPercentNote:bemaPartialPercentNote(item.code,item.partialBasis)} : item);
+    const items = snapshot.data.items.map(item => {
+      if (item.type !== 'BEMA' || item.completion !== 'Teilleistung') return item;
+      const previousPercentOptions = bemaPartialPercentOptions(item.code,item.partialBasis);
+      return {...item,previousPercentOptions,previousPercentNote:bemaPartialPercentNote(item.code,item.partialBasis),
+        metalBaseTryInPercent:previousPercentOptions.find(percent =>
+          requiresBemaMetalBaseTryIn(item.code,item.partialBasis,percent)) ?? null};
+    });
     return {origin:{id:invoice.id,version:snapshot.version,number:snapshot.data.number,items},reviews};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/fee-review$/, clinicalRoles, async ({req,account,match}) => {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareContinuationFeeReview } from '../hkp-continuation-fees.mjs';
-import { bemaPartialBases,bemaPartialPercentOptions } from '../hkp-partial-codes.mjs';
+import { bemaPartialBases,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn } from '../hkp-partial-codes.mjs';
 
 const invoice = {id:'invoice-1',kind:'invoice',patient:'patient-1',version:3,data:{status:'Freigegeben',number:'2026-001',
   hkpBilling:{plan:'plan-1',planVersion:4,partialReview:{id:'review-1',version:1}},items:[
@@ -63,11 +63,11 @@ test('a previously billed BEMA 99a is documented with zero remainder without blo
 });
 
 test('BEMA 99b and 99c honour the verified fee share, keeping 98f as a documented clarification', () => {
-  const evaluate = (code,basis,percent) => {
+  const evaluate = (code,basis,percent,metalBaseTryInConfirmed) => {
     const item = {type:'BEMA',code,partialBasis:basis,tooth:'OK',date:'2026-06-01',quantity:100,
       amount:percent * 100,completion:'Teilleistung'};
     return prepareContinuationFeeReview({...invoice,data:{...invoice.data,items:[item]}},{confirmed:true,note:'Fachlich geprüft',
-      positions:[{sourceIndex:0,fullAmount:'100',previousPercent:String(percent),remainingAmount:String(100-percent),
+      positions:[{sourceIndex:0,fullAmount:'100',previousPercent:String(percent),remainingAmount:String(100-percent),metalBaseTryInConfirmed,
         reference:'Ausgangsposition und Behandlungsstand geprüft'}]});
   };
   for (const basis of ['96A','96B','96C','97A','97B']) {
@@ -81,7 +81,16 @@ test('BEMA 99b and 99c honour the verified fee share, keeping 98f as a documente
   for (const basis of ['98E','98G','98H/1','98H/2']) {
     assert.deepEqual(bemaPartialPercentOptions('99b',basis),[50,75]);
     assert.equal(evaluate('99b',basis,50).remainingTotal,5000);
-    assert.equal(evaluate('99b',basis,75).remainingTotal,2500);
+    assert.throws(() => evaluate('99b',basis,75),/Einprobe der Metallbasis/);
+    assert.throws(() => evaluate('99b',basis,75,false),/Einprobe der Metallbasis/);
+    assert.throws(() => evaluate('99b',basis,75,'true'),/Einprobe der Metallbasis/);
+    const confirmed = evaluate('99b',basis,75,true);
+    assert.equal(confirmed.remainingTotal,2500);
+    assert.equal(confirmed.positions[0].metalBaseTryInConfirmed,true);
+    assert.equal(requiresBemaMetalBaseTryIn('99b',basis,'75'),true);
+    assert.equal(requiresBemaMetalBaseTryIn('99b',basis,50),false);
+    assert.equal(requiresBemaMetalBaseTryIn('99c',basis,75),false);
+    assert.equal(evaluate('99b',basis,50).positions[0].metalBaseTryInConfirmed,undefined);
     assert.deepEqual(bemaPartialPercentOptions('99c',basis),[75]);
     assert.throws(() => evaluate('99c',basis,50),/Honorarstand passt nicht/);
   }
@@ -101,6 +110,8 @@ test('BEMA 99b and 99c honour the verified fee share, keeping 98f as a documente
   assert.throws(() => bridge(50),/Honorarstand passt nicht/);
   assert.deepEqual(bemaPartialPercentOptions('99a','96a'),[]);
   assert.deepEqual(bemaPartialPercentOptions('99c','98f'),[]);
+  assert.equal(requiresBemaMetalBaseTryIn('99b','96a',75),false);
+  assert.equal(requiresBemaMetalBaseTryIn('99a','98e',75),false);
   assert.deepEqual(bemaPartialPercentOptions('unbekannt','96a'),[]);
   assert.equal(bemaPartialBases['99C'].includes('98F'),false);
   assert.throws(() => evaluate('99c','98f',75),/Interimsversorgung.*98g/);

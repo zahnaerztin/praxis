@@ -79,6 +79,7 @@ const labels = {
   fullAmount:'Geprüftes volles Honorar in Cent',previousAmount:'Bereits berechnetes Honorar in Cent',
   previousPercent:'Geprüfter bisheriger Honorarstand in Prozent',remainingAmount:'Geprüftes Resthonorar in Cent',
   remainingTotal:'Summe der geprüften Resthonorare in Cent',feeScope:'Gegenstand der Positionsprüfung',
+  metalBaseTryInConfirmed:'Einprobe der Metallbasis bestätigt',
   noticeDate:'Datum des Kassenbescheids',conditions:'Bewilligter Umfang oder Auflagen',
   caseBasis:'Bezugsfassung des Kassenfalls',document:'PDF-Nachweis',before:'Vorheriger Stand',corrects:'Berichtigte Fassung',
   visit:'Besuchsablauf',visitAppointment:'Terminbezug des Behandlungseintrags',stage:'Besuchsstand',

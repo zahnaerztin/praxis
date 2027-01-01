@@ -1800,7 +1800,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const fillingBenefits = all(`SELECT m.* FROM mkv_bema_links m JOIN records r ON r.id=m.agreement WHERE r.patient=? ORDER BY m.agreement,m.service`,patient.id);
     const fillingDocuments = all(`SELECT d.record,d.version,d.issued_at AS issuedAt,d.digest FROM mkv_documents d
       JOIN records r ON r.id=d.record WHERE r.patient=? ORDER BY d.record,d.version`,patient.id);
-    const labInvoices = all(`SELECT i.id,i.labor,i.receipt,i.revision,i.imported,i.payload,i.reviewed_at,i.review_note
+    const labInvoices = all(`SELECT i.id,i.labor,i.labor_version,i.receipt,i.revision,i.imported,i.payload,i.reviewed_at,i.review_note
       FROM lab_invoices i JOIN records r ON r.id=i.labor WHERE r.patient=? ORDER BY i.labor,i.receipt,i.revision`,patient.id)
       .map(entry => ({...publicLabInvoice(entry),download:'/api/lab-invoices/' + entry.id + '/download'}));
     const fillingInvoices = all(`SELECT m.* FROM mkv_invoices m JOIN records r ON r.id=m.agreement WHERE r.patient=? ORDER BY m.agreement`,patient.id);
@@ -3459,12 +3459,28 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function scanMetadata(input,patient,previous) {
     const date = imagingDate(input,patient);
     const contextId = field(input.contextId,'Zugehöriger Akteneintrag',36);
+    const rawVersion = input.contextVersion;
+    const hasVersion = rawVersion !== undefined && rawVersion !== null && rawVersion !== '';
+    const version = hasVersion && ['number','string'].includes(typeof rawVersion) && /^[1-9]\d*$/.test(String(rawVersion)) ?
+      Number(rawVersion) : null;
+    check(!hasVersion || Number.isSafeInteger(version) && version > 0,
+      'Die gewählte Bezugsfassung ist ungültig.',409,'scan_context_changed');
+    check(contextId || !hasVersion,'Wählen Sie einen zugehörigen Akteneintrag zur Bezugsfassung.',409,'scan_context_changed');
     let context = null;
     if (contextId) {
       const source = readRecord(contextId);
       check(source?.patient === patient.id && ['note','plan','parstatus','laborder'].includes(source.kind),
         'Wählen Sie einen zugehörigen Eintrag aus derselben Patientenakte.');
-      context = previous?.context?.id === source.id ? previous.context : {id:source.id,version:source.version,title:source.data.title};
+      const retained = previous?.context?.id === source.id && (!hasVersion || version === previous.context.version);
+      if (retained) {
+        check(previous.context.version == null || get('SELECT 1 FROM revisions WHERE record=? AND version=?',source.id,previous.context.version),
+          'Die bisherige Bezugsfassung ist nicht mehr verfügbar.',409,'scan_context_changed');
+        context = previous.context;
+      } else {
+        check(hasVersion && version === source.version,
+          'Der zugehörige Eintrag wurde geändert. Wählen Sie die aktuelle Fassung erneut.',409,'scan_context_changed');
+        context = {id:source.id,version:source.version,title:source.data.title};
+      }
     }
     return {title:field(input.title,'Scanbezeichnung',200,true),date,
       region:one(input.region,['Oberkiefer','Unterkiefer','Bissregistrierung','Einzelzahn oder Teilbereich','Gesamtmodell'],'Aufnahmebereich'),
@@ -3483,7 +3499,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       let form;
       try { form = await new Response(raw,{headers:{'Content-Type':mime}}).formData(); }
       catch { throw new Problem(400,'Das Scanformular konnte nicht gelesen werden.'); }
-      const allowed = ['title','date','region','origin','units','note','contextId','file'];
+      const allowed = ['title','date','region','origin','units','note','contextId','contextVersion','file'];
       check(Array.from(form.entries()).every(([key,value]) => allowed.includes(key) && form.getAll(key).length === 1 &&
         (key === 'file' || typeof value === 'string')),'Das Scanformular enthält ungültige oder doppelte Felder.');
       const file = form.get('file');
@@ -3491,15 +3507,24 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const filename = field(file.name,'Dateiname',200,true);
       check(/\.stl$/i.test(filename) && !/[\x00-\x1f\x7f/\\]/.test(filename),'Wählen Sie eine Datei mit der Endung .stl.');
       const input = Object.fromEntries(form);
-      scanMetadata(input,patient);
       const bytes = Buffer.from(await file.arrayBuffer());
       const digest = sha(bytes);
       const existing = get('SELECT record FROM scan_assets WHERE patient=? AND digest=?',patient.id,digest);
+      scanMetadata(input,patient,existing ? scanRecord(account,existing.record).data : null);
       const checked = existing ? null : await validateScan(bytes);
       return transaction(db,() => {
         activeMfaSession(account.id,sha(token));
-        if (existing) return {row:scanRecord(account,existing.record),existing:true};
-        const row = saveRecord('scan',patient.id,{...scanMetadata(input,readPatient(patient.id)),filename,size:file.size,...checked.info},account.id);
+        const duplicate = get('SELECT record FROM scan_assets WHERE patient=? AND digest=?',patient.id,digest);
+        const current = duplicate ? scanRecord(account,duplicate.record) : null;
+        const metadata = scanMetadata(input,readPatient(patient.id),current?.data);
+        if (current) {
+          const matches = ['title','date','region','origin','units','note','context'].every(key =>
+            JSON.stringify(metadata[key]) === JSON.stringify(current.data[key]));
+          if (!matches) throw Object.assign(new Problem(409,'Diese STL-Datei liegt bereits mit anderen Angaben in der Akte.',
+            'scan_metadata_conflict'),{scan:current.id});
+          return {row:current,existing:true};
+        }
+        const row = saveRecord('scan',patient.id,{...metadata,filename,size:file.size,...checked.info},account.id);
         run('INSERT INTO scan_assets VALUES (?,?,?,?)',row.id,patient.id,digest,checked.content);
         return {row,existing:false};
       });
@@ -3888,31 +3913,39 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return saved;
     });
   });
-  const labInvoiceFields = 'id,labor,receipt,revision,imported,payload,reviewed_at,review_note';
+  const labInvoiceFields = 'id,labor,labor_version,receipt,revision,imported,payload,reviewed_at,review_note';
   const publicLabInvoice = entry => ({...entry,payload:JSON.parse(entry.payload)});
   route('GET', /^\/api\/labor\/([0-9a-f-]+)\/invoices$/, clinicalRoles, ({ account,match }) => {
     const row = labOrder(account,match[1]);
     audit(account.id,'labor.invoices.read',row.id);
     return all('SELECT ' + labInvoiceFields + ' FROM lab_invoices WHERE labor=? ORDER BY receipt,revision DESC',row.id).map(publicLabInvoice);
   });
-  route('POST', /^\/api\/labor\/([0-9a-f-]+)\/invoices$/, clinicalRoles, async ({ req,account,match,url }) => {
+  route('POST', /^\/api\/labor\/([0-9a-f-]+)\/invoices$/, clinicalRoles, async ({ req,account,match,url,token }) => {
     const initial = labOrder(account,match[1]);
     check(initial.data.release,'Geben Sie den Laborauftrag zuerst frei.',409);
+    const rawVersion = url.searchParams.get('orderVersion');
+    const orderVersion = /^[1-9]\d*$/.test(rawVersion || '') ? Number(rawVersion) : null;
+    check(url.searchParams.getAll('orderVersion').length === 1 && Number.isSafeInteger(orderVersion) && orderVersion > 0,
+      'Wählen Sie die aktuelle Auftragsfassung erneut.',409,'labor_order_changed');
     check(req.headers['content-type']?.split(';')[0] === 'application/xml','Labor-XML-Datei erforderlich.',415);
     const bytes = await requestBytes(req,labInvoiceLimit);
     const data = await readLabInvoice(bytes);
     return transaction(db,() => {
+      activeMfaSession(account.id,sha(token));
       const row = labOrder(account,initial.id);
-      check(data.order === (row.data.release.digitalNumber || row.data.release.number),
-        'Die Auftragsnummer der Laborrechnung passt nicht zu diesem Auftrag.',422);
-      if (data.date < row.data.release.date) data.warnings.push('Das Lieferdatum liegt vor der Auftragsfreigabe.');
-      if (roomKey(data.laboratory) !== roomKey(row.data.lab.name)) data.warnings.push('Der Laborname weicht von der Auftragsfassung ab.');
+      check(row.patient === initial.patient,'Der Laborauftrag wurde geändert.',409,'labor_order_changed');
       const digest = sha(bytes);
       const duplicate = get('SELECT ' + labInvoiceFields + ' FROM lab_invoices WHERE digest=?',digest);
       if (duplicate) {
         check(duplicate.labor === row.id,'Diese Datei ist bereits einem anderen Auftrag zugeordnet.',409);
         return {...publicLabInvoice(duplicate),existing:true};
       }
+      check(row.version === orderVersion && row.data.release,
+        'Der Laborauftrag wurde zwischenzeitlich geändert. Sichten Sie die aktuelle Auftragsfassung vor dem Import.',409,'labor_order_changed');
+      check(data.order === (row.data.release.digitalNumber || row.data.release.number),
+        'Die Auftragsnummer der Laborrechnung passt nicht zu diesem Auftrag.',422);
+      if (data.date < row.data.release.date) data.warnings.push('Das Lieferdatum liegt vor der Auftragsfreigabe.');
+      if (roomKey(data.laboratory) !== roomKey(row.data.lab.name)) data.warnings.push('Der Laborname weicht von der Auftragsfassung ab.');
       const previous = get('SELECT ' + labInvoiceFields + ' FROM lab_invoices WHERE labor=? AND receipt=? ORDER BY revision DESC LIMIT 1',row.id,data.receipt);
       const payload = JSON.stringify(data);
       if (previous?.payload === payload) return {...publicLabInvoice(previous),existing:true};
@@ -3925,8 +3958,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           roomKey(former.laboratory) === roomKey(data.laboratory),'Der Aussteller stimmt nicht mit der bisherigen Fassung überein.',422);
       }
       const id = randomUUID();
-      run(`INSERT INTO lab_invoices (id,labor,receipt,revision,digest,actor,imported,payload,xml)
-        VALUES (?,?,?,?,?,?,?,?,?)`,id,row.id,data.receipt,(previous?.revision || 0)+1,digest,account.id,now(),payload,bytes);
+      run(`INSERT INTO lab_invoices (id,labor,labor_version,receipt,revision,digest,actor,imported,payload,xml)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`,id,row.id,orderVersion,data.receipt,(previous?.revision || 0)+1,digest,account.id,now(),payload,bytes);
       audit(account.id,previous ? 'labor.invoice.revise' : 'labor.invoice.import',id);
       return publicLabInvoice(get('SELECT ' + labInvoiceFields + ' FROM lab_invoices WHERE id=?',id));
     });
@@ -11301,7 +11334,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       throw new Problem(404,'Seite nicht gefunden.');
     } catch (error) {
       if (!(error instanceof Problem)) console.error(error.name, error.code);
-      if (!res.headersSent) json(res,error instanceof Problem ? {error:error.message,code:error.code} :
+      if (!res.headersSent) json(res,error instanceof Problem ? {error:error.message,code:error.code,scan:error.scan} :
         {error:'Interner Serverfehler.'},error.status || 500);
       else res.end();
     }

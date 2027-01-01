@@ -1647,39 +1647,95 @@ const imagingDateNotice = (patient,date) => date && date < patient.details.birth
 
 async function scanForm(patientId,id) {
   const context = clinicalRecordFormContext();
-  const scan = id ? await api('/records/' + id) : null;
+  let scan;
+  try { scan = id ? await api('/records/' + id) : null; }
+  catch (error) { if (context.canOpen()) throw error; return; }
   const owner = scan?.patient || patientId;
-  const [patient,records] = await Promise.all([api('/patients/' + owner),list(null,owner)]);
+  const loadSources = async () => (await list(null,owner)).filter(row => ['note','plan','parstatus','laborder'].includes(row.kind));
+  let patient,entries;
+  try { [patient,entries] = await Promise.all([api('/patients/' + owner),loadSources()]); }
+  catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
-  const entries = records.filter(row => ['note','plan','parstatus','laborder'].includes(row.kind));
   const d = scan?.data || {};
-  const linked = [['','Ohne Zuordnung'],...entries.map(row => [row.id,kindNames[row.kind] + ' · ' + row.data.title + ' · ' + displayDate(row.data.date)])];
+  const pinned = d.context ? d.context.id + ':' + (d.context.version || '') : '';
+  const choices = records => {
+    const options = [['','Ohne Zuordnung'],...records.map(row => [row.id + ':' + row.version,
+      kindNames[row.kind] + ' · ' + row.data.title + ' · ' + displayDate(row.data.date) + ' · Fassung ' + row.version])];
+    if (pinned && !options.some(([key]) => key === pinned)) options.push([pinned,
+      d.context.title + (d.context.version ? ' · zugeordnete Fassung ' + d.context.version : ' · Fassung nicht dokumentiert')]);
+    return options;
+  };
   const attach = '<label class="wide">STL-Datei bis 64 MiB<input name="file" type="file" accept=".stl,model/stl,application/octet-stream" required></label>';
   modal(id ? 'Scandaten berichtigen' : 'STL-Scan zur Akte hinzufügen',patientFormIdentity(patient) + imagingDateNotice(patient,d.date) + grid(
     input('title','Scanbezeichnung',d.title,'text',true) + input('date','Aufnahmedatum',d.date || state.today,'date',true) +
     select('region','Aufnahmebereich',scanRegions,d.region) + select('origin','Herkunft',scanOrigins,d.origin) +
-    select('units','Maßeinheit laut Scanquelle',scanUnits,d.units) + select('contextId','Zugehöriger Akteneintrag',linked,d.context?.id || '',false) +
+    select('units','Maßeinheit laut Scanquelle',scanUnits,d.units) + select('source','Zugehöriger Akteneintrag',choices(entries),pinned,false) +
+    '<div class="wide"><button type="button" class="btn quiet" data-scan-sources>Akteneinträge aktualisieren</button>' +
+    '<p role="status" aria-live="polite" data-scan-source-status hidden></p></div>' +
     area('note','Interne Anmerkungen',d.note,false) + (id ? area('correction','Grund der Berichtigung','') : attach)),
   id ? 'Berichtigung speichern' : 'Scan prüfen und speichern',async form => {
     context.checkView();
-    if (id) {
-      await api('/scans/' + id,'PUT',{...serialize(form),version:scan.version});
-      success('Scandaten berichtigt.');
-      if (context.onOriginalView(form)) await render();
-      return;
-    }
-    const formData = new FormData(form);
-    const file = formData.get('file');
-    if (!file?.size || file.size > 64*1024*1024) throw new Error('Wählen Sie eine STL-Datei bis 64 MiB.');
-    const response = await fetch('/api/patients/' + owner + '/scans',{method:'POST',body:formData});
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    success(result.existing ? 'Dieses Scan-Original liegt bereits in der Akte.' : 'STL-Scan gespeichert.');
-    if (context.onOriginalView(form)) return () => go('record/' + result.row.id);
+    const [contextId,contextVersion] = form.elements.source.value.split(':');
+    refresh.disabled = true;
+    try {
+      if (id) {
+        const {source,...fields} = serialize(form);
+        await api('/scans/' + id,'PUT',{...fields,version:scan.version,contextId,
+          ...(contextVersion ? {contextVersion:Number(contextVersion)} : {})});
+        success('Scandaten berichtigt.');
+        if (context.onOriginalView(form)) return () => render();
+        return;
+      }
+      const formData = new FormData(form);
+      const file = formData.get('file');
+      if (!file?.size || file.size > 64*1024*1024) throw new Error('Wählen Sie eine STL-Datei bis 64 MiB.');
+      formData.delete('source');
+      if (contextId) formData.set('contextId',contextId);
+      if (contextVersion) formData.set('contextVersion',contextVersion);
+      const response = await fetch('/api/patients/' + owner + '/scans',{method:'POST',body:formData});
+      const result = await response.json();
+      if (!response.ok) throw Object.assign(new Error(result.error),{code:result.code,scan:result.scan});
+      success(result.existing ? 'Dieses Scan-Original liegt bereits mit diesen Angaben in der Akte.' : 'STL-Scan gespeichert.');
+      if (context.onOriginalView(form)) return () => go('record/' + result.row.id);
+    } catch (error) {
+      if (error.code === 'scan_context_changed' && context.onOriginalView(form)) {
+        sourceStatus.textContent = 'Aktualisieren Sie die Akteneinträge und prüfen Sie die Fassung. Ihre Eingaben bleiben im Formular.';
+        sourceStatus.hidden = false;
+      } else if (error.code === 'scan_metadata_conflict' && error.scan && context.onOriginalView(form)) {
+        sourceStatus.innerHTML = link('Vorhandenen Scan öffnen','record/' + error.scan,'file','quiet');
+        sourceStatus.hidden = false;
+      }
+      throw error;
+    } finally { refresh.disabled = false; }
   });
-  const date = dialog.querySelector('form').elements.date;
+  const form = dialog.querySelector('form');
+  const refresh = form.querySelector('[data-scan-sources]');
+  const sourceStatus = form.querySelector('[data-scan-source-status]');
+  const submit = form.querySelector('button[type="submit"]');
+  const date = form.elements.date;
   date.min = patient.details.birth;
   date.max = state.today;
+  refresh.addEventListener('click',async () => {
+    refresh.disabled = true;
+    submit.disabled = true;
+    sourceStatus.hidden = false;
+    sourceStatus.textContent = 'Akteneinträge werden geladen …';
+    try {
+      context.checkView();
+      const options = choices(await loadSources());
+      if (!context.onOriginalView(form)) return;
+      const source = form.elements.source;
+      const selected = source.value;
+      const stale = !options.some(([key]) => key === selected);
+      if (stale) options.push([selected,source.selectedOptions[0].textContent + ' · vorherige Auswahl']);
+      source.replaceChildren(...options.map(([value,label]) => new Option(label,value,false,value === selected)));
+      form.querySelector('.form-error').hidden = true;
+      sourceStatus.textContent = stale ? 'Die zuvor ausgewählte Fassung ist nicht mehr aktuell. Wählen Sie die passende aktuelle Fassung.' :
+        'Die Akteneinträge wurden aktualisiert.';
+    } catch (error) {
+      if (form.isConnected) sourceStatus.textContent = error.message;
+    } finally { refresh.disabled = false; submit.disabled = false; }
+  });
 }
 function radiographListing(rows,patient) {
   const groups = new Map();
@@ -2347,7 +2403,7 @@ function labInvoicesPanel(id,invoices) {
     seen.add(entry.receipt);
     const actions = '<a class="btn" href="/api/lab-invoices/' + entry.id + '/download">Original-XML herunterladen</a>' +
       (!state.recovery && latest ? button('Korrektur importieren','lab-xml:' + id + ':' + entry.id,'file') +
-        (entry.reviewed_at ? '' : button('Originalbeleg abgleichen','lab-review:' + entry.id,'check','primary')) : '');
+        (entry.reviewed_at ? '' : button('Originalbeleg abgleichen','lab-review:' + id + ':' + entry.id,'check','primary')) : '');
     const reviewState = latest ? (entry.reviewed_at ? 'Geprüft' : 'Zu prüfen') :
       (entry.reviewed_at ? 'Ersetzt · zuvor geprüft' : 'Durch neuere Fassung ersetzt');
     const notices = data.warnings.length ? '<ul>' + data.warnings.map(value => '<li>' + esc(value) + '</li>').join('') + '</ul>' : '';
@@ -2358,30 +2414,104 @@ function labInvoicesPanel(id,invoices) {
     return '<details class="qm-review"><summary>' + esc(entry.receipt) + ' · Version ' + entry.revision +
       ' · ' + esc(money(data.gross)) + ' · ' + esc(reviewState) + '</summary>' +
       detailList([['Labor',data.laboratory],['Herstellungsort',data.manufacturingPlace],['Lieferdatum',displayDate(data.date)],
+        ['Beim Import gesichtete Auftragsfassung',entry.labor_version ? 'Fassung ' + entry.labor_version : 'Für diesen älteren Beleg nicht dokumentiert'],
         ['Netto',money(data.net)],['Steuer',money(data.tax)],['Brutto',money(data.gross)],
         ...(entry.reviewed_at ? [['Geprüft am',timestamp(entry.reviewed_at)],['Prüfvermerk',entry.review_note]] : [])]) +
-      '<div class="panel-copy">' + notices + groups + '<div class="actions">' + actions + '</div></div></details>';
+      '<div class="panel-copy">' + (entry.labor_version ? button('Gesichtete Auftragsfassung ansehen',
+        'history:' + id + ':' + entry.labor_version,'clock','quiet') : '') + notices + groups + '<div class="actions">' + actions + '</div></div></details>';
   }).join('');
   return panel('Elektronische Laborrechnungen',items || empty('Noch keine Labor-XML-Datei zugeordnet.'),
     state.recovery ? '' : button('Labor-XML importieren','lab-xml:' + id,'file'));
 }
-function labInvoiceImport(id,replacement) {
+async function labInvoiceImport(id,replacement) {
+  const context = clinicalRecordFormContext();
+  let row,patient,invoice;
+  try {
+    row = await api('/records/' + id);
+    const [person,invoices] = await Promise.all([api('/patients/' + row.patient),
+      replacement ? api('/labor/' + id + '/invoices') : []]);
+    patient = person;
+    invoice = replacement ? invoices.find(entry => entry.id === replacement) : null;
+    if (!context.canOpen()) return;
+    if (replacement && !invoice) throw new Error('Die zu ersetzende Laborrechnung wurde nicht gefunden.');
+  } catch (error) { if (context.canOpen()) throw error; return; }
+  const orderDetails = order => '<h3>Gesichteter Laborauftrag · Fassung ' + esc(order.version) + '</h3>' +
+    detailList([['Titel',order.data.title],['Labor',order.data.lab.name],['Status',order.data.status],
+      ['Auftragsdatum',displayDate(order.data.date)]]) + labDescription(order.data);
+  let needsRefresh = false;
   modal(replacement ? 'Korrigierte Laborrechnung importieren' : 'Laborrechnung importieren',
+    patientFormIdentity(patient) + '<div data-lab-invoice-order>' + orderDetails(row) + '</div>' +
+    (invoice ? '<p>Zu ersetzender Beleg: ' + esc(invoice.receipt) + ' · Version ' + esc(invoice.revision) + '</p>' : '') +
+    '<p role="status" aria-live="polite" data-lab-invoice-status hidden></p>' +
+    '<button type="button" class="btn quiet" data-lab-invoice-refresh hidden>Auftrag erneut sichten</button>' +
     '<label>Labor-XML in Version 4.5<input type="file" name="xml" accept=".xml,application/xml,text/xml" required></label>',
     'XML importieren',async form => {
+      context.checkView();
+      if (needsRefresh) throw new Error('Bitte sichten Sie zuerst die aktuelle Auftragsfassung.');
       const file = form.elements.xml.files[0];
       if (!file?.size || file.size > 256*1024) throw new Error('Wählen Sie eine Labor-XML-Datei bis 256 KiB.');
-      const entry = await api('/labor/' + id + '/invoices' + (replacement ? '?replace=' + replacement : ''),'POST',file);
-      success(entry.existing ? 'Diese Belegfassung ist bereits erfasst.' : 'Laborrechnung zur Prüfung gespeichert.');
-      await render();
+      refresh.disabled = true;
+      try {
+        const query = new URLSearchParams({orderVersion:String(row.version)});
+        if (replacement) query.set('replace',replacement);
+        const entry = await api('/labor/' + id + '/invoices?' + query,'POST',file);
+        success(entry.existing ? 'Diese Belegfassung ist bereits erfasst; ihre ursprüngliche Auftragszuordnung bleibt bestehen.' : 'Laborrechnung zur Prüfung gespeichert.');
+        if (context.onOriginalView(form)) return () => render();
+      } catch (error) {
+        if (error.code === 'labor_order_changed' && context.onOriginalView(form)) {
+          needsRefresh = true;
+          refresh.hidden = false;
+          notice.hidden = false;
+          notice.textContent = 'Der Auftrag wurde geändert. Sichten Sie die aktuelle Fassung und starten Sie den Import danach erneut. Die ausgewählte Datei bleibt erhalten.';
+        }
+        throw error;
+      } finally { refresh.disabled = false; }
     });
+  const form = dialog.querySelector('form');
+  const refresh = form.querySelector('[data-lab-invoice-refresh]');
+  const notice = form.querySelector('[data-lab-invoice-status]');
+  const submit = form.querySelector('button[type="submit"]');
+  refresh.addEventListener('click',async () => {
+    refresh.disabled = true;
+    submit.disabled = true;
+    try {
+      context.checkView();
+      const current = await api('/records/' + id);
+      if (!context.onOriginalView(form)) return;
+      if (current.patient !== row.patient) throw new Error('Die Patientenakte des Auftrags hat sich geändert.');
+      row = current;
+      form.querySelector('[data-lab-invoice-order]').innerHTML = orderDetails(row);
+      form.querySelector('.form-error').hidden = true;
+      needsRefresh = false;
+      refresh.hidden = true;
+      notice.hidden = false;
+      notice.textContent = 'Aktuelle Auftragsfassung geladen. Prüfen Sie die Angaben und starten Sie den Import erneut.';
+    } catch (error) {
+      if (form.isConnected) { notice.hidden = false; notice.textContent = error.message; }
+    } finally { refresh.disabled = false; submit.disabled = false; }
+  });
 }
-function labInvoiceReview(id) {
-  modal('Originalbeleg abgleichen',boolField('confirm','Ich habe die XML-Daten mit dem Originalbeleg abgeglichen.') +
+async function labInvoiceReview(orderId,id) {
+  const context = clinicalRecordFormContext();
+  let row,patient,invoice;
+  try {
+    row = await api('/records/' + orderId);
+    const [person,invoices] = await Promise.all([api('/patients/' + row.patient),api('/labor/' + orderId + '/invoices')]);
+    patient = person;
+    invoice = invoices.find(entry => entry.id === id);
+    if (!context.canOpen()) return;
+    if (!invoice) throw new Error('Die Laborrechnung wurde nicht gefunden.');
+  } catch (error) { if (context.canOpen()) throw error; return; }
+  modal('Originalbeleg abgleichen',patientFormIdentity(patient) +
+    '<p>Laborauftrag: ' + esc(row.data.title) + ' · Fassung ' + esc(row.version) + '</p>' +
+    '<p>Beleg: ' + esc(invoice.receipt) + ' · Version ' + esc(invoice.revision) + '</p>' +
+    '<p>Beim Import gesichtete Auftragsfassung: ' + esc(invoice.labor_version ? 'Fassung ' + invoice.labor_version : 'Für diesen älteren Beleg nicht dokumentiert') + '.</p>' +
+    boolField('confirm','Ich habe die XML-Daten mit dem Originalbeleg abgeglichen.') +
     area('note','Prüfvermerk bei Abweichungen','',false),'Prüfung speichern',async form => {
+      context.checkView();
       await api('/lab-invoices/' + id + '/review','POST',{...serialize(form),confirm:form.elements.confirm.checked});
       success('Prüfung dokumentiert.');
-      await render();
+      if (context.onOriginalView(form)) return () => render();
     });
 }
 const paymentMethods = ['Überweisung','Bar','Karte','Sonstiges'];
@@ -11998,8 +12128,8 @@ async function runAction(action, target) {
       } finally { target.disabled = false; }
       break;
     }
-    case 'lab-xml': labInvoiceImport(a,b); break;
-    case 'lab-review': labInvoiceReview(a); break;
+    case 'lab-xml': await labInvoiceImport(a,b); break;
+    case 'lab-review': await labInvoiceReview(a,b); break;
     case 'adopt-practice': await adoptPracticeTemplates(a,b,target); break;
     case 'message-reply': messageReply(a); break;
     case 'message-work': await messageWorkForm(a); break;

@@ -687,21 +687,16 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE TABLE IF NOT EXISTS lab_invoices (
       id TEXT PRIMARY KEY, labor TEXT NOT NULL REFERENCES records(id),
+      labor_version INTEGER CHECK(labor_version IS NULL OR labor_version>0),
       receipt TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL UNIQUE,
       actor TEXT NOT NULL REFERENCES accounts(id), imported TEXT NOT NULL,
       payload TEXT NOT NULL, xml BLOB NOT NULL,
       reviewed_at TEXT, reviewer TEXT REFERENCES accounts(id), review_note TEXT,
-      UNIQUE(labor,receipt,revision),
+      UNIQUE(labor,receipt,revision), FOREIGN KEY(labor,labor_version) REFERENCES revisions(record,version),
       CHECK((reviewed_at IS NULL)=(reviewer IS NULL) AND (reviewed_at IS NULL)=(review_note IS NULL))
     ) STRICT;
     CREATE TRIGGER IF NOT EXISTS lab_invoice_no_delete BEFORE DELETE ON lab_invoices
       BEGIN SELECT RAISE(ABORT,'lab invoice is append-only'); END;
-    CREATE TRIGGER IF NOT EXISTS lab_invoice_preserve BEFORE UPDATE ON lab_invoices
-      WHEN OLD.reviewed_at IS NOT NULL OR NEW.reviewed_at IS NULL OR
-        OLD.id IS NOT NEW.id OR OLD.labor IS NOT NEW.labor OR OLD.receipt IS NOT NEW.receipt OR
-        OLD.revision IS NOT NEW.revision OR OLD.digest IS NOT NEW.digest OR OLD.actor IS NOT NEW.actor OR
-        OLD.imported IS NOT NEW.imported OR OLD.payload IS NOT NEW.payload OR OLD.xml IS NOT NEW.xml
-      BEGIN SELECT RAISE(ABORT,'lab invoice data is immutable'); END;
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS website_callbacks (
       id TEXT PRIMARY KEY, created TEXT NOT NULL, updated TEXT NOT NULL,
@@ -894,6 +889,33 @@ export function openDatabase(path) {
         THEN substr(xml,instr(xml,' nachrichtentyp="')+length(' nachrichtentyp="'),3) END) VIRTUAL;`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS ebz_exports_plan_type ON ebz_exports(plan,message_type)');
+  if (!db.prepare('PRAGMA table_info(lab_invoices)').all().some(column => column.name === 'labor_version')) {
+    transaction(db,() => {
+      db.exec(`CREATE TABLE lab_invoices_new (
+        id TEXT PRIMARY KEY, labor TEXT NOT NULL REFERENCES records(id),
+        labor_version INTEGER CHECK(labor_version IS NULL OR labor_version>0),
+        receipt TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL UNIQUE,
+        actor TEXT NOT NULL REFERENCES accounts(id), imported TEXT NOT NULL,
+        payload TEXT NOT NULL, xml BLOB NOT NULL,
+        reviewed_at TEXT, reviewer TEXT REFERENCES accounts(id), review_note TEXT,
+        UNIQUE(labor,receipt,revision), FOREIGN KEY(labor,labor_version) REFERENCES revisions(record,version),
+        CHECK((reviewed_at IS NULL)=(reviewer IS NULL) AND (reviewed_at IS NULL)=(review_note IS NULL))
+      ) STRICT;
+      INSERT INTO lab_invoices_new (id,labor,receipt,revision,digest,actor,imported,payload,xml,reviewed_at,reviewer,review_note)
+        SELECT id,labor,receipt,revision,digest,actor,imported,payload,xml,reviewed_at,reviewer,review_note FROM lab_invoices;
+      DROP TABLE lab_invoices;
+      ALTER TABLE lab_invoices_new RENAME TO lab_invoices;`);
+      if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Ungültige Laborrechnung nach Schemaänderung.');
+    });
+  }
+  db.exec(`CREATE TRIGGER IF NOT EXISTS lab_invoice_no_delete BEFORE DELETE ON lab_invoices
+      BEGIN SELECT RAISE(ABORT,'lab invoice is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS lab_invoice_preserve BEFORE UPDATE ON lab_invoices
+      WHEN OLD.reviewed_at IS NOT NULL OR NEW.reviewed_at IS NULL OR
+        OLD.id IS NOT NEW.id OR OLD.labor IS NOT NEW.labor OR OLD.labor_version IS NOT NEW.labor_version OR OLD.receipt IS NOT NEW.receipt OR
+        OLD.revision IS NOT NEW.revision OR OLD.digest IS NOT NEW.digest OR OLD.actor IS NOT NEW.actor OR
+        OLD.imported IS NOT NEW.imported OR OLD.payload IS NOT NEW.payload OR OLD.xml IS NOT NEW.xml
+      BEGIN SELECT RAISE(ABORT,'lab invoice data is immutable'); END;`);
   if (!db.prepare('PRAGMA table_info(visit_anamnesis_requests)').all().some(column => column.name === 'linked_appointment_version')) {
     transaction(db,() => {
       db.exec(`CREATE TABLE visit_anamnesis_requests_new (

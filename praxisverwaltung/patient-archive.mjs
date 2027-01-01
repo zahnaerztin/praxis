@@ -318,6 +318,16 @@ function overview(archive,files) {
     return valueHtml(fields,'note') + '<dl><dt>Behandlungsbesuch</dt><dd>' +
       revisionReference(id,version,'Zugeordnete Terminfassung ' + version) + '</dd></dl>';
   }
+  function scanFields(data) {
+    const {context,...fields} = data;
+    if (!context?.id) return valueHtml(data,'scan');
+    const label = context.title || 'Zugehöriger Akteneintrag';
+    const reference = Number.isSafeInteger(context.version) && context.version > 0 ?
+      revisionReference(context.id,context.version,label + ' · Fassung ' + context.version) :
+      (entries.has(context.id) ? '<a href="#eintrag-' + escape(context.id) + '">' + escape(label) +
+        '</a> · Fassung nicht dokumentiert' : escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
+    return valueHtml(fields,'scan') + '<dl><dt>Zugehöriger Akteneintrag</dt><dd>' + reference + '</dd></dl>';
+  }
   function periodontalFields(data) {
     const {baselineId,baselineVersion,caseId,...fields} = data;
     const unknownVersion = (id,label) => entries.has(id) ?
@@ -340,6 +350,15 @@ function overview(archive,files) {
       '<li>' + valueHtml(event,'laborder') + (document ? '<p>' + revisionReference(document.id,document.version || 1,
         document.title + (document.version ? ' · Fassung ' + document.version : ' · PDF-Original')) + '</p>' : '') +
       '</li>').join('') + '</ol>' : '');
+  }
+  function labInvoiceFields(invoices) {
+    return '<ol>' + invoices.map(({labor,labor_version,...fields}) => {
+      const source = Number.isSafeInteger(labor_version) && labor_version > 0 ?
+        revisionReference(labor,labor_version,'Laborauftrag · Fassung ' + labor_version) :
+        (entries.has(labor) ? '<a href="#eintrag-' + escape(labor) + '">Laborauftrag öffnen</a> · Fassung nicht dokumentiert' :
+          'Laborauftrag · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
+      return '<li>' + valueHtml(fields) + '<dl><dt>Zugeordneter Laborauftrag</dt><dd>' + source + '</dd></dl></li>';
+    }).join('') + '</ol>';
   }
   function patientInformationFields(data) {
     const {consent,consentVersion,psiSource,...fields} = data;
@@ -455,7 +474,7 @@ function overview(archive,files) {
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
-    ['parstatus',periodontalFields],
+    ['parstatus',periodontalFields],['scan',scanFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],
     ['swshistory',data => valueHtml({
@@ -504,7 +523,9 @@ function overview(archive,files) {
   const metadata = Object.entries(additional).filter(([key]) => archive[key]?.length).map(([key,label]) =>
     '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' +
     (key === 'visitAnamnesisRequests' ? visitAnamnesisFields(archive[key]) : key === 'psiInlineHandoffCorrections' ?
-      psiInlineHandoffCorrectionFields(archive[key]) : key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) : valueHtml(archive[key])) + '</details>').join('');
+      psiInlineHandoffCorrectionFields(archive[key]) : key === 'labInvoices' ? labInvoiceFields(archive[key]) :
+        key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) :
+        valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +
     'h2{margin-top:2rem}article{border-top:1px solid #bac9cc;padding:.6rem 0}details{padding:.35rem 0}summary{cursor:pointer}' +

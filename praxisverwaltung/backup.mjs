@@ -52,6 +52,14 @@ function summary(db) {
             AND coalesce(json_extract(prior.data,'$.psiHandoff.date'),'')<>'') LIMIT 1`).get();
     assert(!invalid,'Eine Berichtigung eines älteren PSI-Übergabevermerks verweist nicht auf den ursprünglichen Nachweis und die zugehörige PSI-Fassung.');
   }
+  if (tables.has('lab_invoices') && db.prepare('PRAGMA table_info(lab_invoices)').all().some(column => column.name === 'labor_version')) {
+    const invalid = db.prepare(`SELECT i.id FROM lab_invoices i
+      LEFT JOIN records r ON r.id=i.labor
+      LEFT JOIN revisions v ON v.record=i.labor AND v.version=i.labor_version
+      WHERE r.kind IS NOT 'laborder' OR (i.labor_version IS NOT NULL AND
+        (typeof(i.labor_version)<>'integer' OR i.labor_version<1 OR v.record IS NULL)) LIMIT 1`).get();
+    assert(!invalid,'Eine Laborrechnung verweist nicht auf eine vorhandene Laborauftragsfassung.');
+  }
   if (tables.has('migration_reviews')) {
     const auditEntry = db.prepare('SELECT action,target,timestamp FROM audits WHERE id=?');
     const patientEntry = db.prepare('SELECT 1 FROM patients WHERE id=?');

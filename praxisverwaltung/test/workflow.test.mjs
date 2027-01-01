@@ -719,6 +719,8 @@ test('official laboratory XML links by digital order number and preserves review
   assert.match(dan,/^471199-[A-F0-9]{16}-ZE-LA\d{9}-1-\d$/);
   assert.notEqual(dan,unrelated.data.release.digitalNumber);
   const path = 'labor/' + work.id + '/invoices';
+  const atVersion = (order,replace) => 'labor/' + order.id + '/invoices?orderVersion=' + order.version +
+    (replace ? '&replace=' + replace : '');
   const xml = ({number=dan,net=1000,unit=net,receipt='LAB-123',lab='Fiktives Labor',code='0010',extra='' } = {}) => {
     const tax = Math.round(net*0.07);
     return Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>
@@ -733,20 +735,33 @@ test('official laboratory XML links by digital order number and preserves review
   await assert.rejects(readLabInvoice(xml({code:'9999'})),/offiziellen Schema/);
   await assert.rejects(readLabInvoice(xml({extra:'Unbekannt="1"'})),/offiziellen Schema/);
   const original = xml();
-  await req(path,{cookie:admin,bytes:Buffer.from('<!DOCTYPE Laborabrechnung>' + original.toString().split('\n').slice(1).join('\n')),status:400});
-  await req(path,{cookie:admin,bytes:Buffer.from(original.toString().replace('Gesamtbetrag_brutto="1070"','Gesamtbetrag_brutto="1071"')),status:422});
-  await req('labor/' + unrelated.id + '/invoices',{cookie:admin,bytes:original,status:422});
-  const imported = (await req(path,{cookie:admin,bytes:original})).data;
+  await req(atVersion(work),{cookie:admin,bytes:Buffer.from('<!DOCTYPE Laborabrechnung>' + original.toString().split('\n').slice(1).join('\n')),status:400});
+  await req(atVersion(work),{cookie:admin,bytes:Buffer.from(original.toString().replace('Gesamtbetrag_brutto="1070"','Gesamtbetrag_brutto="1071"')),status:422});
+  await req(atVersion(unrelated),{cookie:admin,bytes:original,status:422});
+  const dispatched = (await req('labor/' + work.id + '/action',{cookie:admin,body:{version:work.version,action:'dispatch',
+    date:today,channel:'Laborbote oder Kurier'}})).data;
+  const stale = (await req(atVersion(work),{cookie:admin,bytes:original,status:409})).data;
+  assert.equal(stale.code,'labor_order_changed');
+  assert.deepEqual((await req(path,{cookie:admin})).data,[]);
+  const imported = (await req(atVersion(dispatched),{cookie:admin,bytes:original})).data;
+  assert.equal(imported.labor_version,dispatched.version);
   assert.equal(imported.payload.gross,1070);
   assert.equal(imported.payload.groups[0].positions[0].code,'0010');
   assert.deepEqual(imported.payload.warnings,[]);
-  assert.equal((await req(path,{cookie:admin,bytes:original})).data.existing,true);
+  assert.equal((await req(atVersion(dispatched),{cookie:admin,bytes:original})).data.existing,true);
   const review = id => 'lab-invoices/' + id + '/review';
   await req(review(imported.id),{cookie:admin,body:{confirm:true}});
   const corrected = xml({net:1200,unit:1199});
-  await req(path,{cookie:admin,bytes:corrected,status:409});
-  const revision = (await req(path + '?replace=' + imported.id,{cookie:admin,bytes:corrected})).data;
+  await req(atVersion(dispatched),{cookie:admin,bytes:corrected,status:409});
+  const delivered = (await req('labor/' + work.id + '/action',{cookie:admin,body:{version:dispatched.version,action:'receive',
+    date:today,delivery:'Endrücklauf',note:'Fiktiver Rücklauf'}})).data;
+  const retry = (await req(atVersion(dispatched),{cookie:admin,bytes:original})).data;
+  assert.equal(retry.labor_version,dispatched.version);
+  assert.equal(retry.existing,true);
+  await req(atVersion(dispatched,imported.id),{cookie:admin,bytes:corrected,status:409});
+  const revision = (await req(atVersion(delivered,imported.id),{cookie:admin,bytes:corrected})).data;
   assert.equal(revision.revision,2);
+  assert.equal(revision.labor_version,delivered.version);
   assert.equal(revision.payload.warnings.length,1);
   await req(review(revision.id),{cookie:admin,body:{confirm:true},status:400});
   await req(review(revision.id),{cookie:admin,body:{confirm:true,note:'Fiktiver Originalbeleg mit Abweichung geprüft.'}});
@@ -1836,7 +1851,8 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   await req('accounts',{cookie:admin,body:{name:'Fiktiver Empfang',login:'office',role:'office',password:'Test-Office-Only-123'}});
   const office = await login('office','Test-Office-Only-123');
   const note = (await req('records/note',{cookie:admin,body:{patient:own.id,title:'Fiktiver Bezug',date:today,body:'<script>Testbezug</script>'}})).data;
-  const base = {title:'Fiktiver Intraoralscan',date:today,origin:'Intraoralscan',region:'Oberkiefer',units:'Millimeter',contextId:note.id};
+  const base = {title:'Fiktiver Intraoralscan',date:today,origin:'Intraoralscan',region:'Oberkiefer',units:'Millimeter',
+    contextId:note.id,contextVersion:note.version};
   const path = id => 'patients/' + id + '/scans';
   const ascii = Buffer.from('solid fixture\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 8 0 0\nvertex 0 5 0\nendloop\nendfacet\nendsolid fixture\n');
   const binary = Buffer.alloc(134);
@@ -1857,15 +1873,30 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   const broken = Buffer.from(binary);
   broken.writeFloatLE(Infinity,96);
   await req(path(own.id),{cookie:admin,form:form(broken),status:422});
+  const {contextVersion,...unconfirmed} = base;
+  const missing = (await req(path(own.id),{cookie:admin,form:form(ascii,unconfirmed),status:409})).data;
+  assert.equal(missing.code,'scan_context_changed');
   const first = (await req(path(own.id),{cookie:admin,form:form(ascii)})).data;
   assert.equal(first.row.data.format,'ascii');
   assert.deepEqual(first.row.data.maximum,[8,5,0]);
   assert.equal(first.row.data.context.version,note.version);
-  const duplicate = (await req(path(own.id),{cookie:admin,form:form(ascii,{...base,title:'Nicht als zweiter Scan gespeichert'})})).data;
+  const duplicate = (await req(path(own.id),{cookie:admin,form:form(ascii,base,'anderer-dateiname.stl')})).data;
   assert.equal(duplicate.existing,true);
   assert.equal(duplicate.row.id,first.row.id);
-  const second = (await req(path(own.id),{cookie:admin,form:form(binary,{...base,units:'Nicht angegeben'})})).data;
+  const conflict = (await req(path(own.id),{cookie:admin,form:form(ascii,{...base,title:'Abweichende Angaben'}),status:409})).data;
+  assert.equal(conflict.code,'scan_metadata_conflict');
+  assert.equal(conflict.scan,first.row.id);
+  const changedNote = (await req('records/' + note.id,{cookie:admin,method:'PUT',body:{...note.data,title:'Berichtigter Bezug',
+    version:note.version,correction:'Fiktive Berichtigung'}})).data;
+  const retry = (await req(path(own.id),{cookie:admin,form:form(ascii)})).data;
+  assert.equal(retry.row.data.context.version,note.version);
+  const stale = (await req(path(own.id),{cookie:admin,form:form(binary),status:409})).data;
+  assert.equal(stale.code,'scan_context_changed');
+  assert.equal((await req('records?kind=scan&patient=' + own.id,{cookie:admin})).data.length,1);
+  const current = {...base,contextVersion:changedNote.version};
+  const second = (await req(path(own.id),{cookie:admin,form:form(binary,{...current,units:'Nicht angegeben'})})).data;
   assert.equal(second.row.data.format,'binary');
+  assert.equal(second.row.data.context.version,changedNote.version);
   await req('records/' + first.row.id,{cookie:patient,status:404});
   await req('scans/' + first.row.id + '/file',{cookie:patient,status:403});
   await req('scans/' + first.row.id + '/file',{cookie:office,status:403});
@@ -1875,6 +1906,13 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   const corrected = (await req('scans/' + first.row.id,{cookie:admin,method:'PUT',
     body:{...base,region:'Unterkiefer',version:first.row.version,correction:'Fiktive Korrektur des Aufnahmebereichs'}})).data;
   assert.equal(corrected.data.region,'Unterkiefer');
+  assert.equal(corrected.data.context.version,note.version);
+  const updated = (await req('scans/' + first.row.id,{cookie:admin,method:'PUT',
+    body:{...current,region:'Unterkiefer',version:corrected.version,correction:'Geprüfte neue Bezugsfassung'}})).data;
+  assert.equal(updated.data.context.version,changedNote.version);
+  const rejectedRebind = (await req('scans/' + first.row.id,{cookie:admin,method:'PUT',status:409,
+    body:{...base,region:'Unterkiefer',version:updated.version,correction:'Veraltete Bezugsfassung'}})).data;
+  assert.equal(rejectedRebind.code,'scan_context_changed');
   await req('scans/' + first.row.id,{cookie:admin,method:'PUT',body:{...base,version:first.row.version,correction:'Veraltete Fassung'},status:409});
   assert.deepEqual((await req('scans/' + first.row.id + '/file',{cookie:admin})).data,ascii);
   const exported = (await req('patients/' + own.id + '/export',{cookie:admin})).data;
@@ -1893,7 +1931,7 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   const mainPage = Buffer.from(archive['Akte.html']).toString();
   const index = JSON.parse(Buffer.from(archive['Dateiverzeichnis.json']).toString());
   assert.equal(caseData.patient.id,own.id);
-  assert.equal(caseData.entries.find(item => item.id === first.row.id).versions.length,2);
+  assert.equal(caseData.entries.find(item => item.id === first.row.id).versions.length,3);
   assert.match(mainPage,/&lt;script&gt;Testbezug&lt;\/script&gt;/);
   assert.doesNotMatch(mainPage,/<script>/);
   assert.deepEqual(Buffer.from(archive['Scans/' + first.row.id + '.stl']),ascii);

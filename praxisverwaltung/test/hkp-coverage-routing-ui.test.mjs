@@ -38,3 +38,20 @@ test('the existing historical draft and abortion workflow remain reachable after
   const limit = runInNewContext(source + '\nhkpCompletionLimit(old.decision);',{state:{today},old});
   assert.equal(limit,'2026-12-31');
 });
+
+test('the clinical forecast highlights only one current, valid and documented approval',() => {
+  const summary = app.slice(app.indexOf('function hkpSummaryApproval'),app.indexOf('async function hkpView'));
+  const approval = {...newApproval,decision:{...newApproval.decision,validity:'valid',subsidy:20602}};
+  const pick = items => runInNewContext(source + '\n' + summary + '\nhkpSummaryApproval({items});',{state:{today},items});
+  assert.equal(pick([approval]).clinicalApproval,approval);
+  assert.equal(pick([approval,{...old,current:false}]).clinicalApproval,approval);
+  assert.equal(pick([pending]).hasClinicalApproval,false);
+  const update = fields => ({...approval,decision:{...approval.decision,...fields}});
+  const ambiguous = [approval,{...approval,id:'anderer'}];
+  for (const items of [ambiguous,[update({validity:'expired'})],[update({coverageEnd:old.decision.coverageEnd})],
+    [update({approvalReference:''})]]) {
+    const result = pick(items);
+    assert.equal(result.hasClinicalApproval,true);
+    assert.equal(result.clinicalApproval,null);
+  }
+});

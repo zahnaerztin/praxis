@@ -6693,8 +6693,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     return data;
   }
-  route('POST', /^\/api\/hkp\/subsidy-estimate$/, clinicalRoles, async ({req}) =>
-    estimateHkpSubsidy(await requestBody(req)));
+  route('POST', /^\/api\/hkp\/subsidy-estimate$/, clinicalRoles, async ({req}) => {
+    const input = await requestBody(req);
+    return estimateHkpSubsidy({...input,planDate:day(input.planDate,'Plandatum')});
+  });
   route('GET', /^\/api\/(hkp|periodontal)\/([0-9a-f-]+)\/test-applications$/, clinicalRoles, ({ account,match }) => {
     const row = recordAccess(account,match[2]);
     check(match[1] === 'periodontal' ? row.kind === 'parstatus' : row.kind === 'plan' && row.data.hkp,

@@ -26,6 +26,11 @@ test('HKP records table provenance and rejects stale or inconsistent estimates',
   assert.equal(result.hkp.subsidyBasis.approvalDate,'2026-12-31');
   assert.equal(result.hkp.subsidyBasis.amount,23903);
   assert.throws(() => prepareHkp({...input,bonus:'1'}),/Tabellenbetrag/);
+  assert.throws(() => prepareHkp({...input,date:'2027-01-01'}),/Bewilligungsdatum liegt vor dem Heil- und Kostenplan/);
+  const sameDay = prepareHkp({...input,date:'2027-01-01',subsidyEstimateDate:'2027-01-01',subsidy:'206,02'});
+  assert.equal(sameDay.hkp.subsidyBasis.approvalDate,'2027-01-01');
+  assert.equal(sameDay.hkp.subsidyBasis.rate,50);
+  assert.equal(sameDay.subsidy,20602);
   const capped = prepareHkp({...input,subsidy:'100',materials:'100'});
   assert.equal(capped.subsidy,10000);
   assert.equal(capped.hkp.subsidyBasis.amount,23903);

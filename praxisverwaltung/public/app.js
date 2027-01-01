@@ -7966,7 +7966,7 @@ async function hkpTherapyWithdraw(id,groupId) {
 }
 const hkpLabels = {discuss:'Besprechung dokumentieren',accept:'Zustimmung dokumentieren',decline:'Ablehnung dokumentieren',
   revise:'Überarbeitung beginnen',withdraw:'Plan zurückziehen'};
-function renderHkp(d,{patient='',internal=false}={}) {
+function renderHkp(d,{patient='',internal=false,clinicalApproval=null,hasClinicalApproval=false}={}) {
   const h = d.hkp;
   return '<section class="invoice-print"><h2>' + esc(d.title) + '</h2>' +
     (internal ? '<p><strong>Interne Planfassung · kein Patientenformular</strong></p>' : '') +
@@ -7986,9 +7986,17 @@ function renderHkp(d,{patient='',internal=false}={}) {
       ['Voraussichtliche Gesamtkosten',money(d.amount)],['Geschätzter Festzuschuss',money(d.subsidy)],
       ...(h.subsidyBasis ? [['Tabellenbasis',displayDate(h.subsidyBasis.approvalDate) +
         (h.subsidyBasis.provisional ? ' · Vorbehaltlich der Veröffentlichung im Bundesanzeiger' : '')]] : [])]) +
-    '<p class="invoice-total">Voraussichtlicher Eigenanteil <strong>' + esc(money(d.amount-d.subsidy)) + '</strong></p>' +
+    '<p class="invoice-total">' + (hasClinicalApproval ? 'Eigenanteil laut ursprünglicher Planung' : 'Voraussichtlicher Eigenanteil') +
+      ' <strong>' + esc(money(d.amount-d.subsidy)) + '</strong></p>' +
+    (hasClinicalApproval ? '<div class="panel panel-copy"><p>Die Planwerte einschließlich des Eigenanteils beruhen auf der ursprünglichen Schätzung vor dem Kassenbescheid.</p>' +
+      (clinicalApproval ? detailList([['Bewilligter Festzuschuss',money(clinicalApproval.decision.subsidy)],
+        ['Krankenkasse',clinicalApproval.insurer],['Bescheid vom',displayDate(clinicalApproval.decision.noticeDate)]]) +
+        '<p>' + link('Kostenträgerbescheid öffnen','record/' + clinicalApproval.id,'file') + '</p>' :
+        '<p>Prüfen Sie die Bescheide und ihre Gültigkeit im Kassenbereich. Es wird kein einzelner Bescheid automatisch ausgewählt.</p>' +
+        button('Zu den Kassenbescheiden','hkp-jump:payer','file')) + '</div>' : '') +
     '<p class="plan-note">' + (h.approvalWaiver ?
       'Für diese Wiederherstellung ist keine vorherige Kassenbewilligung erforderlich. Der Festzuschuss wird bei der Abrechnung geprüft.' :
+      hasClinicalApproval ? 'Die aktuelle Kassenentscheidung und ihre Gültigkeit sind im Kassenbereich dokumentiert.' :
       'Der Kostenträger entscheidet über den Festzuschuss.') + '</p></section>';
 }
 function hkpPayerDecisions(row,overview,partialBlocked = false,start = null) {
@@ -8102,6 +8110,16 @@ function hkpMoreActions(groups) {
     '</h3><div class="actions">' + actions + '</div></div>').join('');
   return content ? '<details class="panel hkp-more-actions"><summary>Weitere HKP-Aktionen</summary>' + content + '</details>' : '';
 }
+function hkpSummaryApproval(overview) {
+  const approvals = hkpApprovedPayers(overview);
+  const only = approvals.length === 1 ? approvals[0] : null;
+  return {
+    hasClinicalApproval:approvals.length > 0,
+    clinicalApproval:only?.decision.validity === 'valid' && !hkpCoverageEnded(only.decision) &&
+      (only.decision.approvalProof || only.decision.approvalReference) &&
+      Number.isSafeInteger(only.decision.subsidy) ? only : null,
+  };
+}
 async function hkpView(row) {
   const d = row.data;
   const h = d.hkp;
@@ -8110,6 +8128,8 @@ async function hkpView(row) {
     api('/hkp/' + row.id + '/payer-decisions'),api('/patients/' + row.patient),
   ]);
   const name = portal ? row.patientName || '' : person.name;
+  const {clinicalApproval,hasClinicalApproval} = clinical() && decisions ?
+    hkpSummaryApproval(decisions) : {clinicalApproval:null,hasClinicalApproval:false};
   let actions = button('Drucken / PDF','print','file');
   let next = '', more = '';
   let details = '';
@@ -8208,7 +8228,7 @@ async function hkpView(row) {
     pageHead(d.title,[name,d.status,'Fassung ' + row.version].filter(Boolean).join(' · '),actions) +
     (portal ? '<p>Die persönlichen Erläuterungen zur Behandlung finden Sie in Ihrer Besprechungsunterlage, sofern Ihre Praxis diese bereitgestellt hat.</p>' :
       '<p class="back">' + link('Patientenakte öffnen','patient/' + row.patient,'people') + '</p>') +
-    next + more + renderHkp(d,{patient:name,internal:!portal}) +
+    next + more + renderHkp(d,{patient:name,internal:!portal,clinicalApproval,hasClinicalApproval}) +
     (decisions ? hkpSection('payer',hkpPayerDecisions(row,decisions,partialBlocked,treatmentStart)) : '') + details;
 }
 function hkpTreatmentStartPanel(plan,starts,overview) {
@@ -10287,7 +10307,7 @@ function ebzSection(kind,rows,subsidyBasis,fixedFindings = false) {
   };
   const estimate = kind === 'findings' && !fixed ? '<details class="qm-review"><summary>Festzuschuss aus der Tabelle schätzen</summary>' +
     '<p>Die Rechenhilfe verwendet die erfassten Befundnummern, Mengen und die Bonus- oder Härtefallangabe. ' +
-      'Die Auswahl und Kombination der Befunde prüft das Behandlungsteam. Die Krankenkasse bewilligt den Zuschuss.</p>' +
+      'Maßgeblich für die Schätzung ist das erwartete Bewilligungsdatum. Prüfen Sie bei Verlängerungen, Änderungen oder Kassenwechsel den bisherigen Bescheid und die Rückmeldung der Kasse.</p>' +
     grid(input('subsidyApprovalDate','Voraussichtliches Bewilligungsdatum',subsidyBasis?.approvalDate,'date')) +
     '<div class="actions"><button type="button" class="btn" data-hkp-estimate>Tabellenbetrag berechnen</button>' +
     '<button type="button" class="btn" data-hkp-estimate-apply disabled>Betrag übernehmen</button></div>' +
@@ -10643,6 +10663,7 @@ async function hkpForm(id,patient,continuation = null) {
             selectedEstimate ? 'Übernommene Schätzung nach Tabelle zum ' + displayDate(form.elements.subsidyApprovalDate.value) +
               (estimateProvisional ? ' · Vorbehalt der Veröffentlichung' : '') : '';
           if (result.reviewEstimate) estimateResult.closest('details').open = true;
+          syncApprovalMinimum();
         }
         showEditor();
         mergeStatus.textContent = 'Angaben mit Fassung ' + latest.version + ' abgeglichen. Prüfen und speichern Sie den Entwurf.';
@@ -10735,8 +10756,17 @@ async function hkpForm(id,patient,continuation = null) {
   }
   const applyEstimate = form.querySelector('[data-hkp-estimate-apply]');
   const estimateResult = form.querySelector('[data-hkp-estimate-result]');
+  const approvalDate = form.elements.subsidyApprovalDate;
+  const syncApprovalMinimum = () => {
+    approvalDate.min = form.elements.date.value;
+    if (approvalDate.validity.rangeUnderflow) {
+      estimateResult.textContent = 'Das voraussichtliche Bewilligungsdatum liegt vor dem Heil- und Kostenplan.';
+      estimateResult.closest('details').open = true;
+      applyEstimate.disabled = true;
+    }
+  };
   const estimateInput = () => ({
-    approvalDate:form.elements.subsidyApprovalDate.value,bonus:form.elements.bonus.value,hardship:form.elements.hardship.checked,
+    approvalDate:approvalDate.value,planDate:form.elements.date.value,bonus:form.elements.bonus.value,hardship:form.elements.hardship.checked,
     findings:[...form.querySelectorAll('[data-ebz-rows="findings"] fieldset')].map(positionValues),
   });
   const estimatedCosts = () => ['hBema','hGoz','materials'].map(name => cents(form.elements[name].value || '0'));
@@ -10746,8 +10776,17 @@ async function hkpForm(id,patient,continuation = null) {
     estimateResult.textContent = 'Übernommene Schätzung nach Tabelle zum ' + displayDate(h.subsidyBasis.approvalDate) +
       (h.subsidyBasis.provisional ? ' · Vorbehalt der Veröffentlichung' : '');
   }
-  form.elements.subsidy.addEventListener('input',() => { selectedEstimate = null; });
+  form.elements.date.addEventListener('input',syncApprovalMinimum);
+  syncApprovalMinimum();
+  form.elements.subsidy.addEventListener('input',() => {
+    selectedEstimate = null;
+    if (approvalDate.validity.rangeUnderflow) {
+      approvalDate.value = '';
+      estimateResult.textContent = '';
+    }
+  });
   estimateButton.addEventListener('click',async () => {
+    if (!approvalDate.reportValidity() || !form.elements.date.reportValidity()) return;
     const run = ++estimateRun;
     const request = estimateInput();
     const key = JSON.stringify(request);

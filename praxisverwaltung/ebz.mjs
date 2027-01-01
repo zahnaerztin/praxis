@@ -120,6 +120,7 @@ export function normalizeHkpClinical(input) {
 
 export function prepareHkp(input) {
   const clinical = normalizeHkpClinical(input);
+  const planDate = day(input.date,'Datum des HKP');
   const care = one(input.care,['Regelversorgung','Gleichartige Versorgung','Andersartige Versorgung','Mischversorgung'],'Versorgungsart');
   const feeTotal = clinical.hBema + clinical.hGoz;
   const mixedDifferentFee = care === 'Mischversorgung' ? decimal(input.mixedDifferentFee,'Andersartiges Honorar',1,clinical.hGoz) : null;
@@ -127,7 +128,7 @@ export function prepareHkp(input) {
   const directBilling = care === 'Andersartige Versorgung' || (care === 'Mischversorgung' && mixedDifferentFee * 2 > feeTotal);
   const subsidy = decimal(input.subsidy || '0','Voraussichtlicher Festzuschuss',0,clinical.total);
   const approvalDate = day(input.subsidyEstimateDate,'Voraussichtliches Bewilligungsdatum',false);
-  const estimate = approvalDate ? estimateHkpSubsidy({...clinical,approvalDate}) : null;
+  const estimate = approvalDate ? estimateHkpSubsidy({...clinical,approvalDate,planDate}) : null;
   check(!estimate || subsidy === Math.min(estimate.amount,clinical.total),
     'Berechnen Sie den Tabellenbetrag mit den aktuellen Befunden, Kosten und Bonusangaben erneut.');
   const referenceInput = input.regularReferenceAmount;
@@ -135,7 +136,7 @@ export function prepareHkp(input) {
   const regularReferenceAmount = care === 'Regelversorgung' ? null :
     manualReference ? decimal(referenceInput,'Vergleichswert der Regelversorgung (100 % Festzuschuss)',1,9999999) :
       estimate ? estimateHkpSubsidy({...clinical,approvalDate,hardship:true}).amount : null;
-  return {type:'HKP',status:'Entwurf',title:field(input.title,'Bezeichnung',200,true),date:day(input.date,'Datum des HKP'),
+  return {type:'HKP',status:'Entwurf',title:field(input.title,'Bezeichnung',200,true),date:planDate,
     body:field(input.body,'Beschreibung der geplanten Versorgung',8000,true),amount:clinical.total,
     subsidy,hkp:{...clinical,care,mixedDifferentFee,directBilling,regularReferenceAmount,
       approvalWaiver:prepareHkpRepairWaiver(input,clinical,directBilling),

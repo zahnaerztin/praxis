@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import editions from '../hkp-subsidy-rates.json' with { type:'json' };
 import { estimateHkpSubsidy,hkpManualSubsidyRate } from '../hkp-subsidy.mjs';
 
+test('a subsidy forecast cannot precede the plan it describes', () => {
+  const forecast = {planDate:'2027-01-01',findings:[{number:'1.1',count:1}],bonus:'0',hardship:false};
+  assert.throws(() => estimateHkpSubsidy({...forecast,approvalDate:'2026-12-31'}),/Bewilligungsdatum liegt vor dem Heil- und Kostenplan/);
+  assert.equal(estimateHkpSubsidy({...forecast,approvalDate:'2027-01-01'}).amount,20602);
+});
+
 const estimate = (approvalDate, findings, bonus = '0', hardship = false) =>
   estimateHkpSubsidy({approvalDate,findings,bonus,hardship});
 

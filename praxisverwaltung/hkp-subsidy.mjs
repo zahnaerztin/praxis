@@ -23,8 +23,9 @@ export function hkpManualSubsidyRate(approvalDate,rate) {
 
 // Referenzwerte, keine Prüfung der Befunde, Kombinierbarkeit oder des Leistungsanspruchs.
 // Je Zeile: ohne Bonus, Bonus 1, Bonus 2 und 100 %; Beträge in Cent.
-export function estimateHkpSubsidy({approvalDate, findings, bonus, hardship}) {
-  const {year,edition} = approvalEdition(approvalDate);
+export function estimateHkpSubsidy({approvalDate,planDate,findings,bonus,hardship}) {
+  const {date,year,edition} = approvalEdition(approvalDate);
+  check(!planDate || date >= day(planDate,'Plandatum'),'Das voraussichtliche Bewilligungsdatum liegt vor dem Heil- und Kostenplan.');
   one(bonus,['0','1','2'],'Bonusnachweis');
   check(typeof hardship === 'boolean','Härtefallangabe ist ungültig.');
   check(Array.isArray(findings) && findings.length > 0 && findings.length <= 99,'Bitte einen bis 99 Festzuschussbefunde angeben.');

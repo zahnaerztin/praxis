@@ -3955,14 +3955,16 @@ async function caseCopyInbox(patient='') {
   const [rows,person] = await Promise.all([api('/case-copies' + (patient ? '?patient=' + encodeURIComponent(patient) : '')),
     patient ? api('/patients/' + patient) : null]);
   const listing = entries => table(['Patientenakte','Eingang','Umfang','Stand',''],entries.map(row => [
-    esc(row.name + ' · #' + row.number),esc(timestamp(row.recorded)),esc(row.scope),status(copyProgressLabel(row.event,row.coverage)),
+    esc(row.name + ' · #' + row.number),esc(timestamp(row.recorded)),esc(row.scope),
+    row.downloadPaused ? '<span class="status amber">Portalabruf in Prüfung</span>' : status(copyProgressLabel(row.event,row.coverage)),
     link('Anfrage öffnen','case-copy/' + row.id,'file'),
   ]),'Keine Anfragen vorhanden.');
   return (patient ? '<a class="text-link back" href="#patient/' + esc(patient) + '/data">‹ Stammdaten der Patientenakte</a>' : '') +
     pageHead('Aktenkopien',person?.name || 'Anfragen prüfen und Aktenkopien übergeben.',
       patient && !state.recovery ? button('Anfrage erfassen','case-copy-request:' + patient,'plus','primary') : '') +
-    panel('In Bearbeitung',listing(rows.filter(row => !row.event || row.event === 'reopen'))) +
-    panel('Bearbeitet',listing(rows.filter(row => row.event && row.event !== 'reopen')));
+    panel('In Bearbeitung',listing(rows.filter(row => !row.downloadPaused && (!row.event || row.event === 'reopen')))) +
+    (rows.some(row => row.downloadPaused) ? panel('Portalabruf in Prüfung',listing(rows.filter(row => row.downloadPaused))) : '') +
+    panel('Bearbeitet',listing(rows.filter(row => !row.downloadPaused && row.event && row.event !== 'reopen')));
 }
 async function caseCopyDetail(id) {
   const row = await api('/case-copies/' + id);
@@ -3981,6 +3983,11 @@ async function caseCopyDetail(id) {
     panel('Anfrage',detailList([['Stand',copyProgressLabel(current?.action,current?.coverage)],['Eingang',timestamp(row.recorded)],
       ['Kanal',row.channel === 'portal' ? 'Patientenportal' : 'In der Praxis erfasst'],['Erfasst durch',row.requestedBy],
       ['Umfang',row.scope],['Persönliches Portalkonto',row.available ? 'Aktiv' : 'Derzeit kein aktives Konto']])) +
+    (row.downloadPaused ? panel('Aktueller Portalabruf','<p class="panel-copy form-error">Portalabruf in Prüfung. ' +
+      (row.identityReview?.unavailable ? 'Der Identitätsabgleich konnte technisch nicht geprüft werden. Bitte versuchen Sie es erneut.' :
+        'Für mindestens eine zugeordnete Röntgenaufnahme ist der Identitätsabgleich offen.') + '</p>' +
+      ((row.identityReview?.sources || []).length ? '<div class="panel-copy actions">' + row.identityReview.sources.map(source =>
+        link((source.title || 'Röntgenaufnahme') + ' prüfen','record/' + source.id,'file')).join('') + '</div>' : '')) : '') +
     panel('Verlauf',row.events.length ? row.events.map(event => '<details class="qm-review"' + (event === current ? ' open' : '') + '><summary>' +
       esc(timestamp(event.recorded) + ' · ' + copyProgressLabel(event.action,event.coverage) + ' · Fassung ' + event.version) + '</summary>' +
       detailList([['Erfasst durch',event.recordedBy],['Prüfvermerk',event.note],['Mitteilung zur Entscheidung',event.response],
@@ -4121,7 +4128,7 @@ async function letterDetail(id) {
         detailList([['Ausgestellt am',displayDate(d.date)],['Bereitgestellt am',timestamp(d.sharedAt)],
         ['Erhalt bestätigt am',d.receivedAt ? timestamp(d.receivedAt) : '']]));
   }
-  const identityIssues = !state.recovery && (d.status === 'Entwurf' || d.status === 'Ausgestellt' && !d.sharedAt) ?
+  const identityIssues = (d.status === 'Entwurf' || d.status === 'Ausgestellt') ?
     await letterRadiographIssues(d.sources) : [];
   if (!state.recovery && d.status === 'Entwurf') {
     actions.push(button('Bearbeiten','letter-edit:' + id,'edit'),
@@ -4145,9 +4152,11 @@ async function letterDetail(id) {
       (d.replaces ? link('Ursprünglichen Brief öffnen','letter/' + d.replaces,'file') : '') +
       (d.replacement ? link('Berichtigten Brief öffnen','letter/' + d.replacement,'file') : '') + '</div>') +
     panel('Aktenbezüge',(identityIssues.length ? '<p class="panel-copy form-error">' +
-      (d.status === 'Entwurf' ? 'Vor dem Ausstellen' : 'Vor der Portalbereitstellung') +
-      ' muss der Identitätsabgleich für diese Röntgenaufnahmen bestätigt sein. ' +
+      (d.status === 'Entwurf' ? 'Vor dem Ausstellen ist der Identitätsabgleich zu prüfen: ' : d.sharedAt ?
+        'Portalabruf in Prüfung. Betroffene Röntgenaufnahmen: ' : 'Vor der Portalbereitstellung ist der Identitätsabgleich zu prüfen: ') +
       esc(identityIssues.map(({source,unavailable}) => source.title + (unavailable ? ' (Prüfung derzeit nicht möglich)' : ' (Abgleich offen)')).join(' · ')) + '.</p>' : '') +
+      (identityIssues.length ? '<div class="panel-copy actions">' + identityIssues.map(({source}) =>
+        link((source.title || 'Röntgenaufnahme') + ' prüfen','record/' + source.id,'file')).join('') + '</div>' : '') +
       table(['Akteneintrag','Fassung',''],d.sources.map(source =>
       [esc(source.title),esc(source.version),button('Fassung ansehen','letter-source:' + source.id + ':' + source.version,'file','quiet') +
         link('Akteneintrag öffnen','record/' + source.id,'arrow','quiet')]),'Es sind keine Aktenbezüge hinterlegt.')) +

@@ -34,6 +34,8 @@ test('case copies distinguish unresolved DICOM identity from unrelated historica
   const portalCookie = await login('mia.demo','PortalDemo-2026');
   const admin = async (path,body,status=200,method) => (await request(path,{cookie:adminCookie,body,status,method})).result;
   const portal = async (path,body,status=200) => (await request(path,{cookie:portalCookie,body,status})).result;
+  await admin('accounts',{login:'copy.office',name:'Fiktiver Empfang',role:'office',password:'Test-Copy-Office-123'});
+  const officeCookie = await login('copy.office','Test-Copy-Office-123');
   const person = (await admin('patients')).find(entry => entry.name === 'Mia Hoffmann');
   const today = (await admin('session')).today;
   const image = fixtureDicom({patientName:person.details.last + '^' + person.details.first,
@@ -144,10 +146,27 @@ test('case copies distinguish unresolved DICOM identity from unrelated historica
   assert.equal(paused.downloadPaused,true);
   assert.equal(Object.hasOwn(paused,'files'),false);
   assert.equal(paused.version,final.version);
+  assert.ok(!JSON.stringify(paused).includes(imageRow.id));
+  assert.equal(Object.hasOwn(paused,'identityReview'),false);
+  const internalPaused = await admin(copyPath);
+  assert.equal(internalPaused.downloadPaused,true);
+  assert.deepEqual(internalPaused.identityReview,{unavailable:false,sources:[{id:imageRow.id,title:imageRow.data.title}]});
+  assert.deepEqual(internalPaused.events,earlierHistory.events);
+  for (const listPath of ['case-copies','case-copies?patient=' + person.id]) {
+    const listed = (await admin(listPath)).find(entry => entry.id === id);
+    assert.equal(listed.downloadPaused,true);
+    assert.equal(Object.hasOwn(listed,'identityReview'),false);
+    assert.ok(!JSON.stringify(listed).includes(imageRow.id));
+  }
+  await request(copyPath,{cookie:officeCookie,status:403});
+  await request('case-copies',{cookie:officeCookie,status:403});
+  await portal(copyPath,undefined,403);
   await portal(archivePath,undefined,409);
   const pausedLetter = await portal('correspondence/' + newLetter.id);
   assert.equal(pausedLetter.data.downloadPaused,true);
   assert.equal(pausedLetter.data.receivedAt,letterReceipt.data.receivedAt);
+  assert.equal(Object.hasOwn(pausedLetter.data,'identityReview'),false);
+  assert.ok(!JSON.stringify(pausedLetter).includes(imageRow.id));
   await portal(letterPdfPath,undefined,409);
   const checkedAgain = await admin('radiographs/' + imageRow.id,{action:'identity',version:reviewed.version,
     identityConfirmedBirth:revisedBirth,identityReason:'Fiktive erneute Zuordnung bestätigt'},200,'PUT');
@@ -162,6 +181,13 @@ test('case copies distinguish unresolved DICOM identity from unrelated historica
   assert.equal(restoredLetter.data.receivedAt,letterReceipt.data.receivedAt);
   assert.equal(restoredLetter.version,letterReceipt.version);
   const laterHistory = await admin(copyPath);
+  assert.notEqual(laterHistory.downloadPaused,true);
+  assert.equal(Object.hasOwn(laterHistory,'identityReview'),false);
   assert.deepEqual(laterHistory.events,earlierHistory.events);
+  for (const listPath of ['case-copies','case-copies?patient=' + person.id]) {
+    const listed = (await admin(listPath)).find(entry => entry.id === id);
+    assert.notEqual(listed.downloadPaused,true);
+    assert.equal(Object.hasOwn(listed,'identityReview'),false);
+  }
   assert.equal((await admin('correspondence/' + newLetter.id)).data.sources[0].version,imageRow.version);
 });

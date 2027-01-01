@@ -2056,6 +2056,34 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     return pending;
   }
+  async function preparePublishedCaseCopyStatus(row,event,cache=new Map()) {
+    if (event?.action !== 'publish') return null;
+    const checks = [];
+    for (const file of caseCopyFiles(row.id,event.version)) {
+      if (!['radiograph','letter'].includes(file.kind)) continue;
+      const item = {id:file.record,version:file.version};
+      let sources = [];
+      try {
+        sources = caseCopyRadiographs(row.patient,item,{historical:true});
+        const prepared = new Map([[item.id + ':' + item.version,await prepareCaseCopySources(sources,cache)]]);
+        checks.push({item,sources,prepared});
+      } catch { checks.push({item,sources,error:true}); }
+    }
+    return {version:event.version,checks};
+  }
+  function caseCopyPublishedStatus(patient,prepared) {
+    if (!prepared) return null;
+    const problems = new Map();
+    let unavailable = false;
+    for (const {item,sources,prepared:identity,error} of prepared.checks) {
+      let pending;
+      if (error) { unavailable = true; pending = sources; }
+      else try { pending = checkCaseCopyIdentity(patient,item,identity,{historical:true}); }
+      catch { unavailable = true; pending = sources; }
+      for (const source of pending) problems.set(source.id,{id:source.id,title:source.title});
+    }
+    return unavailable || problems.size ? {downloadPaused:true,identityReview:{unavailable,sources:[...problems.values()]}} : null;
+  }
   function createCaseCopy(patient,account,input,channel) {
     const scope = field(input.scope,'Gewünschter Umfang',2000) || 'Vollständige Behandlungsakte';
     const id = randomUUID();
@@ -2064,14 +2092,31 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {id};
   }
   const openCaseCopy = event => !event || event.action === 'reopen';
-  route('GET', /^\/api\/case-copies$/, clinicalRoles, ({account,url}) => {
-    const patient = url.searchParams.get('patient');
-    const rows = patient ? all(caseCopyRows + ' WHERE q.patient=? ORDER BY q.recorded DESC,q.id',readPatient(patient).id) :
+  route('GET', /^\/api\/case-copies$/, clinicalRoles, async ({account,url,token}) => {
+    const filter = url.searchParams.get('patient');
+    const list = () => filter ? all(caseCopyRows + ' WHERE q.patient=? ORDER BY q.recorded DESC,q.id',readPatient(filter).id) :
       all(caseCopyRows + ' ORDER BY q.recorded,q.id');
-    audit(account.id,'case.copy.list',patient);
-    return rows.map(({id,patient,name,number,recorded,channel,scope}) => {
+    const checked = new Map();
+    const cache = new Map();
+    for (const row of list()) {
+      const event = currentCopyEvent(row.id);
+      if (event?.action === 'publish') checked.set(row.id,await preparePublishedCaseCopyStatus(row,event,cache));
+    }
+    const session = sha(token);
+    const currentAccount = activeMfaSession(account.id,session);
+    check(clinicalRoles.includes(currentAccount.role) && !mfaStatus(currentAccount,session).setupRequired,'Keine Berechtigung.',403);
+    audit(account.id,'case.copy.list',filter);
+    const patients = new Map();
+    return list().map(({id,patient,name,number,recorded,channel,scope}) => {
       const event = currentCopyEvent(id);
-      return {id,patient,name,number,recorded,channel,scope,event:event?.action || '',coverage:event?.coverage,receivedAt:event?.receivedAt};
+      const prepared = checked.get(id);
+      let downloadPaused = event?.action === 'publish' && prepared?.version !== event.version;
+      if (event?.action === 'publish' && prepared?.version === event.version) {
+        if (!patients.has(patient)) patients.set(patient,readPatient(patient));
+        downloadPaused = Boolean(caseCopyPublishedStatus(patients.get(patient),prepared));
+      }
+      return {id,patient,name,number,recorded,channel,scope,event:event?.action || '',coverage:event?.coverage,receivedAt:event?.receivedAt,
+        ...(downloadPaused ? {downloadPaused:true} : {})};
     });
   });
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/case-copies$/, clinicalRoles, async ({req,account,match}) => {
@@ -2079,12 +2124,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const patient = readPatient(match[1]);
     return transaction(db,() => createCaseCopy(patient.id,account,input,'practice'));
   });
-  route('GET', /^\/api\/case-copies\/([0-9a-f-]+)$/, clinicalRoles, ({account,match}) => {
+  route('GET', /^\/api\/case-copies\/([0-9a-f-]+)$/, clinicalRoles, async ({account,match,token}) => {
+    const initial = get(caseCopyRows + ' WHERE q.id=?',match[1]);
+    check(initial,'Anfrage nicht gefunden.',404);
+    const event = currentCopyEvent(initial.id);
+    const prepared = await preparePublishedCaseCopyStatus(initial,event);
+    const session = sha(token);
+    const currentAccount = activeMfaSession(account.id,session);
+    check(clinicalRoles.includes(currentAccount.role) && !mfaStatus(currentAccount,session).setupRequired,'Keine Berechtigung.',403);
     const row = get(caseCopyRows + ' WHERE q.id=?',match[1]);
-    check(row,'Anfrage nicht gefunden.',404);
+    check(row?.patient === initial.patient && (currentCopyEvent(initial.id)?.version || 0) === (event?.version || 0),
+      'Die Anfrage wurde zwischenzeitlich geändert. Laden Sie sie erneut.',409);
+    const patient = readPatient(row.patient);
+    const status = caseCopyPublishedStatus(patient,prepared);
     const available = !!get("SELECT 1 FROM accounts WHERE patient=? AND role='patient' AND active=1",row.patient);
     audit(account.id,'case.copy.read',row.id);
-    return {...caseCopyHistory(row),available};
+    return {...caseCopyHistory(row),available,...status};
   });
   route('GET', /^\/api\/case-copies\/([0-9a-f-]+)\/files$/, clinicalRoles, async ({account,match,token}) => {
     const request = get('SELECT id,patient FROM case_copy_requests WHERE id=?',match[1]);
@@ -2201,12 +2256,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     for (const row of list()) {
       const event = currentCopyEvent(row.id);
       if (event?.action !== 'publish' || event.recipient !== account.id) continue;
-      const files = caseCopyFiles(row.id,event.version).map(file => ({id:file.record,version:file.version}));
-      try {
-        checked.set(row.id,{version:event.version,files,prepared:await prepareCaseCopyIdentity(row.patient,files,cache,{historical:true})});
-      } catch {
-        checked.set(row.id,{version:event.version,error:true});
-      }
+      checked.set(row.id,await preparePublishedCaseCopyStatus(row,event,cache));
     }
     const session = sha(token);
     const currentAccount = activeMfaSession(account.id,session);
@@ -2217,14 +2267,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return list().map(({id,recorded,channel,scope}) => {
       const event = currentCopyEvent(id);
       const download = event?.action === 'publish' && event.recipient === account.id;
-      let paused = false;
-      if (download) {
-        const result = checked.get(id);
-        if (!result || result.error || result.version !== event.version) paused = true;
-        else try {
-          paused = result.files.some(item => checkCaseCopyIdentity(patient,item,result.prepared,{historical:true}).length > 0);
-        } catch { paused = true; }
-      }
+      const prepared = checked.get(id);
+      const paused = download && (prepared?.version !== event.version || Boolean(caseCopyPublishedStatus(patient,prepared)));
       return {id,recorded,channel,scope,version:event?.version || 0,event:event?.action || '',
         response:['external','deny'].includes(event?.action) || download ? event.response : '',
         ...(download ? {coverage:event.coverage,...(paused ? {downloadPaused:true} :

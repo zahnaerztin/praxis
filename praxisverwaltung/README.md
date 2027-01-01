@@ -251,6 +251,8 @@ Bei offenem Identitätsabgleich sind die betroffene DICOM-Datei und Praxisbrief-
 
 Entsteht der Widerspruch erst nach der Bereitstellung, wird der nächste Portalabruf der betroffenen Aktenkopie oder des betroffenen Praxisbriefs vorübergehend gesperrt. Nach dokumentiertem Abgleich steht dieselbe freigegebene Fassung wieder bereit. Bisherige Freigaben und Empfangsbestätigungen bleiben im Verlauf erhalten.
 
+In der Praxis finden Sie betroffene Aktenkopien unter **Portalabruf in Prüfung**. Öffnen Sie die Anfrage und von dort die verknüpfte Röntgenaufnahme, um den Abgleich zu dokumentieren. Im Praxisbrief finden Sie die betroffenen Aufnahmen im Abschnitt **Aktenbezüge**.
+
 Sichten Sie den internen Export und stellen Sie anschließend die freizugebenden Dateien aus derselben Akte zusammen. Die Auswahl umfasst hochgeladene PDFs, DICOM-Röntgendateien, STL-Scans und archivierte PDFs zu Aufklärungsunterlagen, ausgestellten Kostenvoranschlägen und Praxisbriefen. Öffnen Sie über **Datei ansehen** die angezeigte Fassung. Bei Bedarf können Sie mehrere archivierte Fassungen derselben Unterlage auswählen. Für lesbare Auszüge und erforderliche Schwärzungen legen Sie die geprüfte PDF-Fassung in der Akte ab. Die Portalfreigabe verwendet diese Auswahl mit Prüfsummen und eigener Fassung. Der Download ist an das persönliche Patientenkonto gebunden. Nach dem Entpacken öffnet **Aktenkopie.html** die Übersicht der bereitgestellten Dateien. Die Praxis kann eine Teilfreigabe begründen, eine andere Übergabe dokumentieren oder eine begründete Ablehnung erfassen. Beim erneuten Öffnen wird der Download der vorherigen Fassung gesperrt. Die Anfrage, Entscheidungen und Empfangsbestätigungen bleiben im Aktenexport nachvollziehbar.
 
 ### Laboraufträge und Rückläufe

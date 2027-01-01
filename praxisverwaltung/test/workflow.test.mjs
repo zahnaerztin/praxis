@@ -151,15 +151,45 @@ test('patient archive includes pending intake and periodontal dates respect birt
   assert.equal(pdf.status,0,pdf.stderr?.toString());
   const incoming = await (await call('document-intake',{token:randomUUID(),title:'Befund',filename:'Befund.pdf',
     category:'Befund',confirmed:true,content:pdf.stdout.toString('base64')},200,ada)).json();
+  const secondIncoming = await (await call('document-intake',{token:randomUUID(),title:'Zweiter Befund',filename:'Zweiter-Befund.pdf',
+    category:'Befund',confirmed:true,content:pdf.stdout.toString('base64')},200,ada)).json();
   async function archive() {
     return unzipSync(new Uint8Array(await (await call('patients/' + own.id + '/archive')).arrayBuffer()));
   }
   const path = 'PDF/Eingang-' + incoming.id + '.pdf';
+  const secondPath = 'PDF/Eingang-' + secondIncoming.id + '.pdf';
   assert.deepEqual(Buffer.from((await archive())[path]),pdf.stdout);
-  const accepted = await (await call('document-intake/' + incoming.id + '/action',{
-    action:'accept',version:incoming.version,confirmed:true,title:'Befund',review:'Zugeordnet'})).json();
+  let releaseArchive;
+  server.prependOnceListener('request',(req,res) => {
+    assert.equal(req.url,'/api/patients/' + own.id + '/archive');
+    const write = res.write;
+    res.write = function (...args) {
+      this.write = write;
+      const writable = write.apply(this,args);
+      assert.equal(writable,true);
+      // Simulate backpressure after the first ZIP header so the approval runs during the export.
+      releaseArchive = () => this.emit('drain');
+      return false;
+    };
+  });
+  const pendingResponse = await fetch(origin + '/api/patients/' + own.id + '/archive',{headers:{cookie:admin}});
+  let accepted;
+  try {
+    assert.equal(pendingResponse.status,200);
+    assert.equal(typeof releaseArchive,'function');
+    accepted = await (await call('document-intake/' + incoming.id + '/action',{
+      action:'accept',version:incoming.version,confirmed:true,title:'Befund',review:'Zugeordnet'})).json();
+    const declined = await (await call('document-intake/' + secondIncoming.id + '/action',{
+      action:'decline',version:secondIncoming.version,feedback:'Fiktive Ablehnung'})).json();
+    assert.equal(declined.data.status,'Abgelehnt');
+  } finally { releaseArchive?.(); }
+  const pendingFiles = unzipSync(new Uint8Array(await pendingResponse.arrayBuffer()));
+  assert.deepEqual(Buffer.from(pendingFiles[path]),pdf.stdout);
+  assert.deepEqual(Buffer.from(pendingFiles[secondPath]),pdf.stdout);
+  assert.equal(pendingFiles['PDF/' + accepted.data.attachment + '.pdf'],undefined);
   const files = await archive();
   assert.equal(files[path],undefined);
+  assert.equal(files[secondPath],undefined);
   assert.deepEqual(Buffer.from(files['PDF/' + accepted.data.attachment + '.pdf']),pdf.stdout);
   await call('records/parstatus',{...parFullInput,patient:own.id,date:'1989-12-31',radiologyDate:''},400);
   await call('records/parstatus',{...parFullInput,patient:own.id,radiologyDate:'1989-12-31'},400);
@@ -1070,6 +1100,13 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   assert.equal(abortRecord.versions[0].data.confirmedTotal,11952);
   assert.equal(abortRecord.versions[1].data.revocation.reason,'Irrtum fachlich geklärt');
   assert.deepEqual(Buffer.from(files['Patientenunterlagen/Unterlage-' + first.id + '-V' + first.version + '.pdf']),pdf1);
+  const historyAnchor = 'eintrag-' + first.id + '-fassung-' + first.version;
+  const archivePage = Buffer.from(files['Akte.html']).toString();
+  assert.ok(archivePage.includes('href="#' + historyAnchor + '"'));
+  assert.ok(archivePage.includes('id="' + historyAnchor + '"'));
+  const archivedHandout = JSON.parse(Buffer.from(files['Dateiverzeichnis.json']).toString()).files
+    .find(file => file.path === 'Patientenunterlagen/Unterlage-' + first.id + '-V' + first.version + '.pdf');
+  assert.equal(archivedHandout.version,first.version);
   await saveBackup(database,join(directory,'snapshot.sqlite'));
 });
 
@@ -4953,7 +4990,20 @@ test('external eEB evidence only changes a case after scoped verification and pr
     .some(link => link.document === stored.id && link.case_record === parent.id));
   assert.equal(JSON.parse(Buffer.from(archive['Dateiverzeichnis.json']).toString()).files
     .find(file => file.path === receivedPath).record,parent.id);
-  assert.ok(Buffer.from(archive['Akte.html']).toString().includes('href="#eintrag-' + parent.id + '"'));
+  assert.ok(Buffer.from(archive['Akte.html']).toString().includes('href="#eintrag-' + parent.id + '-fassung-' + parent.version + '"'));
+  const secondCase = await office('gkv/cases',{...form,department:'PAR',title:'Zweiter fiktiver Kassenfall'});
+  assert.deepEqual(await upload(secondCase,xml),{id:stored.id,existing:false});
+  const revisedArchive = unzipSync(await team('patients/' + own.id + '/archive'));
+  const revisedFile = JSON.parse(Buffer.from(revisedArchive['Dateiverzeichnis.json']).toString()).files
+    .find(file => file.path === receivedPath);
+  assert.equal(revisedFile.references.length,2);
+  assert.deepEqual(new Map(revisedFile.references.map(({record,version}) => [record,version])),
+    new Map([[parent.id,parent.version],[secondCase.id,secondCase.version]]));
+  assert.deepEqual(JSON.parse(Buffer.from(revisedArchive['Akte.json']).toString()).archiveFiles
+    .find(file => file.path === receivedPath).references,revisedFile.references);
+  assert.deepEqual(Buffer.from(revisedArchive[receivedPath]),Buffer.from(xml));
+  const expandedPage = Buffer.from(revisedArchive['Akte.html']).toString();
+  for (const {record,version} of revisedFile.references) assert.ok(expandedPage.includes('href="#eintrag-' + record + '-fassung-' + version + '"'));
 });
 
 test('eEB test bundles retain period meaning and reject misleading or ambiguous FHIR data',() => {

@@ -224,6 +224,9 @@ async function overview() {
     }).join('') + '</ul>' : empty('Keine offenen Aufgaben.')) + '</div>';
 }
 
+const berlinDocumentDay = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'});
+const recordDocumentDay = row => row.data.date || (row.timestamp ? berlinDocumentDay.format(new Date(row.timestamp)) : '');
+
 function recordTable(rows,map,kind) {
   return table([kind === 'invoice' ? 'Rechnung' : 'Titel',...(isPortal() || kind === 'qm' ? [] : ['Patient']), 'Datum', kind === 'invoice' || kind === 'plan' ? 'Betrag' : 'Kategorie','Status',''],
     rows.map(r => {
@@ -231,11 +234,14 @@ function recordTable(rows,map,kind) {
       return ['<strong>' + esc(d.title || d.filename || kindNames[r.kind] || '') + '</strong>' + (d.number ? '<small>' + esc(d.number) + '</small>' : '') +
         (d.unreadPaymentNotices ? '<small>' + (d.unreadPaymentNotices === 1 ? 'Ein Schreiben ohne Empfangsbestätigung' :
           esc(d.unreadPaymentNotices) + ' Schreiben ohne Empfangsbestätigung') + '</small>' : ''),
-        ...(isPortal() || kind === 'qm' ? [] : [esc(patientName(r.patient,map))]), esc(displayDate(d.date || r.timestamp)),
+        ...(isPortal() || kind === 'qm' ? [] : [esc(patientName(r.patient,map))]), esc(displayDate(recordDocumentDay(r))),
         kind === 'invoice' || kind === 'plan' ? esc(money(d.amount)) : esc(d.category || d.type || kindNames[r.kind]),
         status(d.offer?.expired ? 'Auswahlfrist abgelaufen' : d.financial?.state || d.status || d.decision || d.direction || 'Dokumentiert'),
         recordLink(r,isPortal() && d.offer?.slots.some(slot => slot.available) ? 'Termin auswählen' : 'Öffnen')];
     }));
+}
+function patientTimelineOrder(a,b) {
+  return recordDocumentDay(b).localeCompare(recordDocumentDay(a)) || b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id);
 }
 async function patientList(query) {
   const rows = await api('/patients?' + new URLSearchParams({q:query}));
@@ -335,7 +341,8 @@ async function patientView(id, tab = 'entries', tooth = '') {
         button('Kostenvoranschlag anlegen','kva-new:' + id,'plus') +
         button('Mehrkostenvereinbarung anlegen','mkv-new:' + id,'plus') + button('HKP anlegen','add:plan:' + id,'plus') : '') + '</div>');
   } else body = (history.length ? anamnesisSummary(history) : '') +
-    panel('Aktenverlauf',recordTable(rows,{[id]:patient}),'<div class="actions">' + button('Rechnung anlegen','add:invoice:' + id,'plus') +
+    panel('Aktenverlauf','<p class="panel-copy">Nach Dokumentdatum absteigend; ohne Dokumentdatum nach dem Zeitpunkt der letzten Änderung.</p>' +
+      recordTable([...rows].sort(patientTimelineOrder),{[id]:patient}),'<div class="actions">' + button('Rechnung anlegen','add:invoice:' + id,'plus') +
     (state.recovery ? '' : button('Nachricht schreiben','add:message:' + id,'message')) +
     (['Gesetzlich','Sonstige'].includes(d.insurance) ? button('Kassenfall anlegen','gkv-case-new::' + id,'plus') : '') +
     (clinical() ? button('Aufklärung erfassen','add:consent:' + id,'plus') : '') + '</div>');
@@ -920,7 +927,7 @@ async function scanView(row) {
       ...(d.degenerate ? [['Flächen ohne Ausdehnung',count(d.degenerate)]] : []),
       ['Maßeinheit laut Quelle',d.units],['Dateiausdehnung X / Y / Z',axes.join(' × ') + unitSymbol],
       ['Interne Anmerkungen',d.note],['Berichtigungsgrund',d.correction]]) +
-      (d.context ? '<p class="panel-copy">' + link(d.context.title + ' · Bezug zu Fassung ' + d.context.version,'record/' + d.context.id,'file') + '</p>' : ''),
+      (d.context ? '<p class="panel-copy">' + imagingSourceVersion(d.context) + '</p>' : ''),
     button('Versionen anzeigen','history:' + row.id,'clock'));
 }
 async function scanForm(patientId,id) {
@@ -973,6 +980,15 @@ function radiographListing(rows,patient) {
     button('DICOM-Serie hinzufügen','radiograph-series-add:' + patient,'plus','primary') + '</div>');
 }
 
+function imagingSourceVersion(context) {
+  return button(context.title + ' · Version ' + context.version + ' ansehen',
+    'history:' + context.id + ':' + context.version,'file');
+}
+async function radiographHeaderFor(row) {
+  const {dicom} = row.data;
+  return Object.hasOwn(dicom,'acquisitionInvalid') || dicom.acquisition ? dicom :
+    api('/radiographs/' + row.id + '/header');
+}
 function radiographDetails(d) {
   return detailList([['Aufnahmedatum',displayDate(d.date)],['Aufnahmeart',d.type],['Herkunft',d.origin],
     ['Quelle / Praxisgerät',d.source],['Aufnahmebereich',d.region],['Zähne nach FDI',d.teeth.join(', ')],
@@ -986,8 +1002,8 @@ function radiographDetails(d) {
 }
 
 async function radiographView(row) {
-  const [patient,{images}] = await Promise.all([api('/patients/' + row.patient),api('/radiographs/' + row.id + '/series')]);
-  const d = row.data;
+  const [patient,{images},dicom] = await Promise.all([api('/patients/' + row.patient),api('/radiographs/' + row.id + '/series'),radiographHeaderFor(row)]);
+  const d = {...row.data,dicom};
   const peers = images.filter(record => record.id !== row.id);
   return '<a class="text-link back" href="#patient/' + row.patient + '/radiographs">‹ Röntgenaufnahmen der Patientenakte</a>' +
     pageHead(d.title,patient.name + ' · ' + displayDate(d.date) + ' · ' + d.type,
@@ -1000,7 +1016,7 @@ async function radiographView(row) {
       '<p class="panel-copy">Für diese Datei ist keine lokale Vorschau verfügbar. Das DICOM-Original lässt sich im geeigneten Bildsystem öffnen.</p>') +
     panel('Röntgenbefund',d.finding ? '<p class="panel-copy long-text">' + esc(d.finding) + '</p>' : empty('Noch kein Röntgenbefund dokumentiert.')) +
     panel('Dokumentation und Originaldatei',radiographDetails(d) +
-      (d.context ? '<p class="panel-copy">' + link(d.context.title + ' · Fassung ' + d.context.version,'record/' + d.context.id,'file') + '</p>' : ''),
+      (d.context ? '<p class="panel-copy">' + imagingSourceVersion(d.context) + '</p>' : ''),
     button('Versionen anzeigen','history:' + row.id,'clock')) +
     (peers.length ? panel('Weitere Aufnahmen derselben Serie','<p class="panel-copy">' +
       link('Alle ' + images.length + ' Dateien der Serie ansehen','dicom-series/' + row.id,'file') + '</p>') : '');
@@ -1208,7 +1224,8 @@ function visitEntry(row,today) {
     status(row.status === 'Abgesagt' ? row.status : visitStatus[stage] || row.status) +
     (row.visit?.arrived ? '<small>Ankunft ' + esc(visitTime(row.visit.arrived)) + '</small>' : '') +
     (row.visit?.started ? '<small>Beginn ' + esc(visitTime(row.visit.started)) + '</small>' : '') +
-    (row.preparation.stage !== 'Nicht angefordert' ? '<small>Anamnese · ' + esc(row.preparation.stage) + '</small>' : '') + '</div>' +
+    (row.preparation.stage !== 'Nicht angefordert' ? '<small>Anamnese · ' + esc(row.preparation.stage) + '</small>' : '') +
+    (row.preparation.rescheduled ? '<small>Termin seit Anamnesezuordnung geändert · Angaben erneut prüfen</small>' : '') + '</div>' +
     '<div class="actions visit-actions">' + chart + (row.preparation.record ? link('Anamnesebogen','record/' + row.preparation.record,'file') : '') +
     documentation + actions + '</div></li>';
 }
@@ -1221,7 +1238,11 @@ function visitPreparationPanel(row,preparation) {
   return panel('Anamnese zum Termin',detailList([
     ['Stand',preparation.stage],['Angefordert am',preparation.date ? timestamp(preparation.date) : ''],
     ['Zugeordnete Fassung',preparation.linkedVersion ? String(preparation.linkedVersion) : ''],
-  ]) + (preparation.record ? '<div class="panel-copy actions">' +
+    ['Termin bei Zuordnung',preparation.linkedAppointment ? displayDate(preparation.linkedAppointment.date) + ' · ' +
+      preparation.linkedAppointment.start + '–' + preparation.linkedAppointment.end + ' · Fassung ' + preparation.linkedAppointment.version :
+      preparation.record ? 'Die damalige Terminfassung ist nicht dokumentiert.' : ''],
+  ]) + (preparation.rescheduled ? '<p class="panel-copy">Der Termin wurde nach Zuordnung des Bogens verschoben. Bitte prüfen Sie, ob die Angaben noch aktuell sind.</p>' : '') +
+    (preparation.record ? '<div class="panel-copy actions">' +
     link('Anamnesebogen öffnen','record/' + preparation.record,'file') +
     button('Ursprüngliche Zuordnung ansehen','letter-source:' + preparation.record + ':' + preparation.linkedVersion,'clock','quiet') +
     '</div>' : ''),'<div class="actions">' + actions + '</div>');
@@ -1468,7 +1489,8 @@ async function labView(row) {
   return '<a class="text-link back" href="#patient/' + row.patient + '/labor">‹ Laboraufträge der Akte</a>' +
     pageHead(d.title,patient.name + ' · ' + d.status,actions) +
     panel('Zuordnung in der Praxis',detailList([['Auftragsdatum',displayDate(d.date)],['Labor',d.lab.name],['Status',d.status]]) +
-      (d.planId ? '<p class="panel-copy">' + link(d.planTitle + ' · zugeordnete Version ' + d.planVersion,'record/' + d.planId,'plan') + '</p>' : '') +
+      (d.planId ? '<p class="panel-copy">' + button(d.planTitle + ' · zugeordnete Version ' + d.planVersion + ' ansehen',
+        'history:' + d.planId + ':' + d.planVersion,'plan') + '</p>' : '') +
       (print ? '' : '<div class="panel-copy">' + labDescription(d) + '</div>'),button('Versionen anzeigen','history:' + row.id,'clock')) +
     (print ? labPrint(d) : '') +
     panel('Auftragsverlauf',table(['Datum','Vorgang','Erfasst von','Angaben'],events,'Noch keine Vorgänge dokumentiert.')) +
@@ -4443,10 +4465,14 @@ async function psiBillingForm(id) {
     return () => gkvServiceForm(caseId,null,row).catch(displayError);
   });
 }
+let psiFormRequest = 0;
 async function psiForm(id,patient) {
+  const request = ++psiFormRequest;
+  const route = routeVersion;
   const row = id ? await api('/records/' + id) : null;
   const patientId = row?.patient || patient;
   const person = await api('/patients/' + patientId);
+  if (request !== psiFormRequest || route !== routeVersion || dialog.open) return;
   const birth = person.details.birth;
   const d = row?.data || {};
   const items = new Map((d.sextants || []).map(entry => [entry.id,entry]));
@@ -8625,8 +8651,12 @@ async function runAction(action, target) {
     }
     case 'history': {
       const rows = await api('/records/' + a + '/history');
-      modal('Versionsverlauf', '<div class="versions">' + rows.map(row => '<details><summary>Version ' + row.version + ' · ' + esc(timestamp(row.timestamp)) + ' · ' +
+      const selected = b ? rows.find(row => row.version === Number(b)) : null;
+      if (b && !selected) throw new Error('Die verknüpfte Fassung wurde nicht gefunden.');
+      modal('Versionsverlauf', '<div class="versions">' + rows.map(row => '<details' + (row === selected ? ' open' : '') +
+        '><summary>Version ' + row.version + ' · ' + esc(timestamp(row.timestamp)) + ' · ' +
         esc(row.author) + '</summary>' + historyContent(row.data) + '</details>').join('') + '</div>');
+      if (selected) dialog.querySelector('.versions details[open]').scrollIntoView({block:'nearest'});
       break;
     }
     case 'account': await accountForm(a); break;

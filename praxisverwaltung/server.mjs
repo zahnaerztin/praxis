@@ -1094,8 +1094,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   function prepareTreatmentLinks(data,input,patient,current) {
     const choice = input.treatmentPlan === undefined ? current?.data.treatmentPlan : input.treatmentPlan;
-    check(!data.treatmentTargets && !choice || data.date <= localDay(),
-      'Dokumentieren Sie erbrachte Maßnahmen mit einem Behandlungstag bis heute.');
+    check(data.date <= localDay(),'Der Behandlungstag liegt in der Zukunft.');
+    check(data.date >= readPatient(patient).details.birth,'Der Behandlungstag liegt vor dem Geburtsdatum.');
     for (const [index,target] of (data.treatmentTargets || []).entries()) {
       const ref = input.targets[index].source;
       if (!ref) continue;
@@ -1172,6 +1172,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       data.baselineVersion = input.baselineVersion;
     }
     return data;
+  }
+  function validateToothDate(date,patient) {
+    check(date <= localDay(),'Das Befunddatum liegt in der Zukunft.');
+    check(date >= readPatient(patient).details.birth,'Das Befunddatum liegt vor dem Geburtsdatum.');
   }
   function normalizePsi(input,patient) {
     const data = preparePsi(input,readPatient(patient).details.birth);
@@ -1663,20 +1667,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   function patientArchiveFiles(data) {
     const file = archiveFile;
+    const versioned = (version,...args) => ({...file(...args),version});
     const files = [];
     for (const entry of data.entries) {
       const details = entry.versions[0]?.data;
       if (entry.kind === 'attachment') files.push(file('PDF/' + entry.id + '.pdf',details?.filename || 'PDF-Unterlage',entry.id,
         'attachments','content','record=?',[entry.id],false,details?.size));
       const current = entry.versions.at(-1)?.data;
-      if (entry.kind === 'incomingdocument' && pendingDocumentStates.includes(current?.status)) files.push(file(
-        'PDF/Eingang-' + entry.id + '.pdf',details?.filename || 'Eingereichte PDF-Unterlage',entry.id,
-        'attachments','content','record=?',[entry.id],false,details?.size));
+      if (entry.kind === 'incomingdocument' && pendingDocumentStates.includes(current?.status)) {
+        const {read,...pending} = file('PDF/Eingang-' + entry.id + '.pdf',details?.filename || 'Eingereichte PDF-Unterlage',entry.id,
+          'attachments','content','record=?',[entry.id],false,details?.size);
+        // Intake may move or remove these bounded PDFs after the archive snapshot is prepared.
+        const bytes = read(0,pending.size);
+        check(bytes?.length === pending.size,'Eine eingereichte Unterlage fehlt oder ist unvollständig.',503);
+        files.push({...pending,bytes});
+      }
       if (entry.kind === 'payerdocument') files.push({...file('Kostentraeger/Nachweis-' + entry.id + '.pdf',
         details?.filename || 'Kostenträgernachweis',entry.id,'attachments','content','record=?',[entry.id],false,details?.size),
         digest:details?.digest});
       const issuedLetter = entry.kind === 'letter' && entry.versions.find(version => version.data.released);
-      if (issuedLetter) files.push(file('Praxisbriefe/' + issuedLetter.data.number + '.pdf',issuedLetter.data.title,entry.id,
+      if (issuedLetter) files.push(versioned(issuedLetter.version,'Praxisbriefe/' + issuedLetter.data.number + '.pdf',issuedLetter.data.title,entry.id,
         'correspondence_documents','pdf','record=?',[entry.id],true));
       if (entry.kind === 'scan') files.push(file('Scans/' + entry.id + '.stl',details?.filename || 'STL-Original',entry.id,
         'scan_assets','content','record=? AND patient=?',[entry.id,data.patient.id],true,details?.size));
@@ -1685,19 +1695,19 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     for (const entry of data.invoiceDocuments) {
       const name = entry.target === 'cancellation' ? 'Stornobeleg' : 'Rechnung';
-      files.push(file('Rechnungen/' + name + '-' + entry.invoice + '.pdf',name + ' · Fassung ' + entry.version,entry.invoice,
+      files.push(versioned(entry.version,'Rechnungen/' + name + '-' + entry.invoice + '.pdf',name + ' · Fassung ' + entry.version,entry.invoice,
         'invoice_documents','pdf','invoice=? AND target=?',[entry.invoice,entry.target],true));
     }
-    for (const entry of data.informationHandouts) files.push(file(
+    for (const entry of data.informationHandouts) files.push(versioned(entry.version,
       'Patientenunterlagen/Unterlage-' + entry.record + '-V' + entry.version + '.pdf','Patientenunterlage · Fassung ' + entry.version,
       entry.record,'patientinfo_handouts','pdf','record=? AND version=?',[entry.record,entry.version],true));
     for (const entry of data.estimateDocuments) {
       const label = entry.kind === 'notice' ? 'Laborkostenmitteilung' : 'Kostenvoranschlag';
-      files.push(file('Kostenvoranschlaege/' + label + '-' + entry.estimate + '-V' + entry.version + '.pdf',
+      files.push(versioned(entry.version,'Kostenvoranschlaege/' + label + '-' + entry.estimate + '-V' + entry.version + '.pdf',
         label + ' · Fassung ' + entry.version,entry.estimate,'kva_documents','pdf','estimate=? AND version=? AND kind=?',
         [entry.estimate,entry.version,entry.kind],true));
     }
-    for (const entry of data.fillingDocuments) files.push(file(
+    for (const entry of data.fillingDocuments) files.push(versioned(entry.version,
       'Mehrkostenvereinbarungen/Vereinbarung-' + entry.record + '-V' + entry.version + '.pdf',
       'Mehrkostenvereinbarung · Fassung ' + entry.version,entry.record,'mkv_documents','pdf',
       'record=? AND version=?',[entry.record,entry.version],true));
@@ -1712,10 +1722,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ebzPlans.get(entry.export),'ebz_test_replies','xml','id=?',[entry.id],true));
     for (const entry of data.ebzDeliveryReports) files.push(file('EBZ-Test/DSN-' + entry.id + '.eml','Technischer EBZ-Testzustellbericht',
       ebzPlans.get(entry.export),'ebz_test_delivery_reports','eml','id=?',[entry.id],true));
-    for (const entry of data.eebDocuments) files.push(file('eEB-Test/Bescheinigung-' + entry.id + '.xml','eEB-Testbescheinigung',
-      data.eebCaseLinks.find(link => link.document === entry.id)?.case_record,'eeb_test_documents','xml','id=?',[entry.id],true));
-    for (const entry of data.eebReceivedDocuments) files.push(file('eEB/Bescheinigung-' + entry.id + '.xml','Empfangene eEB-Nutzdaten',
-      data.eebReceivedCaseLinks.find(link => link.document === entry.id)?.case_record,'eeb_received_documents','xml','id=?',[entry.id],true));
+    for (const [entries,links,folder,label,table] of [
+      [data.eebDocuments,data.eebCaseLinks,'eEB-Test','eEB-Testbescheinigung','eeb_test_documents'],
+      [data.eebReceivedDocuments,data.eebReceivedCaseLinks,'eEB','Empfangene eEB-Nutzdaten','eeb_received_documents'],
+    ]) {
+      const byDocument = new Map();
+      for (const link of links) {
+        if (!byDocument.has(link.document)) byDocument.set(link.document,[]);
+        byDocument.get(link.document).push({record:link.case_record,version:link.case_version});
+      }
+      for (const entry of entries) {
+        const references = byDocument.get(entry.id) || [];
+        const reference = references.length === 1 ? references[0] : references.length ? {references} : {};
+        files.push({...file(folder + '/Bescheinigung-' + entry.id + '.xml',label,reference.record,table,'xml','id=?',[entry.id],true),...reference});
+      }
+    }
     return files;
   }
   let activeArchiveDownloads = 0;
@@ -1742,9 +1763,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/archive$/, clinicalRoles, ({req,res,account,match}) => {
     return sendScopedArchive(req,res,account,() => {
-      const data = patientCase(readPatient(match[1]));
-      const files = patientArchiveFiles(data);
-      data.archiveFiles = files.map(({path,label,record,size}) => ({path,label,record,size}));
+      const {data,files} = transaction(db,() => {
+        const data = patientCase(readPatient(match[1]));
+        return {data,files:patientArchiveFiles(data)};
+      });
+      data.archiveFiles = files.map(({path,label,record,version,references,size}) => ({path,label,record,version,references,size}));
       return {files,documents:archiveDocuments(data,files),exported:data.exported,action:'patient.archive',
         target:data.patient.id,filename:'akte-' + data.patient.number + '.zip'};
     });
@@ -2116,9 +2139,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       now:instant.toISOString(),documented};
   }
   const visitAnamnesisSource = `SELECT p.*,a.patient,json_extract(a.data,'$.date') AS date,json_extract(a.data,'$.start') AS start,
-    json_extract(a.data,'$.title') AS title,json_extract(a.data,'$.status') AS appointmentStatus,
+    json_extract(a.data,'$.end') AS end,json_extract(a.data,'$.title') AS title,json_extract(a.data,'$.status') AS appointmentStatus,
+    json_extract(v.data,'$.date') AS linkedDate,json_extract(v.data,'$.start') AS linkedStart,json_extract(v.data,'$.end') AS linkedEnd,
     json_extract(b.data,'$.status') AS formStatus,b.version AS formVersion
     FROM visit_anamnesis_requests p JOIN current_records a ON a.id=p.appointment
+    LEFT JOIN revisions v ON v.record=p.appointment AND v.version=p.linked_appointment_version
     LEFT JOIN current_records b ON b.id=p.record`;
   function currentVisitAnamnesis(appointment) {
     return get(visitAnamnesisSource + ' WHERE p.appointment=? AND p.withdrawn_at IS NULL',appointment);
@@ -2132,12 +2157,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const form = request ? {id:request.id,stage:request.formStatus || (ongoing ? 'Angefordert' : 'Termin beendet'),
       date:request.requested_at,canWithdraw:!request.record,
       ...(clinicalRoles.includes(account.role) && request.record ?
-        {record:request.record,version:request.formVersion,linkedVersion:request.linked_version} : {}),
+        {record:request.record,version:request.formVersion,linkedVersion:request.linked_version,
+          linkedAppointment:request.linked_appointment_version ?
+            {version:request.linked_appointment_version,date:request.linkedDate,start:request.linkedStart,end:request.linkedEnd} : null,
+          rescheduled:request.linked_appointment_version ?
+            request.date !== request.linkedDate || request.start !== request.linkedStart || request.end !== request.linkedEnd : null} : {}),
     } : {stage:'Nicht angefordert',canRequest:ongoing};
     return {...form,canRecord:Boolean(request && !request.record && ongoing && clinicalRoles.includes(account.role))};
   }
   function linkVisitAnamnesis(id,row) {
-    check(run('UPDATE visit_anamnesis_requests SET record=?,linked_version=? WHERE id=? AND record IS NULL AND withdrawn_at IS NULL',
+    check(run('UPDATE visit_anamnesis_requests SET record=?,linked_version=?,linked_appointment_version=' +
+      '(SELECT version FROM current_records WHERE id=appointment) WHERE id=? AND record IS NULL AND withdrawn_at IS NULL',
       row.id,row.version,id).changes === 1,'Für diesen Termin wurde inzwischen ein Bogen zugeordnet.',409);
   }
   function visitCard(account,row,instant) {
@@ -2270,7 +2300,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(Array.isArray(input.teeth) && input.teeth.length > 0 && input.teeth.length <= toothPositions.length,
       'Erfassen Sie mindestens einen Zahn und höchstens einen Befund je Zahnposition.');
     const date = day(input.date,'Befunddatum');
-    check(date <= localDay(),'Das Befunddatum liegt in der Zukunft.');
+    validateToothDate(date,match[1]);
     const entries = input.teeth.map(entry => {
       check(entry && typeof entry === 'object' && entry.toothStatus,'Wählen Sie für jeden erfassten Zahn einen Zustand.');
       return {...validateRecord('tooth',{...entry,date}),examId};
@@ -2939,6 +2969,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     else if (kind === 'parstatus') data = normalizePeriodontalStatus(input,patient);
     else if (kind === 'psi') data = normalizePsi(input,patient);
     else if (kind !== 'uptapproval') data = validateRecord(kind,thread ? {...input,title:thread.data.title} : input);
+    if (kind === 'tooth') validateToothDate(data.date,patient);
     if (kind === 'qm') {
       check(data.status !== 'Archiviert','Ein neuer QM-Eintrag kann nicht archiviert angelegt werden.',409);
       if (data.goal?.assessed) validateRecordedTime(data.goal.assessed);
@@ -3036,8 +3067,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (previous.kind === 'tooth') {
         check(data.tooth === previous.data.tooth,'Die Zahnnummer eines Befunds bleibt für den Verlauf erhalten.',409);
         check(Boolean(data.toothStatus) === Boolean(previous.data.toothStatus),'Die Befundart kann nicht geändert werden.',409);
+        validateToothDate(data.date,previous.patient);
         if (previous.data.examId) {
-          check(data.date <= localDay(),'Das Befunddatum liegt in der Zukunft.');
           data.examId = previous.data.examId;
         }
       }

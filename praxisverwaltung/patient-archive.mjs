@@ -22,6 +22,8 @@ const labels = {
   title:'Titel',date:'Datum',body:'Text',teeth:'Zähne',tooth:'Zahn',status:'Status',findings:'Befund',
   reason:'Begründung',correction:'Berichtigungsgrund',filename:'Originaldateiname',type:'Art',language:'Sprache',
   hkpSource:'Besprochene HKP-Fassung',hkpExplanation:'Erläuterung zur Behandlungsplanung',
+  hkpSupplement:'Geprüfte Erläuterungen zum Zahnersatz',explanation:'Erläuterungen',
+  risks:'Individuelle Risiken und Grenzen',aftercare:'Hinweise zur Nachsorge',
   pages:'Seiten',feedback:'Mitteilung im Patientenportal',fileRemoved:'Datei aus Eingang entfernt am',sourceIntake:'Ursprüngliche Einreichung',
   fileScan:'Schadsoftware-Prüfung',engine:'Prüfprogramm',signatureDate:'Datum der Signaturen',signatures:'Signaturversion',checkedAt:'Prüfzeitpunkt',
   nextContact:'Nächster Kontakt',event:'Vorgang',channel:'Kontaktweg',outcome:'Ergebnis',appointment:'Terminreferenz',
@@ -58,6 +60,8 @@ const labels = {
   noticeDate:'Datum des Kassenbescheids',conditions:'Bewilligter Umfang oder Auflagen',
   caseBasis:'Bezugsfassung des Kassenfalls',document:'PDF-Nachweis',before:'Vorheriger Stand',corrects:'Berichtigte Fassung',
   visit:'Besuchsablauf',visitAppointment:'Terminbezug des Behandlungseintrags',stage:'Besuchsstand',
+  appointment_version:'Terminfassung bei Anforderung',linked_appointment_version:'Terminfassung bei Zuordnung',
+  linked_version:'Zugeordnete Anamnesefassung',requested_at:'Angefordert am',withdrawn_at:'Zurückgezogen am',withdrawnBy:'Zurückgezogen durch',
   from:'Vorheriger Besuchsstand',arrived:'Ankunft',started:'Behandlungsbeginn',action:'Vorgang',
   impact:'Bedeutung für die Behandlung',knownSince:'Bekannt seit',endedOn:'Enddatum',outdated:'Erneuter Abgleich erforderlich',
   formVersion:'Vorlagenfassung',submissionVersion:'Einreichungsfassung',submission:'Angaben aus dem Patientenportal',
@@ -132,12 +136,28 @@ function valueHtml(value, format = '', key = '') {
   }).join('') + '</dl>';
 }
 
+const versionAnchor = (record,version) => 'eintrag-' + record + '-fassung-' + version;
+
 function overview(archive,files) {
+  const entries = new Map(archive.entries.map(entry => [entry.id,entry]));
+  function fileReferences(file) {
+    const references = file.references || (file.record ? [file] : []);
+    return references.map(({record,version}) => {
+      const entry = entries.get(record);
+      if (!entry) return '';
+      if (version === undefined) return ' · <a href="#eintrag-' + escape(record) + '">Zum Akteneintrag</a>';
+      const revision = entry.versions.find(item => item.version === version);
+      const label = (revision?.data.title || kinds[entry.kind] || entry.kind) + ' · Fassung ' + version;
+      return revision ? ' · <a href="#' + escape(versionAnchor(record,version)) + '">' + escape(label) + '</a>' :
+        ' · ' + escape(label) + ' (im Paket nicht enthalten)';
+    }).join('');
+  }
   const sections = archive.entries.map(entry => {
     const versions = [...entry.versions].reverse().map(({version,timestamp,author,data}) =>
       '<details' + (version === entry.versions.at(-1)?.version ? ' open' : '') + '><summary>Fassung ' + version + ' · ' +
       escape(date.format(new Date(timestamp))) + ' · ' + escape(author) + '</summary>' +
-      valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind) + '</details>').join('');
+      '<div id="' + escape(versionAnchor(entry.id,version)) + '">' +
+      valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind) + '</div></details>').join('');
     const latest = entry.versions.at(-1)?.data;
     return '<article id="eintrag-' + escape(entry.id) + '"><h3>' + escape(kinds[entry.kind] || entry.kind) +
       (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + versions + '</article>';
@@ -148,13 +168,14 @@ function overview(archive,files) {
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +
     'h2{margin-top:2rem}article{border-top:1px solid #bac9cc;padding:.6rem 0}details{padding:.35rem 0}summary{cursor:pointer}' +
     'dl{margin:.5rem 0}dt{font-weight:600}dd{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 .4rem 1rem}a{color:#155d66}' +
+    'div:target{outline:2px solid #155d66;outline-offset:3px;scroll-margin-block:3rem}' +
     '@media print{body{margin:0}article{break-inside:avoid}}</style></head><body><main><h1>Patientenakte ' + escape(archive.patient.number) +
     '</h1><p>Interne Prüffassung vom ' + escape(date.format(new Date(archive.exported))) + ' · vertraulich</p>' +
     '<p>Vor der Weitergabe Empfänger und Umfang prüfen. EBZ-Dateien in diesem Paket sind Testartefakte.</p>' +
     '<h2>Stammdaten</h2>' + valueHtml(archive.patient.details) +
     '<h2>Originaldateien</h2>' + (files.length ? '<ul>' + files.map(file =>
       '<li><a href="' + escape(file.path) + '">' + escape(file.label) + '</a>' +
-      (file.record ? ' · <a href="#eintrag-' + escape(file.record) + '">Zum Akteneintrag</a>' : '') + '</li>').join('') + '</ul>' :
+      fileReferences(file) + '</li>').join('') + '</ul>' :
       '<p>Keine Originaldateien gespeichert.</p>') +
     '<h2>Aktenverlauf</h2>' + (sections || '<p>Keine Verlaufseinträge gespeichert.</p>') +
     (metadata ? '<h2>Zuordnungen und Nachweise</h2>' + metadata : '') + '</main></body></html>';
@@ -193,7 +214,7 @@ export async function* archiveStream(exported,documents,files,format='praxiszimm
   const manifest = [];
   const chunkSize = MiB;
   for (const item of [...documents,...files]) {
-    const {path,record,label,digest,bytes} = item;
+    const {path,record,version,references,label,digest,bytes} = item;
     const size = bytes ? bytes.length : item.size;
     const stream = new ZipPassThrough(path);
     stream.mtime = new Date(exported);
@@ -212,7 +233,7 @@ export async function* archiveStream(exported,documents,files,format='praxiszimm
     check(!digest || sha256 === digest,'Die Prüfsumme einer gespeicherten Originaldatei weicht ab.',503);
     stream.push(new Uint8Array(0),true);
     yield* pending.splice(0);
-    manifest.push({path,record,label,size,sha256});
+    manifest.push({path,record,version,references,label,size,sha256});
   }
   const index = new ZipPassThrough('Dateiverzeichnis.json');
   index.mtime = new Date(exported);

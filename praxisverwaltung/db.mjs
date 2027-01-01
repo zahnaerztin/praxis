@@ -216,11 +216,13 @@ export function openDatabase(path) {
     CREATE TABLE IF NOT EXISTS visit_anamnesis_requests (
       id TEXT PRIMARY KEY, appointment TEXT NOT NULL, appointment_version INTEGER NOT NULL,
       actor TEXT NOT NULL REFERENCES accounts(id), requested_at TEXT NOT NULL,
-      record TEXT UNIQUE, linked_version INTEGER,
+      record TEXT UNIQUE, linked_version INTEGER, linked_appointment_version INTEGER,
       withdrawn_at TEXT, withdrawn_by TEXT REFERENCES accounts(id),
       FOREIGN KEY(appointment,appointment_version) REFERENCES revisions(record,version),
+      FOREIGN KEY(appointment,linked_appointment_version) REFERENCES revisions(record,version),
       FOREIGN KEY(record,linked_version) REFERENCES revisions(record,version),
       CHECK((record IS NULL)=(linked_version IS NULL)),
+      CHECK(record IS NOT NULL OR linked_appointment_version IS NULL),
       CHECK((withdrawn_at IS NULL)=(withdrawn_by IS NULL)),
       CHECK(withdrawn_at IS NULL OR record IS NULL)
     ) STRICT;
@@ -763,6 +765,30 @@ export function openDatabase(path) {
     CREATE TRIGGER IF NOT EXISTS invoice_replacement_no_delete BEFORE DELETE ON invoice_replacements
       BEGIN SELECT RAISE(ABORT,'invoice link is append-only'); END;
   `);
+  if (!db.prepare('PRAGMA table_info(visit_anamnesis_requests)').all().some(column => column.name === 'linked_appointment_version')) {
+    transaction(db,() => {
+      db.exec(`CREATE TABLE visit_anamnesis_requests_new (
+        id TEXT PRIMARY KEY, appointment TEXT NOT NULL, appointment_version INTEGER NOT NULL,
+        actor TEXT NOT NULL REFERENCES accounts(id), requested_at TEXT NOT NULL,
+        record TEXT UNIQUE, linked_version INTEGER, linked_appointment_version INTEGER,
+        withdrawn_at TEXT, withdrawn_by TEXT REFERENCES accounts(id),
+        FOREIGN KEY(appointment,appointment_version) REFERENCES revisions(record,version),
+        FOREIGN KEY(appointment,linked_appointment_version) REFERENCES revisions(record,version),
+        FOREIGN KEY(record,linked_version) REFERENCES revisions(record,version),
+        CHECK((record IS NULL)=(linked_version IS NULL)),
+        CHECK(record IS NOT NULL OR linked_appointment_version IS NULL),
+        CHECK((withdrawn_at IS NULL)=(withdrawn_by IS NULL)),
+        CHECK(withdrawn_at IS NULL OR record IS NULL)
+      ) STRICT;
+      INSERT INTO visit_anamnesis_requests_new
+        (id,appointment,appointment_version,actor,requested_at,record,linked_version,withdrawn_at,withdrawn_by)
+        SELECT id,appointment,appointment_version,actor,requested_at,record,linked_version,withdrawn_at,withdrawn_by
+        FROM visit_anamnesis_requests;
+      DROP TABLE visit_anamnesis_requests;
+      ALTER TABLE visit_anamnesis_requests_new RENAME TO visit_anamnesis_requests;
+      CREATE UNIQUE INDEX visit_anamnesis_active ON visit_anamnesis_requests(appointment) WHERE withdrawn_at IS NULL;`);
+    });
+  }
   const accountSchema = db.prepare("SELECT sql FROM sqlite_master WHERE name='accounts' AND type='table'").get().sql;
   if (!accountSchema.includes("'delegate'")) {
     db.exec('PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;');

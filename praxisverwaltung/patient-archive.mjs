@@ -127,6 +127,7 @@ const additional = {
   ebzKfoResumptions:'KFO-Testmitteilungen zur Wiederaufnahme',
   ebzKfoCourseNotices:'KFO-Testmitteilungen zu Verlauf und Leistungen',
   ebzKfoPaperNotices:'KFO-Testmitteilungen zu Papierursprüngen',
+  ebzKfoPaperEndings:'KFO-Abschluss, Abbruch und Wiederaufnahme zu Papierursprüngen',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -612,6 +613,21 @@ function overview(archive,files) {
       '</dd><dt>Papierplan</dt><dd>' + reference(planEvidence,'Papierplan') +
       '</dd><dt>Genehmigungsnachweis</dt><dd>' + reference(approvalEvidence,'Genehmigung') + '</dd></dl>';
   }
+  function kfoPaperEndingFields(items) {
+    const kinds = {completion:'Behandlungsabschluss',abandonment:'Behandlungsabbruch',resumption:'Wiederaufnahme'};
+    const reasons = {'1':'Mangelnde Kooperation des Kindes oder der Eltern','2':'Apparatur nicht anweisungsgemäß getragen',
+      '3':'Termine wiederholt nicht eingehalten','4':'Apparatur nicht sorgfältig behandelt',
+      '5':'Längere Unterbrechung der Behandlung','6':'Sonstiges'};
+    const displayDay = value => value ? value.split('-').reverse().join('.') : '';
+    return '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Art':kinds[item.kind] || item.kind,'Mitteilungsnummer':item.order_number,'Ereignisdatum':displayDay(item.event_date),
+      'Ausstellungsdatum des Papierplans':displayDay(item.paper_issue_date),
+      'Abbruchgründe':(item.reasons || []).map(code => reasons[code] || code).join('; '),'Erläuterung':item.explanation,
+      'Abbruchmitteilung':item.abandonment_order_number,'Datum der Abbruch-Testübergabe':displayDay(item.abandonment_sent_on),
+      'Ausnahmebeleg nach sechs Monaten':item.exception_evidence,
+    }) + '<dl><dt>Dokumentierter Papierursprung</dt><dd>' + revisionReference(item.paper_origin,item.paper_version,
+      'Papierursprung · Fassung ' + item.paper_version) + '</dd></dl></li>').join('') + '</ol>';
+  }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],
@@ -686,6 +702,7 @@ function overview(archive,files) {
         key === 'ebzKfoResumptions' ? kfoResumptionFields(archive[key]) :
         key === 'ebzKfoCourseNotices' ? kfoCourseFields(archive[key]) :
         key === 'ebzKfoPaperNotices' ? kfoCourseFields(archive[key]) :
+        key === 'ebzKfoPaperEndings' ? kfoPaperEndingFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +

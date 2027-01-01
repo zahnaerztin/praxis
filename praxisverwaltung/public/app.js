@@ -4602,7 +4602,8 @@ async function ebzDetail(id) {
         ...(kfoCourse.previousOrderNumber ? [['Berichtigung nach Absprache zu',kfoCourse.previousOrderNumber],['Nachweis der Absprache (lokal)',kfoCourse.correctionEvidence]] : [])] : []),
       ...(kfoEnding ? [['Art',kfoEnding.kind === 'completion' ? 'Abschluss' : kfoEnding.kind === 'resumption' ? 'Wiederaufnahme' : 'Abbruch'],
         [kfoEnding.kind === 'completion' ? 'Abschlussdatum' : kfoEnding.kind === 'resumption' ? 'Ereignisdatum (lokal)' : 'Abbruchdatum (lokal)',displayDate(kfoEnding.eventDate)],
-        ['Stand',kfoEnding.status],['Ursprünglicher Testantrag',kfoEnding.originalOrderNumber],['Zuletzt genehmigter Testantrag',kfoEnding.basisOrderNumber],
+        ['Stand',kfoEnding.status],...(kfoEnding.paperId ? [['Ursprünglicher Papierplan',displayDate(kfoEnding.issueDate)]] :
+          [['Ursprünglicher Testantrag',kfoEnding.originalOrderNumber],['Zuletzt genehmigter Testantrag',kfoEnding.basisOrderNumber]]),
         ...(kfoEnding.kind === 'resumption' ? [['Abbruch-Testmitteilung',kfoEnding.abandonmentOrderNumber],
           ['Abbruch-Testübergabe',displayDate(kfoEnding.abandonmentSentOn)],['Regelfrist bis',displayDate(kfoEnding.regularUntil)],
           ...(kfoEnding.exceptionEvidence ? [['Externer Beleg zur Ausnahme (lokal)',kfoEnding.exceptionEvidence]] : [])] : []),
@@ -4625,9 +4626,10 @@ async function ebzDetail(id) {
     ]) + '<div class="panel-copy actions">' + button(kbCase ? 'Fallfassung bei Erstellung ansehen' : 'Exportierte Fassung ansehen','ebz-plan:' + entry.id,'file') +
       link(kbCase ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : kfo ? 'Aktuellen KFO-Plan öffnen' : kfoPaper ? 'Papiergrundlage öffnen' : 'Aktuellen HKP öffnen',
         (kbCase ? 'gkvcase/' : 'record/') + entry.plan) +
-      (kfoEnding ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoEnding.originalId) +
+      (kfoEnding && !kfoEnding.paperId ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoEnding.originalId) +
         (kfoEnding.basisId !== kfoEnding.originalId ? link('Zuletzt genehmigten Testantrag öffnen','ebz/' + kfoEnding.basisId) : '') +
-        (kfoEnding.abandonmentId ? link('Abbruch-Testmitteilung öffnen','ebz/' + kfoEnding.abandonmentId) : '') : '') +
+        (kfoEnding.abandonmentId ? link('Abbruch-Testmitteilung öffnen','ebz/' + kfoEnding.abandonmentId) : '') :
+        kfoEnding?.abandonmentId ? link('Abbruch-Testmitteilung öffnen','ebz/' + kfoEnding.abandonmentId) : '') +
       (kfoCourse && !kfoCourse.paperId ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoCourse.originalId) +
         (kfoCourse.basisId !== kfoCourse.originalId ? link('Zuletzt genehmigten Testantrag öffnen','ebz/' + kfoCourse.basisId) : '') +
         (kfoCourse.previousId ? link('Vorherige Testmitteilung öffnen','ebz/' + kfoCourse.previousId) : '') :
@@ -9899,16 +9901,19 @@ function renderKfoPaper(d) {
     ['Haupt-IK',d.payerId],['Abrechnungsnummer',d.billingNumber],['Zahnarztnummer',d.dentistNumber],['Versichertenkennung',d.member]]);
 }
 async function kfoPaperView(id) {
-  const {paper,notices = [],eligible} = await api('/kfo/paper/' + id),d = paper.data;
+  const {paper,notices = [],eligible,endingEligible,resumptionEligible,endingNotices = []} = await api('/kfo/paper/' + id),d = paper.data;
   const evidence = (label,source) => '<div class="panel-copy">' + esc(label) + ' · Fassung ' + esc(source.version) + ' ' +
     button('Belegfassung ansehen','letter-source:' + source.id + ':' + source.version,'file') + ' ' + link('Dokument öffnen','record/' + source.id,'file') + '</div>';
   return '<a class="text-link back" href="#gkvcase/' + esc(d.caseId) + '">‹ KFO-Kassenfall</a>' +
     pageHead(d.title,'Papier · extern dokumentierte Grundlage · Fassung ' + paper.version,
       !state.recovery && clinical() ? (eligible ? button('Unplanmäßigen Verlauf als Test mitteilen','kfo-paper-course:' + id,'file') +
         button('Zusätzliche Leistungen als Test mitteilen','kfo-paper-additional:' + id,'file') : '') +
+        (endingEligible ? button('Abschluss als Test mitteilen','kfo-paper-ending:' + id + ':completion','file') +
+          button('Abbruch als Test mitteilen','kfo-paper-ending:' + id + ':abandonment','file') : '') +
+        (resumptionEligible ? button('Wiederaufnahme als Test anzeigen','kfo-paper-resumption:' + id,'file') : '') +
         (d.status === 'Geprüft' ? button('Papiergrundlage aufheben','kfo-paper-revoke:' + id,'close') : '') : '') +
     '<p class="panel-copy">Diese lokal geprüfte Papiergrundlage ist kein neuer elektronischer Erstantrag. Testdateien sind unsigniert und werden nicht übermittelt.</p>' +
-    (d.status === 'Geprüft' && !eligible ? '<p class="panel-copy">Die Grundlage kann derzeit nicht für neue Testmitteilungen verwendet werden. Prüfen Sie Person, Versicherung und Kassenfall gegen die dokumentierten Angaben.</p>' : '') +
+    (d.status === 'Geprüft' && !eligible && !endingEligible && !resumptionEligible ? '<p class="panel-copy">Für diese Grundlage ist derzeit keine weitere Testmitteilung verfügbar. Prüfen Sie den Verlauf sowie Person, Versicherung und Kassenfall gegen die dokumentierten Angaben.</p>' : '') +
     panel('Papiergrundlage',renderKfoPaper(d) +
       evidence('Papierplan',d.planEvidence) + evidence('Genehmigungsnachweis',d.approvalEvidence),button('Fassungen ansehen','history:' + id,'clock')) +
     panel('KFO-Testmitteilungen aus Papiergrundlage',table(['Mitteilung','Art','Ereignisdatum','Stand',''],notices.map(item => [
@@ -9919,7 +9924,12 @@ async function kfoPaperView(id) {
       esc(item.kind === 'additional' && item.status === 'Abgelehnt' ? 'Nichtzustimmung' : item.status),
       item.correctionEligible && eligible && !state.recovery ? button('Nach Absprache berichtigen',
         (item.kind === 'additional' ? 'kfo-paper-additional:' : 'kfo-paper-course:') + id + ':' + item.id,'edit') : '',
-    ]),'Noch keine Testmitteilung aus dieser Papiergrundlage vorhanden.'));
+    ]),'Noch keine Testmitteilung zu Verlauf oder zusätzlichen Leistungen vorhanden.')) +
+    panel('Abschluss, Abbruch und Wiederaufnahme · Testmitteilungen',table(['Mitteilung','Art','Ereignisdatum','Stand'],endingNotices.map(item => [
+      '<a class="text-link" href="#ebz/' + esc(item.id) + '">' + esc(item.orderNumber) + '</a>',
+      item.kind === 'completion' ? 'Abschluss' : item.kind === 'resumption' ? 'Wiederaufnahme' : 'Abbruch',
+      esc(displayDate(item.eventDate)),esc(item.status),
+    ]),'Noch keine Testmitteilung zum Behandlungsende oder zur Wiederaufnahme vorhanden.'));
 }
 async function kfoPaperForm(caseId) {
   const {billingCase,origins,evidence} = await api('/kfo/cases/' + caseId + '/paper');
@@ -10181,12 +10191,14 @@ async function kfoCourseForm(id,previousId = '',paperMode = false) {
   };
   form.elements.eventDate.addEventListener('change',sync); form.elements.issueDate.addEventListener('change',sync); sync();
 }
-async function kfoResumptionForm(id) {
-  const {resumptionEligible:eligible} = await api('/kfo/plans/' + id);
+async function kfoResumptionForm(id,paperMode = false) {
+  const data = await api((paperMode ? '/kfo/paper/' : '/kfo/plans/') + id);
+  const {resumptionEligible:eligible} = data;
   if (!eligible) throw new Error('Für diesen Plan steht keine Wiederaufnahme-Testmitteilung mehr zur Verfügung.');
   modal('KFO-Wiederaufnahme als Test anzeigen',
-    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. Die Angaben zu versicherter Person, Kasse und Praxis werden aus dem ursprünglichen Testantrag übernommen.</p>' +
-    detailList([['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber],
+    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. ' + (paperMode ? 'Die Grundlage ist ein geprüfter Papierfall; es gibt keine ursprüngliche elektronische Antragsnummer.' : 'Die Angaben zu versicherter Person, Kasse und Praxis werden aus dem ursprünglichen Testantrag übernommen.') + '</p>' +
+    detailList([...(paperMode ? [['Ursprünglicher Papierplan',displayDate(data.paper.data.issueDate)],['Papiergenehmigung',displayDate(data.paper.data.approvalDate)]] :
+      [['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber]]),
       ['Abbruch-Testmitteilung',eligible.abandonmentOrderNumber],['Abbruch-Testübergabe',displayDate(eligible.abandonmentSentOn)],
       ['Regelfrist bis',displayDate(eligible.regularUntil)]]) +
     '<p>Die Wiederaufnahme ist in der Regel innerhalb von sechs Kalendermonaten ab der Abbruch-Testübergabe vorgesehen. Bei einem späteren Ereignis klären Sie die Ausnahme und dokumentieren den externen Beleg lokal.</p>' +
@@ -10195,13 +10207,15 @@ async function kfoResumptionForm(id) {
       input('issueDate','Ausstellungsdatum der Testmitteilung',state.today,'date',true) +
       input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true)) +
     '<div data-kfo-exception>' + grid(area('exceptionEvidence','Externer Beleg zur geklärten Ausnahme (lokal)','',false)) + '</div>' +
+    (paperMode ? kfoPaperParties(data.testReview) : '') +
     boolField('goalReachable','Das Behandlungsziel ist nach Prüfung des ursprünglichen Plans weiterhin erreichbar.') +
     boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
     'Wiederaufnahme-Testmitteilung erstellen',async form => {
       const values = serialize(form), late = values.eventDate > eligible.regularUntil;
       const exceptionEvidence = form.elements.exceptionEvidence.value.trim();
       if (late && !exceptionEvidence) throw new Error('Dokumentieren Sie den externen Beleg zur geklärten Ausnahme.');
-      const saved = await api('/ebz/kfo-ending/' + eligible.basisId,'POST',{basisDecisionId:eligible.basisDecisionId,
+      const saved = await api(paperMode ? '/ebz/kfo-paper-ending/' + id : '/ebz/kfo-ending/' + eligible.basisId,'POST',{
+        ...(paperMode ? {...kfoPaperPartyInput(form),version:data.paper.version,reviewKey:data.testReview.key,patientAgreement:form.elements.patientAgreement.checked} : {basisDecisionId:eligible.basisDecisionId}),
         kind:'resumption',abandonmentId:eligible.abandonmentId,eventDate:values.eventDate,issueDate:values.issueDate,
         submissionDate:values.submissionDate,goalReachable:form.elements.goalReachable.checked,synthetic:form.elements.synthetic.checked,
         ...(late ? {exceptionEvidence} : {})});
@@ -10210,6 +10224,7 @@ async function kfoResumptionForm(id) {
     },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.goalReachable.required = form.elements.synthetic.required = true;
+  if (paperMode) setupKfoPaperParties(form);
   form.elements.eventDate.min = eligible.abandonmentSentOn;
   form.elements.eventDate.max = state.today;
   form.elements.exceptionEvidence.maxLength = 1000;
@@ -10225,16 +10240,17 @@ async function kfoResumptionForm(id) {
   form.elements.issueDate.addEventListener('change',sync);
   sync();
 }
-async function kfoEndingForm(id,kind) {
+async function kfoEndingForm(id,kind,paperMode = false) {
   if (!['completion','abandonment'].includes(kind)) throw new Error('Die Art der Testmitteilung ist ungültig.');
-  const {endingEligible} = await api('/kfo/plans/' + id);
+  const data = await api((paperMode ? '/kfo/paper/' : '/kfo/plans/') + id),{endingEligible} = data;
   if (!endingEligible) throw new Error('Für diesen Plan steht keine Abschluss- oder Abbruch-Testmitteilung mehr zur Verfügung.');
   const abandoned = kind === 'abandonment';
   modal(abandoned ? 'KFO-Abbruch als Test mitteilen' : 'KFO-Abschluss als Test mitteilen',
-    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. Die Versicherten-, Kassen- und Praxisangaben werden unverändert aus dem ursprünglichen Testantrag übernommen.</p>' +
-    detailList([['Ursprünglicher Testantrag',endingEligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',endingEligible.basisOrderNumber],
-      ['Genehmigung der Planvorlage',displayDate(endingEligible.basisApprovedOn)]]) +
-    '<p>Das Ereignis liegt frühestens am Tag der Genehmigung und spätestens heute. Das Ausstellungsdatum darf nicht davor liegen; das simulierte Erstellungsdatum liegt ab dem 01.04.2026 und am oder nach der Ausstellung.</p>' +
+    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. ' + (paperMode ? 'Die Grundlage ist ein geprüfter Papierfall; es gibt keine ursprüngliche elektronische Antragsnummer.' : 'Die Versicherten-, Kassen- und Praxisangaben werden unverändert aus dem ursprünglichen Testantrag übernommen.') + '</p>' +
+    detailList(paperMode ? [['Ursprünglicher Papierplan',displayDate(data.paper.data.issueDate)],['Papiergenehmigung',displayDate(data.paper.data.approvalDate)]] :
+      [['Ursprünglicher Testantrag',endingEligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',endingEligible.basisOrderNumber],
+        ['Genehmigung der Planvorlage',displayDate(endingEligible.basisApprovedOn)]]) +
+    '<p>Das Ereignis liegt frühestens am ' + esc(displayDate(paperMode ? endingEligible.approvedOn : endingEligible.basisApprovedOn)) + ' und spätestens heute. Das Ausstellungsdatum darf nicht davor liegen; das simulierte Erstellungsdatum liegt ab dem 01.04.2026 und am oder nach der Ausstellung.</p>' +
     (abandoned ? '<p>Das Abbruchdatum wird nur lokal dokumentiert; die ausgewählten Abbruchgründe und eine etwaige Erläuterung werden in die Testdatei aufgenommen.</p>' :
       '<p>Das Abschlussdatum wird in die Testdatei aufgenommen.</p>') +
     grid(input('eventDate',abandoned ? 'Datum des Abbruchs' : 'Datum des Abschlusses',state.today,'date',true) +
@@ -10243,7 +10259,7 @@ async function kfoEndingForm(id,kind) {
     (abandoned ? '<fieldset class="plan-part"><legend>Abbruchgründe</legend><p>Mindestens einen Grund auswählen. Bei „Sonstiges“ ist eine Erläuterung erforderlich.</p>' +
       kfoEndingReasons.map(([code,label]) => boolField('endingReason',code + ' · ' + label).replace('name="endingReason"','name="endingReason" value="' + code + '"')).join('') +
       grid(area('explanation','Erläuterung (ohne Zeilenumbruch)','',false)) + '</fieldset>' : '') +
-    boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
+    (paperMode ? kfoPaperParties(data.testReview) : '') + boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
     'Testmitteilung erstellen',async form => {
       const values = serialize(form);
       const reasons = abandoned ? [...form.querySelectorAll('input[name="endingReason"]:checked')].map(field => field.value) : [];
@@ -10251,7 +10267,8 @@ async function kfoEndingForm(id,kind) {
       const explanation = abandoned ? form.elements.explanation.value.trim() : '';
       if (abandoned && reasons.includes('6') && !explanation) throw new Error('Erläutern Sie den Abbruchgrund „Sonstiges“.');
       if (/[\r\n]/.test(explanation)) throw new Error('Bitte entfernen Sie die Zeilenumbrüche aus der Erläuterung. Ihr Text bleibt im Feld erhalten.');
-      const saved = await api('/ebz/kfo-ending/' + endingEligible.basisId,'POST',{basisDecisionId:endingEligible.basisDecisionId,kind,
+      const saved = await api(paperMode ? '/ebz/kfo-paper-ending/' + id : '/ebz/kfo-ending/' + endingEligible.basisId,'POST',{
+        ...(paperMode ? {...kfoPaperPartyInput(form),version:data.paper.version,reviewKey:data.testReview.key,patientAgreement:form.elements.patientAgreement.checked} : {basisDecisionId:endingEligible.basisDecisionId}),kind,
         eventDate:values.eventDate,issueDate:values.issueDate,submissionDate:values.submissionDate,synthetic:form.elements.synthetic.checked,
         ...(abandoned ? {reasons,...(explanation ? {explanation} : {})} : {})});
       success(saved.existing ? 'Diese Testmitteilung ist bereits vorhanden.' : 'KFO-Testmitteilung erstellt.');
@@ -10259,7 +10276,8 @@ async function kfoEndingForm(id,kind) {
     },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.synthetic.required = true;
-  form.elements.eventDate.min = endingEligible.basisApprovedOn;
+  if (paperMode) setupKfoPaperParties(form);
+  form.elements.eventDate.min = paperMode ? endingEligible.approvedOn : endingEligible.basisApprovedOn;
   form.elements.eventDate.max = state.today;
   if (abandoned) form.elements.explanation.maxLength = 600;
   const syncDates = () => {
@@ -13921,6 +13939,8 @@ async function runAction(action, target) {
     case 'kfo-paper-revoke': await kfoPaperRevoke(a); break;
     case 'kfo-paper-course': await kfoCourseForm(a,b,true); break;
     case 'kfo-paper-additional': await kfoAdditionalForm(a,b,true); break;
+    case 'kfo-paper-ending': await kfoEndingForm(a,b,true); break;
+    case 'kfo-paper-resumption': await kfoResumptionForm(a,true); break;
     case 'kfo-plan-edit': await kfoPlanForm('',a); break;
     case 'kfo-followup': await kfoPlanForm('',a,b); break;
     case 'kfo-ending': await kfoEndingForm(a,b); break;

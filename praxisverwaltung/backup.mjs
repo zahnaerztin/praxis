@@ -482,7 +482,7 @@ function summary(db) {
     assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
   }
   if (tables.has('ebz_exports') && db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
-    const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_paper_notices'].filter(table => tables.has(table));
+    const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_paper_notices','ebz_kfo_paper_endings'].filter(table => tables.has(table));
     const linkedKfoEnding = kfoNoticeTables.length ? "(e.message_type IS 'MIT' AND substr(e.order_number,14,2) IS 'KF' AND (" +
       kfoNoticeTables.map(table => `EXISTS (SELECT 1 FROM ${table} k WHERE k.notice=e.id)`).join(' OR ') + '))' : '0';
     const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
@@ -674,6 +674,7 @@ function summary(db) {
     }
   }
   const paperNoticeTable = tables.has('ebz_kfo_paper_notices');
+  assert(!tables.has('ebz_kfo_paper_endings') || paperNoticeTable,'Die Sicherung enthält KFO-Papiermitteilungen ohne Papiergrundlagenprüfung.');
   assert(paperNoticeTable || !db.prepare("SELECT 1 FROM records WHERE kind='kfopaper' LIMIT 1").get(),
     'Die Sicherung enthält KFO-Papiergrundlagen ohne Mitteilungstabelle.');
   if (paperNoticeTable) {
@@ -756,6 +757,49 @@ function summary(db) {
         JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) && notice.input.explanation === row.explanation &&
         (row.kind !== 'additional' || JSON.stringify(notice.input.services) === JSON.stringify(JSON.parse(row.services)) && notice.input.laborCents === row.labor_cents),
       'Eine KFO-Papiermitteilung hat widersprüchliche XML-, Datums- oder Stammdaten.');
+    }
+  }
+  if (tables.has('ebz_kfo_paper_endings')) {
+    const invalid = db.prepare(`SELECT n.notice FROM ebz_kfo_paper_endings n
+      LEFT JOIN ebz_exports e ON e.id=n.notice LEFT JOIN records p ON p.id=n.paper_origin
+      LEFT JOIN revisions v ON v.record=p.id AND v.version=n.paper_version
+      LEFT JOIN ebz_kfo_paper_endings a ON a.notice=n.abandonment_notice
+      LEFT JOIN ebz_exports ae ON ae.id=a.notice LEFT JOIN ebz_test_dispatches d ON d.id=n.abandonment_dispatch
+      WHERE e.id IS NULL OR e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2) IS NOT 'KF'
+        OR p.kind IS NOT 'kfopaper' OR e.plan IS NOT p.id OR e.plan_version IS NOT n.paper_version
+        OR v.data IS NULL OR json_extract(v.data,'$.status') IS NOT 'Geprüft' OR json_extract(v.data,'$.confirmation') IS NOT 1
+        OR n.kind NOT IN ('completion','abandonment','resumption') OR json_type(n.reasons) IS NOT 'array'
+        OR length(n.explanation)>600 OR length(n.exception_evidence)>1000 OR n.event_date>e.simulated_date
+        OR (n.kind='abandonment' AND (json_array_length(n.reasons) NOT BETWEEN 1 AND 6
+          OR EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.type<>'text' OR j.value NOT IN ('1','2','3','4','5','6'))
+          OR (SELECT count(DISTINCT j.value) FROM json_each(n.reasons) j)<>json_array_length(n.reasons)
+          OR (EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.value='6') AND length(trim(n.explanation))=0)))
+        OR (n.kind IN ('completion','resumption') AND (json_array_length(n.reasons)<>0 OR n.explanation<>''))
+        OR (n.kind<>'resumption' AND (n.abandonment_notice IS NOT NULL OR n.abandonment_dispatch IS NOT NULL OR n.exception_evidence<>''))
+        OR (n.kind='resumption' AND (a.notice IS NULL OR a.kind IS NOT 'abandonment' OR a.paper_origin IS NOT n.paper_origin
+          OR a.paper_version IS NOT n.paper_version OR ae.rowid>=e.rowid OR d.id IS NULL OR d.export IS NOT a.notice
+          OR d.simulated_date<ae.simulated_date OR n.event_date<d.simulated_date
+          OR (d.revoked_at IS NOT NULL AND EXISTS (SELECT 1 FROM ebz_test_dispatches child
+            WHERE child.export=n.notice AND child.revoked_at IS NULL)))) LIMIT 1`).get();
+    assert(!invalid,'Eine KFO-Papierabschlussmitteilung hat einen widersprüchlichen Papier- oder Abbruchbezug.');
+    for (const row of db.prepare(`SELECT n.*,e.xml,e.order_number,e.simulated_date,v.data AS paper_data,d.simulated_date AS sent_on
+      FROM ebz_kfo_paper_endings n JOIN ebz_exports e ON e.id=n.notice
+      JOIN revisions v ON v.record=n.paper_origin AND v.version=n.paper_version
+      LEFT JOIN ebz_test_dispatches d ON d.id=n.abandonment_dispatch`).iterate()) {
+      const notice = readEbzKfoNotice(row.xml), header = readEbzTestExportHeader(row.xml), paper = JSON.parse(row.paper_data);
+      const eventDate = day(row.event_date,'KFO-Ereignisdatum'), originalDate = day(paper.issueDate,'Papierplan-Ausstellungsdatum');
+      const identity = paper.patientIdentity || {}, insured = notice.parties.insured, provider = notice.parties.provider;
+      const sentOn = row.sent_on ? day(row.sent_on,'KFO-Abbruchübergabe') : '';
+      assert(notice.input.kind === row.kind && header.date === row.simulated_date && notice.orderNumber === row.order_number &&
+        notice.originalOrderNumber === '' && notice.originalIssued === originalDate && notice.payerId === paper.payerId &&
+        insured.Krankenversichertennummer === paper.member && insured.Name === identity.last && insured.Vorname === identity.first &&
+        insured.Geburtsdatum === day(identity.birth,'Geburtsdatum').replaceAll('-','') &&
+        provider.Abrechnungsnummer === paper.billingNumber && provider.Zahnarztnummer === paper.dentistNumber &&
+        day(paper.treatmentStart,'Ursprünglicher Behandlungsbeginn') <= eventDate && eventDate <= notice.input.issueDate &&
+        (row.kind !== 'completion' || notice.input.eventDate === eventDate) &&
+        JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) && notice.input.explanation === row.explanation &&
+        (row.kind !== 'resumption' || sentOn <= eventDate && (eventDate <= addCalendarMonths(sentOn,6) || row.exception_evidence.trim().length > 0)),
+      'Eine KFO-Papierabschlussmitteilung hat widersprüchliche XML-, Datums- oder Stammdaten.');
     }
   }
   if (tables.has('ebz_kfo_resumptions')) {

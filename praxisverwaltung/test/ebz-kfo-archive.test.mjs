@@ -163,3 +163,18 @@ test('KFO paper-origin notice links its exact documented historical revision',()
   assert.match(text,/<a href="#eintrag-nachweis-fassung-1">Genehmigung · Fassung 1<\/a>/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });
+
+test('KFO paper-origin resumption records abandonment handoff and paper version',() => {
+  const timestamp='2027-01-03T10:00:00Z';
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'papier',kind:'kfopaper',versions:[{version:2,timestamp,author:'Praxis',data:{title:'Fiktiver Papierplan'}}]},
+  ],ebzKfoPaperEndings:[{kind:'resumption',event_date:'2027-01-03',paper_issue_date:'2025-01-04',
+    order_number:'mitteilung',paper_origin:'papier',paper_version:2,reasons:[],explanation:'',
+    abandonment_order_number:'abbruch',abandonment_sent_on:'2026-07-03',exception_evidence:'Fiktiver Beleg <später>'}]};
+  const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
+  assert.match(text,/Wiederaufnahme/);
+  assert.match(text,/03\.07\.2026/);
+  assert.match(text,/Fiktiver Beleg &lt;später&gt;/);
+  assert.match(text,/<a href="#eintrag-papier-fassung-2">Papierursprung · Fassung 2<\/a>/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});

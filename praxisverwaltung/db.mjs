@@ -594,6 +594,24 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS ebz_kfo_paper_notices_origin ON ebz_kfo_paper_notices(paper_origin);
     CREATE INDEX IF NOT EXISTS ebz_kfo_paper_notices_dispatch ON ebz_kfo_paper_notices(previous_dispatch);
+    CREATE TABLE IF NOT EXISTS ebz_kfo_paper_endings (
+      notice TEXT PRIMARY KEY REFERENCES ebz_exports(id),
+      paper_origin TEXT NOT NULL,
+      paper_version INTEGER NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('completion','abandonment','resumption')),
+      event_date TEXT NOT NULL,
+      reasons TEXT NOT NULL CHECK(json_valid(reasons) AND json_type(reasons)='array'),
+      explanation TEXT NOT NULL,
+      abandonment_notice TEXT REFERENCES ebz_kfo_paper_endings(notice),
+      abandonment_dispatch TEXT REFERENCES ebz_test_dispatches(id),
+      exception_evidence TEXT NOT NULL CHECK(length(exception_evidence)<=1000),
+      FOREIGN KEY (paper_origin,paper_version) REFERENCES revisions(record,version),
+      CHECK(notice IS NOT abandonment_notice),
+      CHECK((kind='resumption' AND abandonment_notice IS NOT NULL AND abandonment_dispatch IS NOT NULL) OR
+        (kind<>'resumption' AND abandonment_notice IS NULL AND abandonment_dispatch IS NULL AND exception_evidence=''))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS ebz_kfo_paper_endings_origin ON ebz_kfo_paper_endings(paper_origin);
+    CREATE INDEX IF NOT EXISTS ebz_kfo_paper_endings_dispatch ON ebz_kfo_paper_endings(abandonment_dispatch);
     CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_groups (
       id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id), actor TEXT NOT NULL REFERENCES accounts(id),
       created TEXT NOT NULL, submission_date TEXT NOT NULL, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 2 AND 4),
@@ -1073,7 +1091,7 @@ export function openDatabase(path) {
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
     'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_par_transfer_reviews','ebz_hkp_transfer_reviews','ebz_pmb_basis','ebz_pmb_amendments',
-    'ebz_cpt_origins','ebz_cpt_amendments','ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_additional_services','ebz_kfo_paper_notices',
+    'ebz_cpt_origins','ebz_cpt_amendments','ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_additional_services','ebz_kfo_paper_notices','ebz_kfo_paper_endings',
     'ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ebz_hkp_therapy_withdrawals','ebz_hkp_therapy_successors',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',

@@ -4223,7 +4223,7 @@ async function ebzDetail(id) {
   const endedParWithoutTransfer = par && entry.message_type === 'PAR' && !parTransferCandidate &&
     replies.some(reply => reply.message.type === 'ANW' && reply.message.code === '26');
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
-    pageHead(entry.title,(kfoEnding ? (kfoEnding.kind === 'completion' ? 'KFO-Abschluss-Testmitteilung' : 'KFO-Abbruch-Testmitteilung') : pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
+    pageHead(entry.title,(kfoEnding ? (kfoEnding.kind === 'completion' ? 'KFO-Abschluss-Testmitteilung' : kfoEnding.kind === 'resumption' ? 'KFO-Wiederaufnahme-Testmitteilung' : 'KFO-Abbruch-Testmitteilung') : pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
       extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + parTransferAction + hkpTransferAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
@@ -4231,16 +4231,19 @@ async function ebzDetail(id) {
         [kbr || cpt || pmb ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
         ['Technische XML-Fehler',replies.filter(item => item.message.type === 'FEH').length]]
         .map(([label,count]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(count) + '</dd></div>').join('') +
-      '</dl><p>' + (kfoEnding ? 'Die Krankenkasse kann auf diese Testmitteilung mit einem Hinweis auf fehlenden Versicherungsschutz antworten. ' : kbr || pmb ? 'Für die Anzeige ist keine reguläre Genehmigungsantwort vorgesehen. ' : cpt ?
+      '</dl><p>' + (kfoEnding?.kind === 'resumption' ? 'Erst eine Genehmigung der Wiederaufnahme öffnet die KFO-Testplanung wieder. Bei fehlendem Versicherungsschutz ist eine Klärung erforderlich. ' : kfoEnding ? 'Die Krankenkasse kann auf diese Testmitteilung mit einem Hinweis auf fehlenden Versicherungsschutz antworten. ' : kbr || pmb ? 'Für die Anzeige ist keine reguläre Genehmigungsantwort vorgesehen. ' : cpt ?
         'Zur CPT-Mitteilung ist eine Rückmeldung bei fehlendem Versicherungsschutz möglich. ' : '') +
       'Details und Originaldateien zum Testverlauf stehen in den jeweiligen Abschnitten.</p></section>' +
     (endedParWithoutTransfer ? '<p class="panel-copy">Die Beendigung des bisherigen Leistungsanspruchs allein stellt noch keine Kassenwechselprüfung bereit. Prüfen Sie insbesondere, ob ein neuerer Plan oder eine gesondert genehmigte UPT-Verlängerung vorliegt.</p>' : '') +
     panel(kfoEnding ? 'KFO-Testmitteilung' : cpt ? 'CPT-Testmitteilung MIT 8' : kbr || pmb ? 'Testanzeige' : hkpExtension ? 'Testmitteilung MIT 7' : 'Testantrag',detailList([
       [kbr || pmb ? 'Anzeigenummer' : kfoEnding || cpt || hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[kbCase ? 'Fallfassung' : par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
       ['Logische Version',entry.schema_version],['Testdatum',displayDate(entry.simulated_date)],
-      ...(kfoEnding ? [['Art',kfoEnding.kind === 'completion' ? 'Abschluss' : 'Abbruch'],
-        [kfoEnding.kind === 'completion' ? 'Abschlussdatum' : 'Abbruchdatum (lokal)',displayDate(kfoEnding.eventDate)],
+      ...(kfoEnding ? [['Art',kfoEnding.kind === 'completion' ? 'Abschluss' : kfoEnding.kind === 'resumption' ? 'Wiederaufnahme' : 'Abbruch'],
+        [kfoEnding.kind === 'completion' ? 'Abschlussdatum' : kfoEnding.kind === 'resumption' ? 'Ereignisdatum (lokal)' : 'Abbruchdatum (lokal)',displayDate(kfoEnding.eventDate)],
         ['Stand',kfoEnding.status],['Ursprünglicher Testantrag',kfoEnding.originalOrderNumber],['Zuletzt genehmigter Testantrag',kfoEnding.basisOrderNumber],
+        ...(kfoEnding.kind === 'resumption' ? [['Abbruch-Testmitteilung',kfoEnding.abandonmentOrderNumber],
+          ['Abbruch-Testübergabe',displayDate(kfoEnding.abandonmentSentOn)],['Regelfrist bis',displayDate(kfoEnding.regularUntil)],
+          ...(kfoEnding.exceptionEvidence ? [['Externer Beleg zur Ausnahme (lokal)',kfoEnding.exceptionEvidence]] : [])] : []),
         ...(kfoEnding.reasons?.length ? [['Abbruchgründe',kfoEnding.reasons.map(code => kfoEndingReasons.find(item => item[0] === code)?.[1] || code).join(', ')]] : []),
         ...(kfoEnding.explanation ? [['Erläuterung',kfoEnding.explanation]] : [])] : []),
       ...(amendment ? [['Änderung zu Antragsnummer',amendment.original_order_number],
@@ -4260,7 +4263,8 @@ async function ebzDetail(id) {
       link(kbCase ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : kfo ? 'Aktuellen KFO-Plan öffnen' : 'Aktuellen HKP öffnen',
         (kbCase ? 'gkvcase/' : 'record/') + entry.plan) +
       (kfoEnding ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoEnding.originalId) +
-        (kfoEnding.basisId !== kfoEnding.originalId ? link('Zuletzt genehmigten Testantrag öffnen','ebz/' + kfoEnding.basisId) : '') : '') +
+        (kfoEnding.basisId !== kfoEnding.originalId ? link('Zuletzt genehmigten Testantrag öffnen','ebz/' + kfoEnding.basisId) : '') +
+        (kfoEnding.abandonmentId ? link('Abbruch-Testmitteilung öffnen','ebz/' + kfoEnding.abandonmentId) : '') : '') +
       (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
       (kbAmendment ? link(kbr ? 'Vorherige Testanzeige öffnen' : 'Vorherigen Testantrag öffnen','ebz/' + kbAmendment.original_export) : '') +
       (parAmendment ? link('Vorherigen genehmigten PAR-Testantrag öffnen','ebz/' + parAmendment.original_export) : '') +
@@ -9104,7 +9108,7 @@ function renderKfoPlan(d) {
     ['Voraussichtliche Quartale',c.quarters],['Gesamtkosten',money(c.totalCents)],['Material- und Laborkosten',c.laborCents == null ? 'Keine Angabe' : money(c.laborCents)]]);
 }
 async function kfoPlanView(id) {
-  const {plan,applications,initialBlocked,followupEligible,endingEligible,endingNotices = []} = await api('/kfo/plans/' + id);
+  const {plan,applications,initialBlocked,followupEligible,endingEligible,resumptionEligible,endingNotices = []} = await api('/kfo/plans/' + id);
   const d = plan.data;
   return '<a class="text-link back" href="#gkvcase/' + esc(d.caseId) + '">‹ KFO-Kassenfall</a>' +
     pageHead(d.title,'KFO-Behandlungsplan · Fassung ' + plan.version,
@@ -9113,7 +9117,8 @@ async function kfoPlanView(id) {
         (followupEligible ? button('Therapieänderung planen','kfo-followup:' + id + ':therapyChange','plus') +
           button('Verlängerung planen','kfo-followup:' + id + ':extension','plus') : '') +
         (endingEligible ? button('Abschluss als Test mitteilen','kfo-ending:' + id + ':completion','file') +
-          button('Abbruch als Test mitteilen','kfo-ending:' + id + ':abandonment','file') : '') : '') +
+          button('Abbruch als Test mitteilen','kfo-ending:' + id + ':abandonment','file') : '') +
+        (resumptionEligible ? button('Wiederaufnahme als Test anzeigen','kfo-resumption:' + id,'file') : '') : '') +
     '<p class="panel-copy">Aus dieser Planfassung kann ein lokaler, unsignierter EBZ-Testantrag mit ausschließlich fiktiven Daten erstellt werden. Er wird nicht übermittelt.</p>' +
     (initialBlocked ? '<p class="panel-copy">Für diesen Plan ist derzeit kein weiterer Testantrag möglich. Prüfen Sie Übergaben, Rückmeldungen und die wirksame Genehmigung.</p>' : '') +
     (initialBlocked && d.followup ? '<p class="panel-copy">Dieser Folgeplan kann derzeit nicht bearbeitet werden. Prüfen Sie den Testverlauf und die zuletzt wirksame Genehmigung.</p>' : '') +
@@ -9129,14 +9134,58 @@ async function kfoPlanView(id) {
       (d.followup.basisId && d.followup.basisId !== d.followup.originalId ? link('Zuletzt genehmigten Folgeantrag öffnen','ebz/' + d.followup.basisId,'file') : '') +
       (d.followup.basisPlanId && d.followup.basisPlanId !== d.followup.originalPlanId ? link('Plan der Vorlage öffnen','record/' + d.followup.basisPlanId,'file') : '') + '</p>') : '') +
     panel('Behandlungsplanung',renderKfoPlan(d),button('Planfassungen ansehen','history:' + id,'clock')) +
-    panel('KFO-Abschluss und Abbruch · Testmitteilungen',table(['Mitteilung','Art','Ereignisdatum','Stand'],endingNotices.map(item => [
+    panel('KFO-Abschluss, Abbruch und Wiederaufnahme · Testmitteilungen',table(['Mitteilung','Art','Ereignisdatum','Stand'],endingNotices.map(item => [
       '<a class="text-link" href="#ebz/' + esc(item.id) + '">' + esc(item.orderNumber) + '</a>',
-      item.kind === 'completion' ? 'Abschluss' : 'Abbruch',esc(displayDate(item.eventDate)),esc(item.status),
-    ]),'Noch keine KFO-Abschluss- oder Abbruch-Testmitteilung vorhanden.')) +
+      item.kind === 'completion' ? 'Abschluss' : item.kind === 'resumption' ? 'Wiederaufnahme' : 'Abbruch',esc(displayDate(item.eventDate)),esc(item.status),
+    ]),'Noch keine KFO-Testmitteilung zum Behandlungsverlauf vorhanden.')) +
     ebzApplications(applications,plan.version,'Planfassung','KFO-Testanträge');
 }
 const kfoEndingReasons = [['1','Mangelnde Kooperation des Kindes oder der Eltern'],['2','Apparatur nicht anweisungsgemäß getragen'],
   ['3','Termine wiederholt nicht eingehalten'],['4','Apparatur nicht sorgfältig behandelt'],['5','Längere Unterbrechung'],['6','Sonstiges']];
+async function kfoResumptionForm(id) {
+  const {resumptionEligible:eligible} = await api('/kfo/plans/' + id);
+  if (!eligible) throw new Error('Für diesen Plan steht keine Wiederaufnahme-Testmitteilung mehr zur Verfügung.');
+  modal('KFO-Wiederaufnahme als Test anzeigen',
+    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. Die Angaben zu versicherter Person, Kasse und Praxis werden aus dem ursprünglichen Testantrag übernommen.</p>' +
+    detailList([['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber],
+      ['Abbruch-Testmitteilung',eligible.abandonmentOrderNumber],['Abbruch-Testübergabe',displayDate(eligible.abandonmentSentOn)],
+      ['Regelfrist bis',displayDate(eligible.regularUntil)]]) +
+    '<p>Die Wiederaufnahme ist in der Regel innerhalb von sechs Kalendermonaten ab der Abbruch-Testübergabe vorgesehen. Bei einem späteren Ereignis klären Sie die Ausnahme und dokumentieren den externen Beleg lokal.</p>' +
+    '<p>Das Ereignisdatum wird nur lokal dokumentiert und nicht in die Testdatei übernommen. Die Behandlung wird in diesem Test erst nach einer Genehmigungsantwort wieder für Folgeanträge geöffnet. Eine tatsächliche Wiederaufnahme wird damit nicht festgestellt.</p>' +
+    grid(input('eventDate','Ereignisdatum der Wiederaufnahme (lokal)',state.today,'date',true) +
+      input('issueDate','Ausstellungsdatum der Testmitteilung',state.today,'date',true) +
+      input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true)) +
+    '<div data-kfo-exception>' + grid(area('exceptionEvidence','Externer Beleg zur geklärten Ausnahme (lokal)','',false)) + '</div>' +
+    boolField('goalReachable','Das Behandlungsziel ist nach Prüfung des ursprünglichen Plans weiterhin erreichbar.') +
+    boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
+    'Wiederaufnahme-Testmitteilung erstellen',async form => {
+      const values = serialize(form), late = values.eventDate > eligible.regularUntil;
+      const exceptionEvidence = form.elements.exceptionEvidence.value.trim();
+      if (late && !exceptionEvidence) throw new Error('Dokumentieren Sie den externen Beleg zur geklärten Ausnahme.');
+      const saved = await api('/ebz/kfo-ending/' + eligible.basisId,'POST',{basisDecisionId:eligible.basisDecisionId,
+        kind:'resumption',abandonmentId:eligible.abandonmentId,eventDate:values.eventDate,issueDate:values.issueDate,
+        submissionDate:values.submissionDate,goalReachable:form.elements.goalReachable.checked,synthetic:form.elements.synthetic.checked,
+        ...(late ? {exceptionEvidence} : {})});
+      success(saved.existing ? 'Diese Testmitteilung ist bereits vorhanden.' : 'Wiederaufnahme-Testmitteilung erstellt.');
+      return () => go('ebz/' + saved.id);
+    });
+  const form = dialog.querySelector('form');
+  form.elements.goalReachable.required = form.elements.synthetic.required = true;
+  form.elements.eventDate.min = eligible.abandonmentSentOn;
+  form.elements.eventDate.max = state.today;
+  form.elements.exceptionEvidence.maxLength = 1000;
+  const sync = () => {
+    form.elements.issueDate.min = form.elements.eventDate.value;
+    form.elements.submissionDate.min = [form.elements.issueDate.value,'2026-04-01'].sort().at(-1);
+    const late = Boolean(form.elements.eventDate.value && form.elements.eventDate.value > eligible.regularUntil);
+    form.querySelector('[data-kfo-exception]').hidden = !late;
+    form.elements.exceptionEvidence.disabled = !late;
+    form.elements.exceptionEvidence.required = late;
+  };
+  form.elements.eventDate.addEventListener('change',sync);
+  form.elements.issueDate.addEventListener('change',sync);
+  sync();
+}
 async function kfoEndingForm(id,kind) {
   if (!['completion','abandonment'].includes(kind)) throw new Error('Die Art der Testmitteilung ist ungültig.');
   const {endingEligible} = await api('/kfo/plans/' + id);
@@ -12588,6 +12637,7 @@ async function runAction(action, target) {
     case 'kfo-plan-edit': await kfoPlanForm('',a); break;
     case 'kfo-followup': await kfoPlanForm('',a,b); break;
     case 'kfo-ending': await kfoEndingForm(a,b); break;
+    case 'kfo-resumption': await kfoResumptionForm(a); break;
     case 'ebz-kfo': await ebzKfoForm(a); break;
     case 'ebz-kgl': await ebzKbForm(a); break;
     case 'ebz-kbr': await ebzKbForm(a,true); break;
@@ -12674,7 +12724,15 @@ async function runAction(action, target) {
     case 'ebz-hkp-amendment': await ebzHkpAmendmentForm(a); break;
     case 'ebz-plan': {
       const {entry,snapshot} = await api('/ebz/' + a);
-      modal('Exportierte Fassung ' + snapshot.version,entry.source_kind === 'parstatus' ? renderPar(snapshot.data) : entry.source_kind === 'kfoplan' ? renderKfoPlan(snapshot.data) : renderPlan(snapshot.data));
+      const source = snapshot.data;
+      const content = entry.source_kind === 'gkvcase' ? detailList([
+        ['Titel',source.title],['Quartal',quarterLabel(source.quarter)],['Leistungsbereich',source.department],
+        ['Kostenträger',source.payer],['Haupt-IK',source.ik],['Versichertennummer',source.member],
+        ['Nachweis',source.proof],['Prüfdatum',source.proofDate ? displayDate(source.proofDate) : ''],
+        ['Versichert ab',source.coverageFrom ? displayDate(source.coverageFrom) : ''],
+        ['Versichert bis',source.coverageUntil ? displayDate(source.coverageUntil) : ''],['Notiz',source.body],
+      ]) : entry.source_kind === 'parstatus' ? renderPar(source) : entry.source_kind === 'kfoplan' ? renderKfoPlan(source) : renderPlan(source);
+      modal((entry.source_kind === 'gkvcase' ? 'Fallfassung bei Erstellung ' : 'Exportierte Fassung ') + snapshot.version,content);
       break;
     }
     case 'ebz-upt-origin': {

@@ -14,6 +14,7 @@ import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
 import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader,readSwsParEbz} from './ebz-reply.mjs';
 import {swsParEbzReference} from './sws-par.mjs';
 import {day} from './domain.mjs';
+import {addCalendarMonths} from './berlin-time.mjs';
 
 const execute = promisify(execFile);
 const databaseOptions = {readOnly:true,enableForeignKeyConstraints:true};
@@ -400,8 +401,9 @@ function summary(db) {
     assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
   }
   if (tables.has('ebz_exports') && db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
-    const linkedKfoEnding = tables.has('ebz_kfo_endings') ?
-      "(e.message_type IS 'MIT' AND substr(e.order_number,14,2) IS 'KF' AND EXISTS (SELECT 1 FROM ebz_kfo_endings k WHERE k.notice=e.id))" : '0';
+    const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions'].filter(table => tables.has(table));
+    const linkedKfoEnding = kfoNoticeTables.length ? "(e.message_type IS 'MIT' AND substr(e.order_number,14,2) IS 'KF' AND (" +
+      kfoNoticeTables.map(table => `EXISTS (SELECT 1 FROM ${table} k WHERE k.notice=e.id)`).join(' OR ') + '))' : '0';
     const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
       JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
       LEFT JOIN current_records c ON c.id=json_extract(v.data,'$.caseId')
@@ -521,6 +523,42 @@ function summary(db) {
         ['Name','Vorname','Geburtsdatum','Krankenversichertennummer','Ersatznummer'].every(key =>
           (original.insured[key] || '') === (previous.insured[key] || '')),
       'Eine KFO-Testmitteilung hat widersprüchliche XML-Kopf-, Datums- oder Stammdaten.');
+    }
+  }
+  if (tables.has('ebz_kfo_resumptions')) {
+    const invalid = db.prepare(`SELECT n.notice FROM ebz_kfo_resumptions n
+      LEFT JOIN ebz_exports e ON e.id=n.notice
+      LEFT JOIN ebz_kfo_endings ending ON ending.notice=n.abandonment_notice
+      LEFT JOIN ebz_exports abandoned ON abandoned.id=ending.notice
+      LEFT JOIN ebz_test_dispatches d ON d.id=n.abandonment_dispatch
+      LEFT JOIN ebz_exports original ON original.id=ending.original_export
+      LEFT JOIN ebz_exports basis ON basis.id=ending.basis_export
+      WHERE e.id IS NULL OR e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2) IS NOT 'KF'
+        OR ending.notice IS NULL OR ending.kind IS NOT 'abandonment' OR abandoned.message_type IS NOT 'MIT'
+        OR d.id IS NULL OR d.export IS NOT ending.notice OR d.simulated_date<abandoned.simulated_date
+        OR original.id IS NULL OR basis.id IS NULL OR e.plan IS NOT basis.plan OR e.plan_version IS NOT basis.plan_version
+        OR e.id IS ending.notice OR EXISTS (SELECT 1 FROM ebz_kfo_endings duplicate WHERE duplicate.notice=e.id)
+        OR n.event_date<d.simulated_date OR n.event_date>e.simulated_date
+        OR length(n.exception_evidence)>1000 LIMIT 1`).get();
+    assert(!invalid,'Eine KFO-Wiederaufnahmemitteilung hat einen widersprüchlichen historischen Abbruch- oder Übergabebezug.');
+    for (const row of db.prepare(`SELECT n.*,e.xml,e.order_number,e.simulated_date,d.simulated_date AS sent_on,
+      o.order_number AS original_order_number,o.xml AS original_xml,b.xml AS basis_xml
+      FROM ebz_kfo_resumptions n JOIN ebz_exports e ON e.id=n.notice
+      JOIN ebz_kfo_endings k ON k.notice=n.abandonment_notice
+      JOIN ebz_test_dispatches d ON d.id=n.abandonment_dispatch
+      JOIN ebz_exports o ON o.id=k.original_export JOIN ebz_exports b ON b.id=k.basis_export`).iterate()) {
+      const notice = readEbzKfoNotice(row.xml), noticeHeader = readEbzTestExportHeader(row.xml);
+      const originalHeader = readEbzTestExportHeader(row.original_xml), basisHeader = readEbzTestExportHeader(row.basis_xml);
+      const parties = readEbzKfoParties(row.original_xml);
+      const eventDate = day(row.event_date,'KFO-Wiederaufnahmedatum'), sentOn = day(row.sent_on,'KFO-Abbruchübergabe');
+      const sameFields = (a,b) => JSON.stringify(Object.entries(a).sort(([left],[right]) => left.localeCompare(right))) ===
+        JSON.stringify(Object.entries(b).sort(([left],[right]) => left.localeCompare(right)));
+      assert(notice.input.kind === 'resumption' && noticeHeader.date === row.simulated_date && notice.orderNumber === row.order_number &&
+        notice.originalOrderNumber === row.original_order_number && notice.originalIssued === originalHeader.issued &&
+        notice.payerId === parties.payerId && sameFields(notice.parties.insured,parties.insured) &&
+        sameFields(notice.parties.provider,parties.provider) && sentOn <= eventDate && basisHeader.issued <= eventDate &&
+        eventDate <= notice.input.issueDate && (eventDate <= addCalendarMonths(sentOn,6) || row.exception_evidence.trim().length > 0),
+      'Eine KFO-Wiederaufnahmemitteilung hat widersprüchliche XML-, Datums- oder Ausnahmeangaben.');
     }
   }
   if (tables.has('ebz_hkp_amendments')) {

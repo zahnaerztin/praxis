@@ -91,3 +91,23 @@ test('KFO ending archive explains the event and links both exact plan revisions'
   assert.match(text,/<a href="#eintrag-basis-fassung-2">Bezugsplan · Fassung 2<\/a>/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });
+
+test('KFO resumption archive preserves the abandonment handoff and original plan links',() => {
+  const timestamp='2031-02-01T10:00:00Z';
+  const data={title:'Fiktiver Plan',date:'2027-01-01',plannedStart:'2027-01-02',clinical:{}};
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'original',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data}]},
+    {id:'basis',kind:'kfoplan',versions:[{version:2,timestamp,author:'Praxis',data}]},
+  ],ebzKfoResumptions:[{event_date:'2031-01-04',abandonment_sent_on:'2030-06-03',order_number:'wiederaufnahme',
+    abandonment_order_number:'abbruchnummer',original_order_number:'erstnummer',basis_order_number:'folgenummer',
+    original_plan:'original',original_version:1,basis_plan:'basis',basis_version:2,exception_evidence:'Fiktiver Beleg <später>'}]};
+  const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
+  assert.match(text,/KFO-Testmitteilungen zur Wiederaufnahme/);
+  assert.match(text,/04\.01\.2031/);
+  assert.match(text,/03\.06\.2030/);
+  assert.match(text,/abbruchnummer/);
+  assert.match(text,/Fiktiver Beleg &lt;später&gt;/);
+  assert.match(text,/<a href="#eintrag-original-fassung-1">Erstantrag · Fassung 1<\/a>/);
+  assert.match(text,/<a href="#eintrag-basis-fassung-2">Bezugsplan · Fassung 2<\/a>/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});

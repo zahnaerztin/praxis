@@ -120,6 +120,7 @@ const additional = {
   hkpTransferReviews:'Lokale Zahnersatz-Kassenwechselprüfungen',
   cptOrigins:'PAR-Bezugsnachweise der CPT-Testmitteilungen',
   ebzKfoEndings:'KFO-Testmitteilungen zu Abschluss und Abbruch',
+  ebzKfoResumptions:'KFO-Testmitteilungen zur Wiederaufnahme',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -488,6 +489,18 @@ function overview(archive,files) {
       'Erstantrag · Fassung ' + item.original_version) + '</dd><dt>Genehmigter Bezugsplan</dt><dd>' +
       revisionReference(item.basis_plan,item.basis_version,'Bezugsplan · Fassung ' + item.basis_version) + '</dd></dl></li>').join('') + '</ol>';
   }
+  function kfoResumptionFields(items) {
+    const displayDay = value => value ? value.split('-').reverse().join('.') : '';
+    return '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Art':'Wiederaufnahme nach Behandlungsabbruch',
+      'Mitteilungsnummer':item.order_number,'Wiederaufnahmedatum':displayDay(item.event_date),
+      'Abbruchmitteilung':item.abandonment_order_number,'Datum der Abbruch-Testübergabe':displayDay(item.abandonment_sent_on),
+      'Ursprüngliche Antragsnummer':item.original_order_number,'Antragsnummer des Bezugsplans':item.basis_order_number,
+      'Ausnahmebeleg nach sechs Monaten':item.exception_evidence,
+    }) + '<dl><dt>Ursprünglicher KFO-Plan</dt><dd>' + revisionReference(item.original_plan,item.original_version,
+      'Erstantrag · Fassung ' + item.original_version) + '</dd><dt>Genehmigter Bezugsplan</dt><dd>' +
+      revisionReference(item.basis_plan,item.basis_version,'Bezugsplan · Fassung ' + item.basis_version) + '</dd></dl></li>').join('') + '</ol>';
+  }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],
@@ -542,6 +555,7 @@ function overview(archive,files) {
       psiInlineHandoffCorrectionFields(archive[key]) : key === 'labInvoices' ? labInvoiceFields(archive[key]) :
         key === 'consentEvents' ? consentEventFields(archive[key]) :
         key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) :
+        key === 'ebzKfoResumptions' ? kfoResumptionFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +

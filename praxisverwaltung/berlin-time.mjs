@@ -28,3 +28,8 @@ export function berlinDocumentedBefore(older,newer) {
   const second = berlinOccurrences(newer.date,newer.examinationTime);
   return first.length > 0 && second.length > 0 && Math.max(...first) < Math.min(...second);
 }
+export function addCalendarMonths(date,months) {
+  const [year,month,dayOfMonth] = date.split('-').map(Number);
+  const last = new Date(Date.UTC(year,month + months,0)).getUTCDate();
+  return new Date(Date.UTC(year,month - 1 + months,Math.min(last,dayOfMonth))).toISOString().slice(0,10);
+}

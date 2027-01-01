@@ -6,9 +6,10 @@ const block = (name,parts) => ebzBlock('mit',name,parts);
 
 export function buildEbzTestKfoNotice({origin,basis,input,now}) {
   check(input?.synthetic === true,'Bestätigen Sie den Einsatz fiktiver Daten für die KFO-Testmitteilung.');
-  const kind = one(input.kind,['completion','abandonment'],'Art der KFO-Testmitteilung');
+  const kind = one(input.kind,['completion','abandonment','resumption'],'Art der KFO-Testmitteilung');
   const issued = day(input.issueDate,'Ausstellungsdatum der KFO-Testmitteilung');
-  const eventDate = day(input.eventDate,kind === 'completion' ? 'Datum des Behandlungsabschlusses' : 'Datum des Behandlungsabbruchs');
+  const eventDate = day(input.eventDate,kind === 'completion' ? 'Datum des Behandlungsabschlusses' :
+    kind === 'abandonment' ? 'Datum des Behandlungsabbruchs' : 'Datum der Wiederaufnahme');
   const planDate = day(basis?.issued,'Ausstellungsdatum des Bezugsplans');
   const originalDate = day(origin?.issued,'Ausstellungsdatum des ursprünglichen KFO-Plans');
   check(originalDate <= planDate && planDate <= eventDate && eventDate <= issued,'Bezugsplan, Behandlungsereignis und Testmitteilung müssen zeitlich zusammenpassen.');
@@ -22,10 +23,10 @@ export function buildEbzTestKfoNotice({origin,basis,input,now}) {
   'Die ursprüngliche KFO-Antragsnummer und ihre Stammdaten sind unvollständig oder widersprüchlich.');
   let content;
   let normalizedReasons = [],normalizedExplanation = '';
-  if (kind === 'completion') {
+  if (kind === 'completion' || kind === 'resumption') {
     check((input.reasons === undefined || Array.isArray(input.reasons) && input.reasons.length === 0) && !input.explanation,
-      'Eine Abschlussmitteilung darf keine Abbruchgründe enthalten.');
-    content = tag('Datum_Behandlungsabschluss',ebzDate(eventDate));
+      'Eine Abschluss- oder Wiederaufnahmemitteilung darf keine Abbruchgründe enthalten.');
+    content = kind === 'completion' ? tag('Datum_Behandlungsabschluss',ebzDate(eventDate)) : '';
   } else {
     const reasons = input.reasons;
     check(Array.isArray(reasons) && reasons.length >= 1 && reasons.length <= 6 &&
@@ -43,7 +44,8 @@ export function buildEbzTestKfoNotice({origin,basis,input,now}) {
   const artifact = buildTestApplication({type:'MIT',areaOverride:'KF',issued,input,parties,now,render:noticeNumber => [
     tag('Verarbeitungskennzeichen','10'),tag('Mitteilungsnummer',noticeNumber),
     tag('Antragsnummer_urspruenglicher_Behandlungsplan',orderNumber),tag('Ausstellungsdatum',ebzDate(issued)),
-    tag('Art_der_Mitteilung',kind === 'completion' ? '1' : '3'),tag('Datum_Behandlungsplan',ebzDate(originalDate)),content,
+    tag('Art_der_Mitteilung',kind === 'completion' ? '1' : kind === 'abandonment' ? '3' : '5'),
+    tag('Datum_Behandlungsplan',ebzDate(originalDate)),content,
   ]});
   return {...artifact,input:{kind,eventDate,reasons:normalizedReasons,explanation:normalizedExplanation,issueDate:issued}};
 }

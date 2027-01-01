@@ -1,16 +1,11 @@
 import {check,day,field} from './domain.mjs';
+import {addCalendarMonths as addMonths} from './berlin-time.mjs';
 
 export const uptTimingStart = '2025-07-01';
 const interval = {A:10,B:5,C:3};
 const regularLimit = {A:2,B:4,C:6};
 const measurementLimit = {A:0,B:2,C:4};
 export const isUptService = data => data.part === 4 && /^UPT[A-G]$/i.test(data.code);
-
-function addMonths(date,months) {
-  const [year,month,dayOfMonth] = date.split('-').map(Number);
-  const last = new Date(Date.UTC(year,month - 1 + months + 1,0)).getUTCDate();
-  return new Date(Date.UTC(year,month - 1 + months,Math.min(last,dayOfMonth))).toISOString().slice(0,10);
-}
 
 export function prepareUptCourse(input,baseline,today) {
   const first = day(input.first,'Tag der ersten UPT-Leistung');

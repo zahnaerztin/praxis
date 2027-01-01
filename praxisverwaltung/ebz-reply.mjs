@@ -468,7 +468,7 @@ export function readEbzKfoNotice(xml) {
     scalar('Verarbeitungskennzeichen',value => one(value,['10'],'Verarbeitungskennzeichen')),
     scalar('Mitteilungsnummer',number),scalar('Antragsnummer_urspruenglicher_Behandlungsplan',number),
     scalar('Ausstellungsdatum',value => date(value,'Ausstellungsdatum')),
-    scalar('Art_der_Mitteilung',value => one(value,['1','3'],'Art der KFO-Mitteilung')),
+    scalar('Art_der_Mitteilung',value => one(value,['1','3','5'],'Art der KFO-Mitteilung')),
     scalar('Datum_Behandlungsplan',value => date(value,'Datum des ursprünglichen Behandlungsplans')),
     scalar('Datum_Behandlungsabschluss',value => date(value,'Datum des Behandlungsabschlusses'),0),
     ['Behandlungsabbruch',0,1,item => fields(item,namespace,[
@@ -477,8 +477,10 @@ export function readEbzKfoNotice(xml) {
     ])],
   ]);
   const completion = data.Art_der_Mitteilung === '1';
-  check(completion ? Boolean(data.Datum_Behandlungsabschluss) && !data.Behandlungsabbruch :
-    Boolean(data.Behandlungsabbruch) && !data.Datum_Behandlungsabschluss,'Mitteilungsart und KFO-Abschlussangaben widersprechen sich.');
+  const abandonment = data.Art_der_Mitteilung === '3';
+  check(completion ? Boolean(data.Datum_Behandlungsabschluss) && !data.Behandlungsabbruch : abandonment ?
+    Boolean(data.Behandlungsabbruch) && !data.Datum_Behandlungsabschluss :
+    !data.Behandlungsabbruch && !data.Datum_Behandlungsabschluss,'Mitteilungsart und KFO-Abschlussangaben widersprechen sich.');
   const reasons = data.Behandlungsabbruch?.Gruende.Grund || [];
   const explanation = data.Behandlungsabbruch?.Erlaeuterung || '';
   check(new Set(reasons).size === reasons.length && (!reasons.includes('6') || explanation),
@@ -495,7 +497,7 @@ export function readEbzKfoNotice(xml) {
   'Die Daten der KFO-Testmitteilung sind widersprüchlich.');
   return {orderNumber:data.Mitteilungsnummer,originalOrderNumber:data.Antragsnummer_urspruenglicher_Behandlungsplan,
     originalIssued:data.Datum_Behandlungsplan,payerId:header.payerId,parties,
-    input:{kind:completion ? 'completion' : 'abandonment',issueDate:data.Ausstellungsdatum,
+    input:{kind:completion ? 'completion' : abandonment ? 'abandonment' : 'resumption',issueDate:data.Ausstellungsdatum,
       ...(completion ? {eventDate:data.Datum_Behandlungsabschluss} : {}),reasons,explanation}};
 }
 

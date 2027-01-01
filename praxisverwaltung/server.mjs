@@ -2916,10 +2916,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const instant = new Date();
     const today = localDay(instant);
     const date = day(url.searchParams.get('date') || today,'Besuchsdatum');
+    const nextDay = new Date(Date.parse(date + 'T12:00:00Z') + 86400000).toISOString().split('T')[0];
+    const from = new Date(berlinInstant(date,'00:00')).toISOString();
+    const until = new Date(berlinInstant(nextDay,'00:00')).toISOString();
     const rows = all(`SELECT c.*,p.name AS patientName FROM current_records c JOIN patients p ON p.id=c.patient
       WHERE c.kind='appointment' AND (json_extract(c.data,'$.date')=? OR
-        (?=? AND json_extract(c.data,'$.date')<? AND json_extract(c.data,'$.visit.stage') IN ('waiting','treating')))
-      ORDER BY json_extract(c.data,'$.date'),json_extract(c.data,'$.start'),c.id`,date,date,today,today).map(parseRecord);
+        (?=? AND json_extract(c.data,'$.date')<? AND json_extract(c.data,'$.visit.stage') IN ('waiting','treating')) OR
+        (json_extract(c.data,'$.visit.stage') IN ('done','left') AND
+          json_extract(c.data,'$.visit.arrived')<? AND json_extract(c.data,'$.visit.at')>=?))
+      ORDER BY json_extract(c.data,'$.date'),json_extract(c.data,'$.start'),c.id`,date,date,today,today,until,from).map(parseRecord);
     audit(account.id,'visit.board.read',date);
     return {date,today,appointments:rows.map(row => visitCard(account,row,instant))};
   });

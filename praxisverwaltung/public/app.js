@@ -1623,8 +1623,9 @@ function visitDetails(visit) {
     ['Ankunft',visit.arrived && visitDateTime(visit.arrived)],['Behandlungsbeginn',visit.started && visitDateTime(visit.started)],['Begründung',visit.reason]]);
 }
 
-function visitEntry(row,today) {
+function visitEntry(row,day) {
   const stage = row.visit?.stage;
+  const showVisitTime = value => visitDate(value) === day ? visitTime(value) : visitDateTime(value);
   const actions = state.recovery ? '' : row.actions.map(action => button(visitActions[action],
     'visit-action:' + row.id + ':' + row.version + ':' + action,action === 'correct' ? 'edit' : 'check',
     ['arrive','start','finish'].includes(action) ? 'primary' : '')).join('');
@@ -1635,11 +1636,12 @@ function visitEntry(row,today) {
         row.notes.some(note => note.currentStart) ? '' : 'primary')) : '';
   return '<li class="visit-row"><div class="visit-time"><strong>' + esc(row.start + '–' + row.end) + '</strong><small>' +
     esc(row.room) + '</small></div><div class="visit-person"><strong>' + esc(row.patientName) + '</strong><span>' +
-    esc(row.title) + '</span>' + (row.date < today && ['waiting','treating'].includes(stage) ?
+    esc(row.title) + '</span>' + (row.date !== day ?
     '<small>Termin vom ' + esc(displayDate(row.date)) + '</small>' : '') + '</div><div class="visit-progress">' +
     status(row.status === 'Abgesagt' ? row.status : visitStatus[stage] || row.status) +
-    (row.visit?.arrived ? '<small>Ankunft ' + esc(visitTime(row.visit.arrived)) + '</small>' : '') +
-    (row.visit?.started ? '<small>Beginn ' + esc(visitTime(row.visit.started)) + '</small>' : '') +
+    (row.visit?.arrived ? '<small>Ankunft ' + esc(showVisitTime(row.visit.arrived)) + '</small>' : '') +
+    (row.visit?.started ? '<small>Beginn ' + esc(showVisitTime(row.visit.started)) + '</small>' : '') +
+    (['done','left'].includes(stage) && row.visit?.at ? '<small>Ende ' + esc(showVisitTime(row.visit.at)) + '</small>' : '') +
     (row.preparation.stage !== 'Nicht angefordert' ? '<small>Anamnese · ' + esc(row.preparation.stage) + '</small>' : '') +
     (row.preparation.rescheduled ? '<small>Termin seit Anamnesezuordnung geändert · Angaben erneut prüfen</small>' : '') + '</div>' +
     '<div class="actions visit-actions">' + chart + (row.preparation.record ? link('Anamnesebogen','record/' + row.preparation.record,'file') : '') +
@@ -1687,7 +1689,7 @@ async function visitBoard(date='',room='') {
   const scheduled = appointments.filter(row => row.status === 'Geplant');
   const ended = appointments.filter(row => row.status !== 'Geplant' && !['waiting','treating'].includes(row.visit?.stage));
   const listing = (title,rows,emptyText) => panel(title + ' · ' + rows.length,
-    rows.length ? '<ul class="visit-list">' + rows.map(row => visitEntry(row,data.today)).join('') + '</ul>' : empty(emptyText));
+    rows.length ? '<ul class="visit-list">' + rows.map(row => visitEntry(row,data.date)).join('') + '</ul>' : empty(emptyText));
   const controls = '<form class="filter panel-copy" id="visit-filter">' + input('date','Besuchsdatum',data.date,'date',true) +
     select('room','Behandlungsplatz',[['','Alle Behandlungsplätze'],...roomOptions],calendarRoom(room),false) +
     '<button class="btn" type="submit">Anzeigen</button></form>';

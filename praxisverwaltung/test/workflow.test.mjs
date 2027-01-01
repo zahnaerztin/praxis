@@ -2215,6 +2215,13 @@ test('patient visits coordinate arrival, treatment and closure with scopes and e
   assert.ok(documentedCard.actions.includes('finish'));
   const finishedRestart = await action(nightClinical,restarted,'finish');
   assert.equal(finishedRestart.visit.stage,'done');
+  for (const visitPath of ['visits','visits?date=2027-01-01','visits?date=2026-12-31']) {
+    const board = await nightOffice(visitPath);
+    const matching = board.appointments.filter(row => row.id === duplicate.id);
+    assert.equal(matching.length,1,visitPath);
+    assert.equal(matching[0].visit.stage,'done');
+  }
+  assert.ok(!(await nightOffice('visits?date=2027-01-02')).appointments.some(row => row.id === duplicate.id));
   const history = await nightOffice('records/' + first.id + '/history');
   assert.deepEqual(history.filter(revision => revision.data.visit).map(revision => revision.data.visit.action),
     ['finish','correct','finish','start','arrive']);

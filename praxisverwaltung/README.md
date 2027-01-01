@@ -69,9 +69,13 @@ Mit **Sperrzeit eintragen** reservieren Sie einen Behandlungsplatz oder die ganz
 
 Öffnen Sie **Besuchsliste** in der Hauptnavigation, in der Praxisübersicht oder im Terminkalender. Wählen Sie bei Bedarf einen Tag und Behandlungsplatz. Unter **Wartet** stehen die angekommenen Personen in der Reihenfolge ihrer Ankunft. Weiter laufende Besuche aus dem Vortag sind in der heutigen Liste sichtbar.
 
+Der **Terminverlauf** zeigt beendete Besuche auch an den Tagen, an denen die Person tatsächlich in der Praxis war. Bei einem Besuch über Mitternacht bleiben der geplante Termin und die tatsächlichen Zeitpunkte getrennt erkennbar.
+
 Der Empfang erfasst die Ankunft oder dokumentiert einen ausgebliebenen Termin nach Ende der geplanten Zeit. Ein wartender Besuch kann mit einer organisatorischen Begründung ohne Behandlung beendet werden. Das Behandlungsteam beginnt den Besuch, erfasst über **Behandlung dokumentieren** einen Eintrag in der zugehörigen Akte und schließt anschließend den Besuch ab. Die Anwendung verhindert gleichzeitig laufende Besuche derselben Person und parallele Behandlungen am selben Behandlungsplatz.
 
 Über **Letzten Schritt berichtigen** lässt sich der Besuch mit Begründung in den vorherigen Ablaufstand zurücksetzen. Zeitpunkte und Änderungen bleiben in den Terminfassungen sichtbar. Der Behandlungseintrag verweist auf die konkrete Terminfassung. Das Patientenportal zeigt den Terminstatus ohne die internen Zeitpunkte und Begründungen. Aus dem Besuchsstatus werden keine Rechnungen oder Kassenpositionen angelegt. [§ 630f BGB zur Behandlungsdokumentation](https://www.gesetze-im-internet.de/bgb/__630f.html), [Berliner Datenschutzbeauftragte zu Patientendaten](https://www.datenschutz-berlin.de/themen/gesundheit/patientendaten)
+
+Nach Rücknahme und erneutem Behandlungsbeginn benötigt der Abschluss eine Notiz zu diesem Start. Angaben zum früheren Start bleiben in der Akte sichtbar. Wird nur der Abschluss berichtigt und dieselbe Behandlung fortgesetzt, gilt die vorhandene Notiz weiter.
 
 ### Wiedervorlagen und Nachsorgetermine
 

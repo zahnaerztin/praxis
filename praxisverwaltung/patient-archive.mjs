@@ -502,9 +502,14 @@ function overview(archive,files) {
         'Aufklärungsgespräch · Fassung unbekannt');
     const psi = psiSource?.id && psiSource.version ? revisionReference(psiSource.id,psiSource.version,
       'PSI-Erhebung · Fassung ' + psiSource.version) : '';
-    return valueHtml(fields,'patientinfo') + (reference || psi ? '<dl>' +
+    const original = data.copy && entries.get(data.copy)?.kind === 'attachment' ? files.find(file =>
+      file.record === data.copy && file.version === 1 && file.path === 'PDF/' + data.copy + '.pdf') : null;
+    const copy = data.copy ? (original ? '<a href="' + escape(original.path) + '">Original-PDF öffnen</a> · ' +
+      revisionReference(data.copy,1,'Anhang · ursprüngliche Fassung 1') : 'Original-PDF im Paket nicht enthalten') : '';
+    return valueHtml(fields,'patientinfo') + (reference || psi || copy ? '<dl>' +
       (reference ? '<dt>Aufklärungsbezug</dt><dd>' + reference + '</dd>' : '') +
-      (psi ? '<dt>Zugeordnete PSI-Fassung</dt><dd>' + psi + '</dd>' : '') + '</dl>' : '');
+      (psi ? '<dt>Zugeordnete PSI-Fassung</dt><dd>' + psi + '</dd>' : '') +
+      (copy ? '<dt>PDF-Unterlage dieser Fassung</dt><dd>' + copy + '</dd>' : '') + '</dl>' : '');
   }
   function psiInlineHandoffCorrectionFields(corrections) {
     return '<ol>' + corrections.map(({record,source_version,actor,recorded,reason}) => {

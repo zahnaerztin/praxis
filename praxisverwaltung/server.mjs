@@ -2774,6 +2774,27 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'sws.finding.read',patient.id + ':' + tooth);
     return {findings,total,page,pages};
   });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-services$/, clinicalRoles, ({account,match,url}) => {
+    const patient = readPatient(match[1]);
+    const code = (url.searchParams.get('code') ?? '').trim();
+    const plan = (url.searchParams.get('plan') ?? '').trim();
+    check(code.length <= 1024 && plan.length <= 1024,'Leistungscode oder Planreferenz ist zu lang.');
+    const page = Number(url.searchParams.get('page') ?? 1);
+    const from = ` FROM current_records c, json_each(c.data,'$.events') e
+      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType') IS NULL
+      AND (?='' OR json_extract(e.value,'$.code')=?) AND (?='' OR json_extract(e.value,'$.fields[10]')=?)`;
+    const filters = [patient.id,code,code,plan,plan];
+    const {total} = get('SELECT count(*) AS total' + from,...filters);
+    const pageSize = 30;
+    const pages = Math.max(1,Math.ceil(total/pageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    const services = all(`SELECT c.id,json_extract(e.value,'$.date') AS date,json_extract(e.value,'$.line') AS line,
+      json_extract(e.value,'$.code') AS code,json_extract(e.value,'$.teeth') AS teeth,
+      coalesce(json_extract(e.value,'$.fields[10]'),'') AS planReference` + from +
+      ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',...filters,pageSize,(page-1)*pageSize);
+    audit(account.id,'sws.services.read',patient.id);
+    return {services,total,page,pages};
+  });
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-psi$/, clinicalRoles, ({account,match,url}) => {
     const patient = readPatient(match[1]);
     const page = Number(url.searchParams.get('page') ?? 1);

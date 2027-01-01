@@ -263,6 +263,45 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const afterPsiPages = new DatabaseSync(database,{readOnly:true});
   try { assert.deepEqual(afterPsiPages.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
   finally { afterPsiPages.close(); }
+  const servicePath = `patients/${patient}/sws-services`;
+  const firstServices = (await request(servicePath + '?page=1',{cookie:clinical})).result;
+  assert.equal(firstServices.total,151);
+  assert.equal(firstServices.page,1);
+  assert.equal(firstServices.pages,6);
+  assert.equal(firstServices.services.length,30);
+  assert.deepEqual(firstServices.services[0],{id:result.id,line:checked.events[0].line,date:'2020-01-02',
+    code:'KN01',teeth:'16',planReference:'PLAN-1'});
+  const secondServices = (await request(servicePath + '?page=2',{cookie:clinical})).result;
+  const finalServices = (await request(servicePath + '?page=6',{cookie:clinical})).result;
+  assert.equal(secondServices.services.length,30);
+  assert.equal(finalServices.services.length,1);
+  assert.ok(firstServices.services.at(-1).line < secondServices.services[0].line);
+  assert.equal(new Set([...firstServices.services,...secondServices.services].map(item => item.line)).size,60);
+  const foundService = (await request(`${base}/${result.id}?line=${firstServices.services[0].line}`,{cookie:clinical})).result;
+  assert.ok(foundService.events.some(item => item.line === firstServices.services[0].line && item.code === 'KN01'));
+  const filteredServices = (await request(servicePath + '?code=%20KN01%20&plan=%20PLAN-1%20',{cookie:clinical})).result;
+  assert.equal(filteredServices.total,1);
+  assert.deepEqual(filteredServices.services,[firstServices.services[0]]);
+  assert.equal((await request(servicePath + '?code=KN01',{cookie:clinical})).result.total,149);
+  assert.equal((await request(servicePath + '?code=PMMaterial',{cookie:clinical})).result.total,1);
+  assert.equal((await request(servicePath + '?plan=PLAN-1',{cookie:admin})).result.total,1);
+  for (const query of ['code=kn01','plan=plan-1','code=KN01&plan=unbekannt','code=unbekannt']) {
+    assert.equal((await request(servicePath + '?' + query,{cookie:clinical})).result.total,0);
+  }
+  assert.equal((await request(servicePath + '?code=KN01&code=PMMaterial',{cookie:clinical})).result.total,149);
+  assert.equal((await request(`patients/${otherPatient}/sws-services`,{cookie:clinical})).result.total,0);
+  for (const cookie of [office,portal]) await request(servicePath,{cookie,status:403});
+  await request(servicePath + '?page=0',{cookie:clinical,status:400});
+  await request(servicePath + '?code=' + 'x'.repeat(1025),{cookie:clinical,status:400});
+  await request(servicePath + '?plan=' + 'x'.repeat(1025),{cookie:clinical,status:400});
+  const recentService = service(1).replace('02012020','06012020');
+  const followupPreview = (await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',recentService]))).result;
+  const followupImport = (await request(base,{cookie:admin,body:{draft:followupPreview.id,token:followupPreview.token,confirmed:true}})).result;
+  const crossBatch = (await request(servicePath + '?plan=PLAN-1',{cookie:clinical})).result;
+  assert.equal(crossBatch.total,2);
+  assert.deepEqual(crossBatch.services.map(({id,date}) => ({id,date})),[
+    {id:followupImport.id,date:'2020-01-06'}, {id:result.id,date:'2020-01-02'},
+  ]);
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});

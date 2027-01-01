@@ -511,19 +511,25 @@ async function swsHistoryPage(id,patient,selected) {
   const data = await api('/patients/' + encodeURIComponent(id) + '/sws-history');
   const toothFilter = selected?.startsWith('tooth-') ? selected.slice(6) : '';
   const psiFilter = selected === 'psi';
-  const [selectedBatch,selectedLine] = toothFilter || psiFilter ? ['',''] : (selected || '').split('~',2);
+  const serviceFilter = selected === 'services';
+  const [selectedBatch,selectedLine] = toothFilter || psiFilter || serviceFilter ? ['',''] : (selected || '').split('~',2);
   const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryCounts(batch) || '–'),esc(swsHistoryPeriod(batch.from,batch.to)),
     '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
   return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selectedBatch) +
-    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
+    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
     panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
       esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
       (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
       table(['Übernommen am','Einträge','Satzarten','Zeitraum',''],rows,'Noch kein historischer Verlauf übernommen.','Übernommene Verläufe') +
-      '<div class="panel-copy actions">' + link('Historische PSI-Befunde ansehen','patient/' + id + '/sws-history/psi','file') + '</div>' +
+      '<div class="panel-copy actions">' + link('Historische Leistungen suchen','patient/' + id + '/sws-history/services','file') +
+      link('Historische PSI-Befunde ansehen','patient/' + id + '/sws-history/psi','file') + '</div>' +
       '<div class="panel-copy" data-history-batch-result></div>') +
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
+    (serviceFilter ? panel('Historische Leistungen suchen','<div class="panel-copy"><p>Filtern Sie nach den vollständigen Angaben aus dem Altsystem. Leere Felder zeigen alle Leistungen.</p>' +
+      '<form data-history-service-form>' + grid(input('code','Leistungscode') + input('plan','Planidentifikation')) +
+      '<div class="actions"><button class="btn" type="submit">Leistungen suchen</button></div></form>' +
+      '<div data-history-service-result aria-live="polite"></div></div>') : '') +
     (admin() && data.linked && !state.recovery ? panel('Verlauf aus Datei übernehmen',
       '<div class="panel-copy"><p>Wählen Sie die zu dieser Akte gehörende Datei SWS-KART.nnn. Prüfen Sie die Vorschau und den gesamten Zeitraum vor der Übernahme.</p>' +
       '<form data-history-file><label>Systemwechseldatei <input type="file" name="file" required></label> <button class="btn" type="submit">Datei prüfen</button></form>' +
@@ -633,8 +639,11 @@ function setupSwsHistory(screen) {
   const batchResult = screen.querySelector('[data-history-batch-result]');
   const previewResult = screen.querySelector('[data-history-preview]');
   const fileForm = screen.querySelector('[data-history-file]');
+  const serviceForm = screen.querySelector('[data-history-service-form]');
+  const serviceResult = screen.querySelector('[data-history-service-result]');
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
+  let serviceFilters = {code:'',plan:''};
   const showError = message => { error.textContent = message; error.hidden = !message; };
   const setBusy = value => {
     busy = value;
@@ -699,6 +708,31 @@ function setupSwsHistory(screen) {
       '<button class="btn" type="button" data-history-psi-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
       '<button class="btn" type="button" data-history-psi-page="' + (data.page + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
+  async function loadServices(page) {
+    const query = new URLSearchParams({...serviceFilters,page:String(page)});
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-services?' + query);
+    if (!screen.isConnected) return;
+    serviceResult.innerHTML = '<p>' + esc(data.total) + ' historische Leistungen</p>' +
+      table(['Datum','Leistungscode','Zahnangabe','Planidentifikation','Zeile',''],data.services.map(item => [
+        esc(displayDate(item.date)),esc(item.code),esc(item.teeth || '–'),esc(item.planReference || '–'),esc(item.line),
+        link('Leistung öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file'),
+      ]),'Keine historischen Leistungen für diese Auswahl vorhanden.','Historische Leistungen') +
+      '<nav aria-label="Seiten der historischen Leistungen"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
+      '<button class="btn" type="button" data-history-service-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-history-service-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+  }
+  if (serviceForm) {
+    serviceForm.addEventListener('input',() => {
+      serviceResult.textContent = 'Filter geändert. Wählen Sie „Leistungen suchen“, um die Ergebnisse zu aktualisieren.';
+    });
+    serviceForm.addEventListener('submit',event => {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      serviceFilters = {code:serviceForm.elements.code.value.trim(),plan:serviceForm.elements.plan.value.trim()};
+      serviceResult.replaceChildren();
+      run(() => loadServices(1));
+    });
+  }
   if (fileForm) {
     fileForm.elements.file.addEventListener('change',() => { preview = null; previewResult.replaceChildren(); showError(''); });
     fileForm.addEventListener('submit',event => {
@@ -717,6 +751,8 @@ function setupSwsHistory(screen) {
     });
   }
   screen.addEventListener('click',event => {
+    const servicePage = event.target.closest('[data-history-service-page]');
+    if (servicePage) return run(() => loadServices(Number(servicePage.dataset.historyServicePage)));
     const psiPage = event.target.closest('[data-history-psi-page]');
     if (psiPage) return run(() => loadPsi(Number(psiPage.dataset.historyPsiPage)));
     const toothPage = event.target.closest('[data-history-tooth-page]');
@@ -746,6 +782,7 @@ function setupSwsHistory(screen) {
   });
   if (screen.dataset.toothFilter) run(() => loadTooth(1));
   else if (screen.dataset.psiFilter) run(() => loadPsi(1));
+  else if (screen.dataset.serviceFilter) run(() => loadServices(1));
   else if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1,screen.dataset.selectedLine));
 }
 root.addEventListener('toggle',event => {

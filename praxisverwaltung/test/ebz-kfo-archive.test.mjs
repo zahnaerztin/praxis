@@ -41,11 +41,33 @@ test('KFO follow-up points to the exact earlier plan revision and preserves the 
   const [html,json]=archiveDocuments(archive,[]);
   const text=html.bytes.toString();
   assert.match(text,/<a href="#eintrag-original-fassung-1">Erstantrag · Fassung 1<\/a>/);
+  assert.match(text,/<a href="#eintrag-original-fassung-1">Vorheriger Plan · Fassung 1<\/a>/);
   assert.match(text,/<dt>Art des Folgeantrags<\/dt><dd>Verlängerung<\/dd>/);
   assert.match(text,/0300000012701KF000000000000001/);
   assert.match(text,/02\.01\.2027/);
   assert.match(text,/<dt>Datum der zugrunde liegenden Testbewilligung<\/dt><dd>03\.01\.2027<\/dd>/);
   assert.match(text,/<dt>Referenz der Testbewilligung<\/dt><dd>historical-decision<\/dd>/);
   assert.match(text,/Fiktive Begründung &lt;ärztlich&gt;/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});
+
+test('KFO chain archive distinguishes original application from immediately preceding approved plan',() => {
+  const timestamp='2031-02-01T10:00:00Z';
+  const base={title:'Fiktiver Plan',date:'2027-01-01',plannedStart:'2027-01-02',clinical:{}};
+  const followup={kind:'extension',originalId:'original-export',originalPlanId:'original',originalVersion:1,
+    originalOrderNumber:'0300000012701KF000000000000001',originalStart:'2027-01-02',approvedOn:'2027-01-03',decisionId:'original-decision',
+    basisId:'basis-export',basisPlanId:'basis-plan',basisVersion:2,basisOrderNumber:'0300000012801KF000000000000002',
+    basisApprovedOn:'2028-03-04',basisDecisionId:'basis-decision',reason:'Fiktiver Folgeschritt'};
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'original',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data:base}]},
+    {id:'basis-plan',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data:base},{version:2,timestamp,author:'Praxis',data:base}]},
+    {id:'next',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data:{...base,followup}}]},
+  ]};
+  const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
+  assert.match(text,/<a href="#eintrag-original-fassung-1">Erstantrag · Fassung 1<\/a>/);
+  assert.match(text,/<a href="#eintrag-basis-plan-fassung-2">Vorheriger Plan · Fassung 2<\/a>/);
+  assert.match(text,/0300000012801KF000000000000002/);
+  assert.match(text,/<dt>Datum der Bewilligung des vorherigen Plans<\/dt><dd>04\.03\.2028<\/dd>/);
+  assert.match(text,/<dt>Referenz der Bewilligung des vorherigen Plans<\/dt><dd>basis-decision<\/dd>/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });

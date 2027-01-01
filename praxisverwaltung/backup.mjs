@@ -347,6 +347,10 @@ function summary(db) {
         LEFT JOIN records original ON original.id=o.plan
         LEFT JOIN revisions ov ON ov.record=o.plan AND ov.version=o.plan_version
         LEFT JOIN ebz_test_replies approval ON approval.id=json_extract(v.data,'$.followup.decisionId')
+        LEFT JOIN ebz_exports basis ON basis.id=json_extract(v.data,'$.followup.basisId')
+        LEFT JOIN records br ON br.id=basis.plan
+        LEFT JOIN revisions bv ON bv.record=basis.plan AND bv.version=basis.plan_version
+        LEFT JOIN ebz_test_replies ba ON ba.id=json_extract(v.data,'$.followup.basisDecisionId')
         WHERE r.kind='kfoplan' AND json_type(v.data,'$.followup') IS NOT NULL AND (
           json_type(v.data,'$.followup') IS NOT 'object'
           OR json_extract(v.data,'$.followup.kind') NOT IN ('therapyChange','extension')
@@ -370,6 +374,30 @@ function summary(db) {
           OR json_extract(approval.message,'$.decided') IS NULL
           OR json_extract(v.data,'$.followup.originalStart') < json_extract(approval.message,'$.decided')
           OR json_extract(v.data,'$.followup.originalStart') > json_extract(v.data,'$.plannedStart')
+          OR ((json_type(v.data,'$.followup.basisId') IS NOT NULL
+            OR json_type(v.data,'$.followup.basisOrderNumber') IS NOT NULL
+            OR json_type(v.data,'$.followup.basisPlanId') IS NOT NULL
+            OR json_type(v.data,'$.followup.basisVersion') IS NOT NULL
+            OR json_type(v.data,'$.followup.basisDecisionId') IS NOT NULL
+            OR json_type(v.data,'$.followup.basisApprovedOn') IS NOT NULL) AND (
+            basis.id IS NULL OR basis.message_type IS NOT 'KFO'
+            OR br.kind IS NOT 'kfoplan' OR br.patient IS NOT r.patient OR basis.plan IS r.id
+            OR EXISTS (SELECT 1 FROM ebz_exports e WHERE e.plan=r.id AND e.plan_version=v.version AND e.rowid<=basis.rowid)
+            OR basis.plan IS NOT json_extract(v.data,'$.followup.basisPlanId')
+            OR basis.plan_version IS NOT json_extract(v.data,'$.followup.basisVersion')
+            OR basis.order_number IS NOT json_extract(v.data,'$.followup.basisOrderNumber')
+            OR bv.data IS NULL OR json_extract(bv.data,'$.caseId') IS NOT json_extract(v.data,'$.caseId')
+            OR (basis.id IS NOT o.id AND json_extract(bv.data,'$.followup.originalId') IS NOT o.id)
+            OR (basis.id IS NOT o.id AND json_extract(bv.data,'$.followup.originalStart') IS NOT json_extract(v.data,'$.followup.originalStart'))
+            OR (basis.id IS o.id AND json_extract(v.data,'$.followup.basisDecisionId') IS NOT json_extract(v.data,'$.followup.decisionId'))
+            OR ba.id IS NULL OR ba.export IS NOT basis.id OR ba.kind IS NOT 'ANW'
+            OR json_extract(ba.message,'$.code') IS NOT '10' OR json_extract(ba.message,'$.outcome') IS NOT 'Genehmigt'
+            OR json_extract(ba.message,'$.orderNumber') IS NOT basis.order_number
+            OR json_extract(ba.message,'$.decided') IS NOT json_extract(v.data,'$.followup.basisApprovedOn')
+            OR json_extract(ba.message,'$.decided') IS NULL
+            OR json_extract(ba.message,'$.decided') < json_extract(approval.message,'$.decided')
+            OR json_extract(ba.message,'$.decided') > json_extract(v.data,'$.date')
+          ))
         ) LIMIT 1`).get();
       assert(!invalidFollowup,'Ein EBZ-KFO-Folgeantrag hat einen widersprüchlichen historischen Bewilligungs- oder Erstantragsbezug.');
     }

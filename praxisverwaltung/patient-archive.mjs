@@ -258,15 +258,23 @@ function kfoPlanFields(data,revisionReference) {
   });
   const followup = data.followup;
   if (!followup) return fields;
+  const basis = followup.basisId ? {planId:followup.basisPlanId,version:followup.basisVersion,
+    orderNumber:followup.basisOrderNumber,approvedOn:followup.basisApprovedOn,decisionId:followup.basisDecisionId} :
+    {planId:followup.originalPlanId,version:followup.originalVersion,orderNumber:followup.originalOrderNumber,
+      approvedOn:followup.approvedOn,decisionId:followup.decisionId};
   return valueHtml({
     'Art des Folgeantrags':followup.kind === 'therapyChange' ? 'Therapieänderung' : followup.kind === 'extension' ? 'Verlängerung' : followup.kind,
     'Ursprüngliche Antragsnummer':followup.originalOrderNumber,
     'Tatsächlicher Beginn der ursprünglichen Behandlung':displayDay(followup.originalStart),
     'Datum der zugrunde liegenden Testbewilligung':displayDay(followup.approvedOn),
     'Referenz der Testbewilligung':followup.decisionId,
+    'Antragsnummer des unmittelbar zuvor genehmigten Plans':basis.orderNumber,
+    'Datum der Bewilligung des vorherigen Plans':displayDay(basis.approvedOn),
+    'Referenz der Bewilligung des vorherigen Plans':basis.decisionId,
     'Interne Begründung':followup.reason,
   }) + '<dl><dt>Ursprünglicher KFO-Plan</dt><dd>' + revisionReference(followup.originalPlanId,followup.originalVersion,
-    'Erstantrag · Fassung ' + followup.originalVersion) + '</dd></dl>' + fields;
+    'Erstantrag · Fassung ' + followup.originalVersion) + '</dd><dt>Unmittelbar zuvor genehmigter KFO-Plan</dt><dd>' +
+    revisionReference(basis.planId,basis.version,'Vorheriger Plan · Fassung ' + basis.version) + '</dd></dl>' + fields;
 }
 
 function overview(archive,files) {

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {copyFile,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -81,7 +81,8 @@ test('KFO follow-up applications bind an effective approval and preserve its ori
     assert.equal(eligible.approvedOn,'2027-01-02');
     assert.equal(eligible.sourceVersion,original.version);
     assert.ok(eligible.decisionId);
-    const followup = {kind,originalId:first.id,decisionId:eligible.decisionId,originalStart:'2027-01-02',reason:'Fiktive Begründung'};
+    const followup = {kind,originalId:first.id,decisionId:eligible.decisionId,basisId:eligible.basisId,
+      basisDecisionId:eligible.basisDecisionId,originalStart:'2027-01-02',reason:'Fiktive Begründung'};
     const form = {...originalForm,title:'Fiktiver Folgeantrag',date:'2031-01-02',plannedStart:'2031-01-02',
       clinical:{...clinical,anamnesis:[],quarters:4},followup};
     await call(plansPath,form,403,portal);
@@ -103,6 +104,8 @@ test('KFO follow-up applications bind an effective approval and preserve its ori
     assert.match(nextXml,new RegExp('<kfoa:Antragsnummer_urspruenglicher_Behandlungsplan>' + first.orderNumber + '</kfoa:Antragsnummer_urspruenglicher_Behandlungsplan>'));
     assert.doesNotMatch(nextXml,/<kfoa:KIG(?:_E3_E4)?>/);
     assert.doesNotMatch(nextXml,/<kfoa:Angaben_zur_Anamnese>/);
+    let afterTermination = null;
+    let chainedPlan = null;
     if (kind === 'extension') {
       assert.match(nextXml,/<kfoa:Behandlungsbeginn>2027-1<\/kfoa:Behandlungsbeginn>/);
       assert.match(nextXml,/<kfoa:Beginn_Verlaengerung>2031-1<\/kfoa:Beginn_Verlaengerung>/);
@@ -131,21 +134,80 @@ test('KFO follow-up applications bind an effective approval and preserve its ori
     assert.equal((await call('ebz/replies',answer(retry.orderNumber,'2031-01-02'))).entry,retry.id);
     assert.equal((await call('kfo/plans/' + next.id)).initialBlocked,true);
     assert.equal((await call('kfo/plans/' + original.id)).followupEligible,null);
+    if (kind === 'extension') {
+      let basis = (await call('kfo/plans/' + competing.id)).followupEligible;
+      assert.equal(basis.id,first.id);
+      assert.equal(basis.basisId,retry.id);
+      assert.equal(basis.basisOrderNumber,retry.orderNumber);
+      assert.equal(basis.basisPlanId,competing.id);
+      assert.equal(basis.basisVersion,competing.version);
+      assert.ok(basis.basisDecisionId);
+      assert.equal(basis.basisApprovedOn,'2031-01-02');
+      let chain = {...form,title:'Fiktive Verlängerung nach Therapieänderung',
+        followup:{...followup,kind:'extension',basisId:basis.basisId,basisDecisionId:basis.basisDecisionId}};
+      await call(plansPath,{...chain,followup:{...chain.followup,basisId:first.id,basisDecisionId:eligible.basisDecisionId}},409);
+      await call(plansPath,{...chain,followup:{...chain.followup,basisId:'00000000-0000-0000-0000-000000000000'}},409);
+      await call(plansPath,{...chain,followup:{...chain.followup,originalStart:'2027-01-03'}},422);
+      await call(plansPath,{...chain,date:'2031-01-01'},422);
+      for (const [index,[chainKind,expectedArt]] of [['extension','05'],['therapyChange','04'],['extension','05']].entries()) {
+        chain = {...chain,followup:{...chain.followup,kind:chainKind,basisId:basis.basisId,basisDecisionId:basis.basisDecisionId}};
+        const plan = await call(plansPath,chain);
+        if (index === 0) chainedPlan = plan;
+        const review = (await call('kfo/plans/' + plan.id)).testReview;
+        const sent = await call('ebz/kfo/' + plan.id,{...payload,version:plan.version,reviewKey:review.key});
+        const xml = await call('ebz/' + sent.id + '/download');
+        assert.match(xml,new RegExp('<kfo:Art_des_Behandlungsplans>' + expectedArt + '</kfo:Art_des_Behandlungsplans>'));
+        assert.match(xml,new RegExp('<kfoa:Antragsnummer_urspruenglicher_Behandlungsplan>' + first.orderNumber + '</kfoa:Antragsnummer_urspruenglicher_Behandlungsplan>'));
+        const parallel = await call(plansPath,{...chain,title:'Paralleler Folgeentwurf'});
+        const parallelReview = (await call('kfo/plans/' + parallel.id)).testReview;
+        await call('ebz/' + sent.id + '/test-dispatches',{date:'2031-01-02',synthetic:true,
+          messageId:'kfo-chain-' + index + '@praxis.invalid',reference:'Fiktive Übergabe'});
+        await call('ebz/kfo/' + parallel.id,{...payload,version:parallel.version,reviewKey:parallelReview.key},409);
+        assert.equal((await call('ebz/replies',answer(sent.orderNumber,'2031-01-02'))).entry,sent.id);
+        assert.equal((await call('kfo/plans/' + basis.basisPlanId)).followupEligible,null);
+        basis = (await call('kfo/plans/' + plan.id)).followupEligible;
+        assert.equal(basis.basisId,sent.id);
+      }
+      const late = await call(plansPath,{...chain,title:'Weiterer fiktiver Folgeentwurf',
+        followup:{...chain.followup,basisId:basis.basisId,basisDecisionId:basis.basisDecisionId}});
+      afterTermination = {plan:late,review:(await call('kfo/plans/' + late.id)).testReview};
+    }
     const ended = answer(first.orderNumber,'2031-01-03').replace(
       '<r:Verarbeitungskennzeichen>10</r:Verarbeitungskennzeichen>',
       '<r:Verarbeitungskennzeichen>26</r:Verarbeitungskennzeichen>').replace(
       '</r:Datum_der_Entscheidung>','</r:Datum_der_Entscheidung><r:Endedatum>20310103</r:Endedatum>');
     assert.equal((await call('ebz/replies',ended)).entry,first.id);
+    if (afterTermination) await call('ebz/kfo/' + afterTermination.plan.id,
+      {...payload,version:afterTermination.plan.version,reviewKey:afterTermination.review.key},409);
     const backupPath = join(directory,'backup-' + kind + '.sqlite');
     await saveBackup(database,backupPath);
     await inspectDatabase(backupPath);
-    const backup = new DatabaseSync(backupPath);
+    const historical = join(directory,'historical-' + kind + '.sqlite');
+    await copyFile(backupPath,historical);
+    const oldBackup = new DatabaseSync(historical);
     try {
-      backup.exec('DROP TRIGGER revision_no_update');
-      backup.prepare("UPDATE revisions SET data=json_set(data,'$.followup.originalVersion',999) WHERE record=? AND version=?")
-        .run(next.id,next.version);
-      backup.exec("CREATE TRIGGER revision_no_update BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'revision is append-only'); END");
-    } finally { backup.close(); }
-    await assert.rejects(inspectDatabase(backupPath),/KFO-Folgeantrag/);
+      oldBackup.exec('DROP TRIGGER revision_no_update');
+      oldBackup.prepare(`UPDATE revisions SET data=json_remove(data,'$.followup.basisId','$.followup.basisOrderNumber',
+        '$.followup.basisPlanId','$.followup.basisVersion','$.followup.basisDecisionId','$.followup.basisApprovedOn')
+        WHERE record=? AND version=?`).run(next.id,next.version);
+      oldBackup.exec("CREATE TRIGGER revision_no_update BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'revision is append-only'); END");
+    } finally { oldBackup.close(); }
+    await inspectDatabase(historical);
+    const corruptions = [[next,'originalVersion',999],...(chainedPlan ? [
+      [chainedPlan,'basisVersion',999],[chainedPlan,'basisDecisionId','00000000-0000-0000-0000-000000000000'],
+      [chainedPlan,'originalId','00000000-0000-0000-0000-000000000000'],[chainedPlan,'basisId',null],
+    ] : [])];
+    for (const [index,[plan,key,value]] of corruptions.entries()) {
+      const damaged = join(directory,'damaged-' + kind + '-' + index + '.sqlite');
+      await copyFile(backupPath,damaged);
+      const backup = new DatabaseSync(damaged);
+      try {
+        backup.exec('DROP TRIGGER revision_no_update');
+        backup.prepare("UPDATE revisions SET data=json_set(data,?,?) WHERE record=? AND version=?")
+          .run('$.followup.' + key,value,plan.id,plan.version);
+        backup.exec("CREATE TRIGGER revision_no_update BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'revision is append-only'); END");
+      } finally { backup.close(); }
+      await assert.rejects(inspectDatabase(damaged),/KFO-Folgeantrag/);
+    }
   }
 });

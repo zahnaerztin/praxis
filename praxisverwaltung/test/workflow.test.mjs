@@ -2617,6 +2617,9 @@ test('patient handouts archive exact PDFs and auditable handoffs with strictly s
   await team('profile',{...profile,name:'Geänderter Praxisname'},200,'PUT');
   const revised = await team('records/' + info.id,{...values,version:info.version,language:'en',body:'Updated patient instructions',
     correction:'Hinweis ergänzt'},200,'PUT');
+  const staleIssue = await team(path + '/handouts',{version:info.version,confirmed:true},409);
+  assert.equal(staleIssue.code,'patientinfo_issue_changed');
+  await team(pdfPath(revised.version),undefined,404);
   await team(path + '/handoffs',{...handoff,id:randomUUID(),version:revised.version},409);
   await team(path + '/handouts',{version:revised.version,confirmed:true});
   assert.deepEqual(await portal(pdfPath(info.version)),pdf);

@@ -6121,7 +6121,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const input = await requestBody(req);
     return transaction(db,() => {
       const row = patientInfoRecord(account,match[1]);
-      check(row.version === input.version,'Die Unterlage wurde seit der Prüfung geändert.',409);
+      check(row.version === input.version,'Die Unterlage wurde seit der Prüfung geändert.',409,'patientinfo_issue_changed');
       check(input.confirmed === true,'Bestätigen Sie den Inhalt und die Zuordnung zur betroffenen Person.');
       check(row.data.date <= localDay(),'Das Datum der Patientenunterlage liegt in der Zukunft.');
       if (row.data.hkpSource) check(isCurrentHkpInformation(row),'Die zugehörige Planfassung ist nicht mehr aktuell.',409);

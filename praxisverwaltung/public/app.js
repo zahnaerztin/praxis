@@ -7093,7 +7093,7 @@ function handoutHistory(row,evidence) {
     (version.issuedAt ? invoiceFileLink(handoutPath(row.id,version.version),'Patienten-PDF') : '') +
       (version.hasCopy ? invoiceFileLink(handoutCopyPath(row.id,version.version),version.copyLabel || 'Original-PDF') : ''),
     state.recovery ? '' : button('Übergabe dokumentieren','education-handoff:' + row.id + ':' + version.version,'file'),
-  ]),'Für diese Unterlage wurde noch keine übergabefähige PDF-Fassung abgelegt.');
+  ]),'Für diese Unterlage wurde noch keine übergabefähige PDF-Fassung abgelegt.','PDF-Fassungen der Patientenunterlage');
   const handoffs = table(['Fassung','Sprache','Übergabe','Unterlagen','Empfang und Nachweis','Erfasst durch',''],evidence.handoffs.map(entry => [
     esc(entry.version),educationLanguageName(entry.language),esc(displayDate(entry.date)) + '<small>' + esc(entry.channel) + '</small>',
     esc(informationScope[entry.scope]),
@@ -7102,8 +7102,10 @@ function handoutHistory(row,evidence) {
     entry.correctedAt ? status('Berichtigt') + '<small class="long-text">' +
       esc([entry.correctedBy,timestamp(entry.correctedAt),entry.correction].join(' · ')) + '</small>' :
       state.recovery ? '' : button('Übergabevermerk berichtigen','education-handoff-correct:' + row.id + ':' + entry.id,'edit'),
-  ]),'Außerhalb des Portals wurden noch keine Übergaben dokumentiert.');
-  return panel('PDF-Fassungen',documents) + panel('Übergaben außerhalb des Portals',handoffs);
+  ]),'Außerhalb des Portals wurden noch keine Übergaben dokumentiert.','Übergaben außerhalb des Portals');
+  const scrollHint = '<p class="clinical-table-hint">Bei Bedarf seitlich scrollen, um alle Angaben zu sehen.</p>';
+  return panel('PDF-Fassungen',(evidence.versions.length ? scrollHint : '') + documents) +
+    panel('Übergaben außerhalb des Portals',(evidence.handoffs.length ? scrollHint : '') + handoffs);
 }
 async function patientInfoView(row) {
   const d = row.data;
@@ -7128,7 +7130,7 @@ async function patientInfoView(row) {
   if (!state.recovery) {
     if (!d.hkpSource) actions += button('Bearbeiten','edit:' + row.id,'edit');
     if (d.hkpSource && evidence.hkpCurrent) actions += button('Besprechungsunterlage berichtigen','hkp-information:' + d.hkpSource.id,'edit');
-    if (!currentPdf && (!d.hkpSource || evidence.hkpCurrent)) actions += button('PDF festschreiben','education-issue:' + row.id,'file');
+    if (!currentPdf && (!d.hkpSource || evidence.hkpCurrent)) actions += button('PDF festschreiben','education-issue:' + row.id + ':' + row.version,'file');
     if (row.sharedVersion !== row.version && (!d.hkpSource || evidence.hkpCurrent)) actions += button('Im Portal bereitstellen','publish:' + row.id,'arrow','primary');
     if (row.sharedVersion) actions += button('Portalzugriff entziehen','revoke:' + row.id);
   }
@@ -7185,16 +7187,43 @@ async function correctLegacyPsiHandoff(id) {
       if (context.onOriginalView(form)) return () => render();
     });
 }
-async function issuePatientHandout(id) {
-  const row = await api('/records/' + id);
-  const patient = await api('/patients/' + row.patient);
+async function issuePatientHandout(id,visibleVersion) {
+  const context = clinicalRecordFormContext();
+  let row,patient;
+  try {
+    row = await api('/records/' + id);
+    if (!context.canOpen()) return;
+    patient = await api('/patients/' + row.patient);
+  } catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
+  const version = Number(visibleVersion);
+  if (row.kind !== 'patientinfo' || version !== row.version) {
+    modal('Unterlagenfassung geändert',patientFormIdentity(patient) +
+      '<p>Die zuvor angezeigte Fassung ist nicht mehr aktuell. Aktualisieren und prüfen Sie die Patientenunterlage, bevor Sie das PDF festschreiben.</p>' +
+      button('Ansicht aktualisieren','education-view-refresh','clock'));
+    return;
+  }
+  let changed = false;
   modal('Patienten-PDF festschreiben',
-    '<p>' + esc(patient.name) + ' · ' + esc(row.data.title) + ' · Fassung ' + esc(row.version) + '</p>' +
-    boolField('confirmed','Der Inhalt und die Zuordnung zur betroffenen Person sind geprüft.'),
+    patientFormIdentity(patient) + '<p>' + esc(row.data.title) + ' · Fassung ' + esc(version) + '</p>' +
+    '<details class="qm-review"><summary>Inhalt dieser Fassung nachlesen</summary>' + printPatientInfo(row.data,true) + '</details>' +
+    boolField('confirmed','Der Inhalt und die Zuordnung zur betroffenen Person sind geprüft.') +
+    '<p role="status" data-handout-issue-status></p>',
     'PDF festschreiben',async form => {
-      await api('/education/' + id + '/handouts','POST',{version:row.version,confirmed:form.elements.confirmed.checked});
-      return () => render();
-    });
+      context.checkView();
+      if (changed) throw new Error('Prüfen Sie die aktuelle Unterlagenfassung und öffnen Sie das Formular erneut.');
+      try { await api('/education/' + id + '/handouts','POST',{version,confirmed:form.elements.confirmed.checked}); }
+      catch (error) {
+        if (error.code === 'patientinfo_issue_changed' && context.onOriginalView(form)) {
+          changed = true;
+          form.elements.confirmed.checked = false;
+          form.querySelector('[data-handout-issue-status]').innerHTML =
+            'Die Bestätigung galt der früheren Fassung. ' + button('Ansicht aktualisieren','education-view-refresh','clock','quiet');
+        }
+        throw error;
+      }
+      if (context.onOriginalView(form)) return () => render();
+    },{focusErrors:true});
 }
 
 async function patientInfoHandoff(id,version) {
@@ -15714,7 +15743,8 @@ async function runAction(action, target) {
     case 'consent-info': await recordForm('patientinfo',null,a,{consentId:b,consentVersion:c}); break;
     case 'consent-view-refresh': dialog.close(); await render(); break;
     case 'consent-version': await consentVersion(a,b); break;
-    case 'education-issue': await issuePatientHandout(a); break;
+    case 'education-issue': await issuePatientHandout(a,b); break;
+    case 'education-view-refresh': dialog.close(); await render(); break;
     case 'education-handoff': await patientInfoHandoff(a,b); break;
     case 'education-handoff-correct': correctPatientInfoHandoff(a,b); break;
     case 'education-psi-handoff-correct': await correctLegacyPsiHandoff(a); break;

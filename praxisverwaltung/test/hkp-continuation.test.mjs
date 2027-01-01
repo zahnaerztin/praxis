@@ -146,6 +146,18 @@ test('continuation binds external settlement, exact historical basis, remaining 
   await team('invoices/' + draftId + '/replacement',{version:cancelledInvoice.version},409);
   const archive = unzipSync(await team('patients/' + patient.id + '/archive'));
   const exported = JSON.parse(Buffer.from(archive['Akte.json']).toString('utf8'));
+  const manifest = JSON.parse(Buffer.from(archive['Dateiverzeichnis.json']).toString('utf8'));
+  const evidencePath = 'PDF/' + proof.id + '.pdf';
+  assert.deepEqual(Buffer.from(archive[evidencePath]),pdf.stdout);
+  const evidenceEntry = manifest.files.find(file => file.path === evidencePath);
+  assert.equal(evidenceEntry.sha256,successor.data.hkp.continuation.evidence.digest);
+  const references = [...evidenceEntry.references];
+  for (const [record,version] of [[proof.id,proof.version],[successor.id,followAccepted.version],[draftId,context.invoice.version],
+    [source.id,accepted.version],[review.id,review.version]]) {
+    assert.ok(references.some(item => item.record === record && item.version === version));
+  }
+  assert.match(Buffer.from(archive['Akte.html']).toString('utf8'),
+    new RegExp('href="#eintrag-' + proof.id + '-fassung-' + proof.version + '">Nachweis der externen Teilabrechnung'));
   const feeArchive = exported.entries.find(entry => entry.id === feeReview.id);
   assert.equal(feeArchive.versions.length,2);
   assert.equal(feeArchive.versions[0].data.remainingTotal,20000);

@@ -1817,24 +1817,41 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const file = archiveFile;
     const versioned = (version,...args) => ({...file(...args),version});
     const files = [];
-    const signedForms = new Map();
+    const hkpAttachments = new Map();
+    function citeHkpAttachment(id,digest,references) {
+      const citation = hkpAttachments.get(id) || {digest,references:new Map()};
+      check(citation.digest === digest,'Für eine HKP-Unterlage sind unterschiedliche Prüfsummen hinterlegt.',503);
+      for (const reference of references) citation.references.set(reference.record + ':' + reference.version,reference);
+      hkpAttachments.set(id,citation);
+    }
     for (const entry of data.entries.filter(entry => entry.kind === 'hkpform')) {
       const {signedFile,plan,acceptedVersion} = entry.versions[0].data;
-      const signed = signedForms.get(signedFile.id) || {digest:signedFile.digest,references:[]};
-      signed.references.push({record:entry.id,version:entry.versions.at(-1).version},
-        {record:plan.id,version:plan.version},{record:plan.id,version:acceptedVersion});
-      signedForms.set(signedFile.id,signed);
+      citeHkpAttachment(signedFile.id,signedFile.digest,[{record:entry.id,version:entry.versions.at(-1).version},
+        {record:plan.id,version:plan.version},{record:plan.id,version:acceptedVersion}]);
+    }
+    for (const entry of data.entries.filter(entry => entry.kind === 'plan')) {
+      for (const revision of entry.versions) {
+        const continuation = revision.data.hkp?.continuation;
+        if (!continuation) continue;
+        const {evidence,invoice,review,plan} = continuation;
+        citeHkpAttachment(evidence.id,evidence.digest,[{record:evidence.id,version:evidence.version},
+          {record:entry.id,version:revision.version},{record:invoice.id,version:invoice.version},
+          {record:review.id,version:review.version},{record:plan.id,version:plan.version}]);
+      }
     }
     for (const entry of data.entries) {
       const details = entry.versions[0]?.data;
       if (entry.kind === 'attachment') {
-        const signed = signedForms.get(entry.id);
+        const citation = hkpAttachments.get(entry.id);
         const original = versioned(entry.versions[0].version,'PDF/' + entry.id + '.pdf',details?.filename || 'PDF-Unterlage',entry.id,
           'attachments','content','record=?',[entry.id],false,details?.size);
         if (details?.legacyImport) original.digest = details.legacyImport.digest;
-        files.push(signed ? {...original,digest:original.digest || signed.digest,references:[{record:entry.id,version:entry.versions[0].version},
-          ...signed.references.filter((reference,index,items) => items.findIndex(item =>
-            item.record === reference.record && item.version === reference.version) === index)]} : original);
+        if (citation) {
+          check(!original.digest || original.digest === citation.digest,'Die Prüfsumme der HKP-Unterlage weicht vom Original ab.',503);
+          const version = original.version;
+          citation.references.set(entry.id + ':' + version,{record:entry.id,version});
+          files.push({...original,digest:citation.digest,references:[...citation.references.values()]});
+        } else files.push(original);
       }
       const current = entry.versions.at(-1)?.data;
       if (entry.kind === 'incomingdocument' && pendingDocumentStates.includes(current?.status)) {

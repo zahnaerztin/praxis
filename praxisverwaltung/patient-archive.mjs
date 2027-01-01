@@ -252,6 +252,22 @@ function overview(archive,files) {
       revisionReference(previous.id,previous.version,'Beginnnachweis · Fassung ' + previous.version) +
       '</dd><dt>Nachweis der Fortsetzung</dt><dd>' + escape(continuation.reference) + '</dd></dl>';
   }
+  function planFields(data) {
+    const continuation = data.hkp?.continuation;
+    if (!continuation) return valueHtml(data,'plan');
+    const {plan,review,invoice,evidence,allocations} = continuation;
+    const {continuation:linked,...hkp} = data.hkp;
+    const references = [
+      [plan,'Ursprünglicher Heil- und Kostenplan'],
+      [review,'Abbruch-Prüfstand'],
+      [invoice,'Teilrechnung ' + invoice.number],
+      [evidence,'Nachweis der externen Teilabrechnung'],
+    ];
+    const details = {date:evidence.date,kind:evidence.kind,reference:evidence.reference,digest:evidence.digest,pages:evidence.pages,allocations};
+    return valueHtml({...data,hkp},'plan') + '<h4>Folge-HKP nach Teilabrechnung</h4><ul>' + references.map(([ref,title]) =>
+      '<li>' + revisionReference(ref.id,ref.version,title + ' · Fassung ' + ref.version) + '</li>').join('') +
+      '</ul>' + valueHtml(details,'plan');
+  }
   function fileReferences(file) {
     const references = file.references || (file.record ? [file] : []);
     return references.map(({record,version}) => {
@@ -267,7 +283,7 @@ function overview(archive,files) {
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
-    ['hkpstart',hkpStartFields],
+    ['hkpstart',hkpStartFields],['plan',planFields],
     ['swshistory',data => valueHtml({
       'Leistungen aus Altsystem':data.events.map(event => ({
         'Leistungsdatum':event.date,'Bezeichnung im Altsystem':event.code,'Zahnangaben':event.teeth,

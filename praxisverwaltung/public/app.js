@@ -573,7 +573,8 @@ function swsHistoryPsiEvent(event) {
   const sextants = swsPsiSextants.map(([id,label,teeth],index) => ({id,label,teeth,code:event.sextants[index].code}));
   return '<details class="qm-review" data-history-entry="' + esc(event.line) + '" data-history-psi><summary>' +
     esc(displayDate(event.date) + ' · Archiv-PSI · Zeile ' + event.line) + '</summary>' +
-    table(['Sextant','Zähne','Originalwert'],sextants.map(({id,label,teeth,code}) => [
+    '<p>Das Schema zeigt die Sextantengrenzen. Der Originalwert bezieht sich auf den jeweiligen Sextanten. Die Untersuchungsmethode bleibt im Export offen.</p>' +
+    table(['Sextant','Bereich im Export','Originalwert'],sextants.map(({id,label,teeth,code}) => [
       esc(id + ' · ' + label),esc(teeth.join(', ')),esc(swsPsiValue(code)),
     ]),'Keine Sextanten vorhanden.','Sextanten des historischen PSI') +
     '<div data-history-psi-chart-host data-sextants="' + esc(JSON.stringify(sextants)) + '"></div>' +
@@ -742,7 +743,8 @@ root.addEventListener('toggle',event => {
     if (host.firstElementChild) return;
     const sextants = JSON.parse(host.dataset.sextants);
     const marks = new Map(sextants.flatMap(item => item.teeth.map(tooth => [tooth,{
-      status:item.code ? 'Vorhandener Befund' : '',detail:item.id + ' · Originalwert ' + swsPsiValue(item.code),
+      accent:/^[0-4]/.test(item.code) ? 'documented' : '',
+      detail:'Sextant ' + item.id + ' · Originalwert ' + swsPsiValue(item.code),
     }])));
     const chart = document.createElement('dental-chart');
     chart.dataset.historyPsiChart = '';

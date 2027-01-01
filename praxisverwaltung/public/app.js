@@ -9585,10 +9585,10 @@ async function kfoPlanForm(caseId,id = '',followupKind = '') {
         (c.devices || []).find(code => ['17','18'].includes(code)) || '',false)) + '<p data-retainer-notice class="panel-copy" aria-live="polite"></p>' +
       '<p>BEMA 126a: je Bracket oder Attachment einschließlich Material und Labor, höchstens sechs. BEMA 127a: Eingliederung eines Teilbogens einschließlich Material und Labor, höchstens einmal. Nicht benötigte Positionen leer lassen.</p>' +
       grid(kfoServices.filter(([code]) => ['126a','127a'].includes(code)).map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</section>' +
-    '<section class="plan-part"><h3>Zahnbezogene Angaben</h3><p>Für Angaben mit Zahnbezug den Bereich und das passende Kennzeichen wählen und die betroffenen Zähne als FDI-Zahnnummern erfassen.</p>' +
+    '<section class="plan-part"><h3>Zahnbezogene Angaben</h3><p>Für Angaben mit Zahnbezug den Bereich und das passende Kennzeichen wählen und die betroffenen Zähne als FDI-Zahnnummern erfassen. Beim Bereichswechsel bleiben Eingaben bis zum Schließen des Dialogs erhalten; gespeichert wird nur der ausgewählte Bereich.</p>' +
       '<div data-kfo-findings>' + (c.toothFindings || []).map(findingRow).join('') + '</div><button type="button" class="btn" data-kfo-add>Zahnangabe hinzufügen</button></section>' +
     [['diagnosis','Bisslage-Diagnose',c.biteFindings],['therapy','Bisslage-Therapie',c.biteTherapy]].map(([kind,label,items]) =>
-      '<section class="plan-part" data-kfo-bite-section="' + kind + '"><h3>' + label + '</h3><p>Optional: Wählen Sie eine Angabe und ergänzen Sie die jeweils benötigten Zähne, Messwerte oder eine Beschreibung.</p>' +
+      '<section class="plan-part" data-kfo-bite-section="' + kind + '"><h3>' + label + '</h3><p>Optional: Wählen Sie eine Angabe und ergänzen Sie die jeweils benötigten Zähne, Messwerte oder eine Beschreibung. Beim Wechsel bleiben Eingaben bis zum Schließen des Dialogs erhalten; gespeichert wird nur die ausgewählte Angabe.</p>' +
       '<div data-kfo-bite-list>' + (items || []).map(item => biteRow(kind,item)).join('') + '</div>' +
       '<button type="button" class="btn" data-kfo-bite-add>' + label + ' hinzufügen</button></section>').join('') +
     scores('upper119','BEMA 119 Oberkiefer',c.upper119) + scores('lower119','BEMA 119 Unterkiefer',c.lower119) +
@@ -9719,28 +9719,68 @@ async function kfoPlanForm(caseId,id = '',followupKind = '') {
     const description = row.querySelector('[name=biteText]');
     if (description) description.maxLength = 600;
   };
+  const biteDrafts = new WeakMap();
   for (const section of form.querySelectorAll('[data-kfo-bite-section]')) {
     const kind = section.dataset.kfoBiteSection,options = kind === 'diagnosis' ? kfoBiteDiagnosis : kfoBiteTherapy;
-    section.querySelectorAll('[data-kfo-bite]').forEach(configureBite);
+    const initializeBite = row => { row.dataset.currentCode = row.querySelector('[name=biteCode]').value; configureBite(row); };
+    section.querySelectorAll('[data-kfo-bite]').forEach(initializeBite);
     section.addEventListener('click',event => {
-      if (event.target.closest('[data-kfo-bite-add]')) section.querySelector('[data-kfo-bite-list]').insertAdjacentHTML('beforeend',biteRow(kind));
-      if (event.target.closest('[data-kfo-bite-remove]')) event.target.closest('[data-kfo-bite]').remove();
+      if (event.target.closest('[data-kfo-bite-add]')) {
+        const list = section.querySelector('[data-kfo-bite-list]');
+        list.insertAdjacentHTML('beforeend',biteRow(kind));
+        initializeBite(list.lastElementChild);
+        list.lastElementChild.querySelector('[name=biteCode]').focus();
+      }
+      if (event.target.closest('[data-kfo-bite-remove]')) {
+        const row = event.target.closest('[data-kfo-bite]');
+        const next = row.nextElementSibling?.querySelector('[name=biteCode]') || row.previousElementSibling?.querySelector('[name=biteCode]') || section.querySelector('[data-kfo-bite-add]');
+        row.remove(); next.focus();
+      }
     });
     section.addEventListener('change',event => {
       if (event.target.name !== 'biteCode') return;
       const row = event.target.closest('[data-kfo-bite]');
+      const drafts = biteDrafts.get(row) || new Map();
+      const fields = [...row.querySelectorAll('[data-kfo-bite-detail] [name]')].map(field => ({name:field.name,value:field.value,checked:field.checked}));
+      drafts.set(row.dataset.currentCode,fields);
+      biteDrafts.set(row,drafts);
       row.querySelector('[data-kfo-bite-detail]').innerHTML = biteFields(options[event.target.value],{code:event.target.value});
       configureBite(row);
+      for (const saved of drafts.get(event.target.value) || []) {
+        const field = row.querySelector('[data-kfo-bite-detail] [name="' + saved.name + '"]');
+        if (field) { field.value = saved.value; if (field.type === 'checkbox') field.checked = saved.checked; }
+      }
+      row.dataset.currentCode = event.target.value;
     });
   }
   const findingList = form.querySelector('[data-kfo-findings]');
-  form.querySelector('[data-kfo-add]').addEventListener('click',() => findingList.insertAdjacentHTML('beforeend',findingRow()));
-  findingList.addEventListener('click',event => { if (event.target.closest('[data-kfo-remove]')) event.target.closest('[data-kfo-finding]').remove(); });
+  const findingDrafts = new WeakMap();
+  const initializeFinding = row => { row.dataset.currentGroup = row.querySelector('[name=findingGroup]').value; };
+  findingList.querySelectorAll('[data-kfo-finding]').forEach(initializeFinding);
+  form.querySelector('[data-kfo-add]').addEventListener('click',() => {
+    findingList.insertAdjacentHTML('beforeend',findingRow());
+    initializeFinding(findingList.lastElementChild);
+    findingList.lastElementChild.querySelector('[name=findingGroup]').focus();
+  });
+  findingList.addEventListener('click',event => {
+    if (!event.target.closest('[data-kfo-remove]')) return;
+    const row = event.target.closest('[data-kfo-finding]');
+    const next = row.nextElementSibling?.querySelector('[name=findingGroup]') || row.previousElementSibling?.querySelector('[name=findingGroup]') || form.querySelector('[data-kfo-add]');
+    row.remove(); next.focus();
+  });
   findingList.addEventListener('change',event => {
     if (event.target.name !== 'findingGroup') return;
-    const code = event.target.closest('[data-kfo-finding]').querySelector('[name=findingCode]');
+    const row = event.target.closest('[data-kfo-finding]');
+    const code = row.querySelector('[name=findingCode]'),teeth = row.querySelector('[name=findingTeeth]');
+    const drafts = findingDrafts.get(row) || new Map();
+    drafts.set(row.dataset.currentGroup,{code:code.value,teeth:teeth.value});
+    findingDrafts.set(row,drafts);
     code.innerHTML = '<option value="">Bitte auswählen</option>' + Object.entries(kfoFindingOptions(event.target.value))
       .map(([key,label]) => '<option value="' + esc(key) + '">' + esc(key + ' · ' + label) + '</option>').join('');
+    const restored = drafts.get(event.target.value);
+    code.value = restored?.code || '';
+    teeth.value = restored?.teeth || '';
+    row.dataset.currentGroup = event.target.value;
   });
   for (const name of ['upper119','lower119']) {
     const sync = () => { for (let i=1;i<=5;i++) { form.elements[name+i].disabled = !form.elements[name+'Enabled'].checked; } };

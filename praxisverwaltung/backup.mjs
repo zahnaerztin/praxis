@@ -733,6 +733,55 @@ function summary(db) {
       HAVING min(version)<>1 OR max(version)<>count(*) LIMIT 1`).get();
     assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
   }
+  if (tables.has('ebz_kfo_feedback_clarifications')) {
+    const noticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_paper_notices','ebz_kfo_paper_endings'];
+    assert(noticeTables.every(table => tables.has(table)) && ['ebz_exports','ebz_test_dispatches','ebz_test_replies','ebz_test_delivery_reports'].every(table => tables.has(table)),
+      'Die Sicherung enthält KFO-Rückmeldungsklärungen ohne zugehörige Testvorgänge.');
+    const invalid = db.prepare(`SELECT c.id FROM ebz_kfo_feedback_clarifications c
+      LEFT JOIN ebz_exports e ON e.id=c.notice LEFT JOIN records plan ON plan.id=e.plan
+      LEFT JOIN ebz_test_dispatches d ON d.id=c.dispatch
+      LEFT JOIN ebz_test_replies a ON a.id=c.answer
+      LEFT JOIN records proof ON proof.id=c.evidence_record
+      LEFT JOIN revisions pv ON pv.record=proof.id AND pv.version=c.evidence_version
+      LEFT JOIN attachments pdf ON pdf.record=proof.id
+      WHERE e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2) IS NOT 'KF'
+        OR NOT (${noticeTables.map(table => `EXISTS (SELECT 1 FROM ${table} n WHERE n.notice=c.notice)`).join(' OR ')})
+        OR d.export IS NOT c.notice OR a.export IS NOT c.notice OR a.kind IS NOT 'ANW'
+        OR json_extract(a.message,'$.dispatchId') IS NOT c.dispatch
+        OR proof.kind IS NOT 'attachment' OR proof.patient IS NOT plan.patient OR pv.record IS NULL OR pdf.record IS NULL
+        OR c.outcome NOT IN ('answer','failure') OR length(trim(c.reference))=0 OR length(trim(c.reason))=0
+        OR d.recorded_at > c.created OR a.imported_at > c.created OR d.simulated_date > c.clarified_on LIMIT 1`).get();
+    assert(!invalid,'Eine KFO-Rückmeldungsklärung hat einen widersprüchlichen Vorgangs-, Antwort- oder PDF-Bezug.');
+    const feh = db.prepare("SELECT id,digest,imported_at,xml,message FROM ebz_test_replies WHERE export=? AND kind='FEH' AND json_extract(message,'$.dispatchId')=?");
+    const dsn = db.prepare('SELECT id,digest,imported_at,reported_at,report,eml FROM ebz_test_delivery_reports WHERE dispatch=?');
+    const answer = db.prepare('SELECT message FROM ebz_test_replies WHERE id=?');
+    const berlinDay = value => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
+    for (const row of db.prepare('SELECT * FROM ebz_kfo_feedback_clarifications').iterate()) {
+      const clarified = day(row.clarified_on,'Datum der KFO-Rückmeldungsklärung');
+      const entries = [
+        ...feh.all(row.notice,row.dispatch).map(item => ({id:item.id,kind:'FEH',failed:true,digest:item.digest,imported:item.imported_at,bytes:item.xml,eventDate:JSON.parse(item.message).date})),
+        ...dsn.all(row.dispatch).map(item => ({id:item.id,kind:'DSN',failed:JSON.parse(item.report).recipients.some(recipient => recipient.action === 'failed'),digest:item.digest,imported:item.imported_at,bytes:item.eml,eventDate:berlinDay(item.reported_at)})),
+      ];
+      const basis = JSON.parse(row.technical_basis);
+      assert(Array.isArray(basis) && basis.some(item => item.failed === true),
+        'Eine KFO-Rückmeldungsklärung benötigt eine technische Zurückweisung.');
+      const keys = new Set();
+      for (const item of basis) {
+        const key = item.kind + ':' + item.id, source = entries.find(entry => entry.kind === item.kind && entry.id === item.id);
+        assert(!keys.has(key) && source && source.imported <= row.created && source.eventDate <= clarified && item.failed === source.failed && item.digest === source.digest &&
+          createHash('sha256').update(source.bytes).digest('hex') === source.digest,
+        'Eine KFO-Rückmeldungsklärung enthält widersprüchliche technische Belege.');
+        keys.add(key);
+      }
+      assert(entries.every(item => item.imported >= row.created || keys.has(item.kind + ':' + item.id)),
+        'Eine KFO-Rückmeldungsklärung lässt einen bereits vorhandenen technischen Beleg aus.');
+      assert(JSON.parse(answer.get(row.answer).message).date <= clarified && clarified <= berlinDay(row.created),
+        'Das Datum einer KFO-Rückmeldungsklärung passt nicht zu den dokumentierten Rückmeldungen.');
+      const ordered = [...basis].sort((a,b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+      assert(JSON.stringify(basis) === JSON.stringify(ordered) && basis.every(item => Object.keys(item).sort().join(',') === 'digest,failed,id,kind'),
+        'Die technischen Belege einer KFO-Rückmeldungsklärung sind nicht kanonisch.');
+    }
+  }
   if (tables.has('ebz_exports') && db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
     const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_paper_notices','ebz_kfo_paper_endings'].filter(table => tables.has(table));
     const linkedKfoEnding = kfoNoticeTables.length ? "(e.message_type IS 'MIT' AND substr(e.order_number,14,2) IS 'KF' AND (" +

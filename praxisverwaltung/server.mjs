@@ -1801,6 +1801,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE x.patient=? ORDER BY t.created,t.id`,patient.id).map(parseParTransferReview);
     const kfoTransferReviews = all(kfoTransferReviewRows + ` JOIN records x ON x.id=t.source_plan
       WHERE x.patient=? ORDER BY t.created,t.rowid`,patient.id).map(parseKfoTransferReview);
+    const kfoFeedbackClarifications = [...Map.groupBy(all(kfoFeedbackClarificationRows + ` JOIN records x ON x.id=e.plan
+      WHERE x.patient=? ORDER BY c.rowid`,patient.id),row => row.notice)].flatMap(([notice,rows]) => {
+      const state = kfoFeedbackClarificationEntryState({id:notice,plan:rows[0].plan});
+      return rows.map(row => kfoFeedbackClarificationDto(row,state?.effective?.id));
+    });
     const hkpTransferReviews = all(hkpTransferReviewRows + ` JOIN records x ON x.id=t.plan
       WHERE x.patient=? ORDER BY t.created,t.id`,patient.id).map(parseHkpTransferReview);
     const eebDocuments = all(`SELECT e.id,e.imported_at,e.data,a.name AS imported_by FROM eeb_test_documents e
@@ -1890,7 +1895,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE f.patient=? ORDER BY f.batch,f.line`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,ebzKfoEndings,ebzKfoResumptions,ebzKfoCourseNotices,
-      ebzKfoPaperNotices,ebzKfoPaperEndings,ebzKfoPaperFollowups,pmbBases,pmbAmendments,parTransferReviews,kfoTransferReviews,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsKfoEbzFiles,swsJawEbzFiles,swsLabFiles,
+      ebzKfoPaperNotices,ebzKfoPaperEndings,ebzKfoPaperFollowups,pmbBases,pmbAmendments,parTransferReviews,kfoTransferReviews,
+      kfoFeedbackClarifications,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsKfoEbzFiles,swsJawEbzFiles,swsLabFiles,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,radiographIdentityReviews,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -10504,14 +10510,102 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return kfoCourseEligible(context,row.basis_plan,kfoNoticeState(row.original_export));
   }
   const kfoFeedbackConflictStatus = 'Widersprüchliche Test-Rückmeldungen';
+  const kfoFeedbackClarificationRows = `SELECT c.*,e.plan,e.plan_version,e.order_number,
+    json_extract(v.data,'$.title') AS evidence_title,a.name AS author
+    FROM ebz_kfo_feedback_clarifications c JOIN ebz_exports e ON e.id=c.notice JOIN accounts a ON a.id=c.actor
+    JOIN revisions v ON v.record=c.evidence_record AND v.version=c.evidence_version`;
+  function kfoFeedbackClarificationEntry(id) {
+    return get(`SELECT e.id,e.plan,r.patient FROM ebz_exports e JOIN records r ON r.id=e.plan
+      WHERE e.id=? AND e.message_type='MIT' AND substr(e.order_number,14,2)='KF' AND (
+        EXISTS (SELECT 1 FROM ebz_kfo_endings WHERE notice=e.id) OR
+        EXISTS (SELECT 1 FROM ebz_kfo_resumptions WHERE notice=e.id) OR
+        EXISTS (SELECT 1 FROM ebz_kfo_course_notices WHERE notice=e.id) OR
+        EXISTS (SELECT 1 FROM ebz_kfo_paper_notices WHERE notice=e.id) OR
+        EXISTS (SELECT 1 FROM ebz_kfo_paper_endings WHERE notice=e.id))`,id);
+  }
+  function kfoFeedbackEvidence(notice,current) {
+    if (!current?.technical_rejection || !current.dispatch || current.answer?.dispatchId !== current.dispatch) return null;
+    const dispatch = get('SELECT id,message_id,simulated_date FROM ebz_test_dispatches WHERE id=?',current.dispatch);
+    const reports = all(`SELECT id,'FEH' AS kind,1 AS failed,digest,json_extract(message,'$.date') AS date
+      FROM ebz_test_replies WHERE export=? AND kind='FEH' AND json_extract(message,'$.dispatchId')=?
+      UNION ALL SELECT d.id,'DSN',EXISTS (SELECT 1 FROM json_each(d.report,'$.recipients') r WHERE json_extract(r.value,'$.action')='failed'),
+        d.digest,d.reported_at FROM ebz_test_delivery_reports d WHERE d.dispatch=? ORDER BY kind,id`,
+    notice,dispatch.id,dispatch.id);
+    const technical = reports.map(({id,kind,failed,digest}) => ({id,kind,failed:Boolean(failed),digest}));
+    const basis = JSON.stringify(technical);
+    const latest = get(kfoFeedbackClarificationRows + ' WHERE c.notice=? ORDER BY c.rowid DESC LIMIT 1',notice);
+    const effective = latest?.dispatch === dispatch.id && latest.answer === current.answer.id && latest.technical_basis === basis ? latest : null;
+    const earliestDate = [dispatch.simulated_date,current.answer.date,...reports.map(row =>
+      row.kind === 'DSN' ? localDay(new Date(row.date)) : row.date)].sort().at(-1);
+    return {dispatch,answer:current.answer,technical,basis,latest,effective,earliestDate,
+      reviewKey:sha(JSON.stringify([notice,dispatch.id,current.answer.id,basis,latest?.id ?? null]))};
+  }
+  function kfoFeedbackClarificationEntryState(entry) {
+    return kfoFeedbackEvidence(entry.id,ebzCaseTestHistory(entry.plan,'MIT').find(row => row.id === entry.id));
+  }
+  function kfoFeedbackClarificationDto(row,effectiveId) {
+    return {id:row.id,noticeId:row.notice,orderNumber:row.order_number,sourcePlanId:row.plan,sourceVersion:row.plan_version,
+      dispatchId:row.dispatch,answerId:row.answer,technical:JSON.parse(row.technical_basis),
+      evidenceId:row.evidence_record,evidenceVersion:row.evidence_version,evidenceTitle:row.evidence_title,
+      outcome:row.outcome,reason:row.reason,reference:row.reference,clarifiedOn:row.clarified_on,
+      createdAt:row.created,actor:row.author,effective:row.id === effectiveId};
+  }
+  function kfoFeedbackClarificationDetail(id) {
+    const entry = kfoFeedbackClarificationEntry(id);
+    if (!entry) return null;
+    const state = kfoFeedbackClarificationEntryState(entry);
+    const history = all(kfoFeedbackClarificationRows + ' WHERE c.notice=? ORDER BY c.rowid DESC',id)
+      .map(row => kfoFeedbackClarificationDto(row,state?.effective?.id));
+    if (!state) return history.length ? {candidate:null,history} : null;
+    const evidenceOptions = all(`SELECT c.id,c.version,json_extract(c.data,'$.title') AS title
+      FROM current_records c JOIN attachments a ON a.record=c.id
+      WHERE c.patient=? AND c.kind='attachment' ORDER BY c.timestamp DESC,c.id`,entry.patient);
+    return {candidate:{reviewKey:state.reviewKey,patientId:entry.patient,dispatchId:state.dispatch.id,messageId:state.dispatch.message_id,
+      answerId:state.answer.id,technical:state.technical,earliestDate:state.earliestDate,evidenceOptions},history};
+  }
+  route('POST', /^\/api\/ebz\/kfo-feedback-clarification\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.synthetic === true,'Bestätigen Sie den Einsatz ausschließlich fiktiver Testdaten.');
+    const outcome = one(input.outcome,['answer','failure'],'Bestätigtes Klärungsergebnis');
+    const reference = field(input.reference,'Externe Referenz der Klärung',500,true);
+    const reason = field(input.reason,'Inhalt der externen Klärung',1500,true);
+    const clarifiedOn = day(input.clarifiedOn,'Datum der externen Klärung');
+    const evidenceId = field(input.evidenceId,'PDF-Nachweis der Klärung',36,true);
+    return transaction(db,() => {
+      const entry = kfoFeedbackClarificationEntry(match[1]);
+      check(entry,'KFO-Testmitteilung nicht gefunden.',404);
+      recordAccess(account,entry.plan);
+      const state = kfoFeedbackClarificationEntryState(entry);
+      check(state,'Für diese Testübergabe liegt derzeit kein klärungsfähiger Widerspruch vor.',409);
+      const evidence = kfoEvidenceRevision(entry.patient,{id:evidenceId,version:input.evidenceVersion});
+      check(clarifiedOn >= state.earliestDate && clarifiedOn <= localDay(),
+        'Das Klärungsdatum muss zwischen der letzten berücksichtigten Rückmeldung und heute liegen.',422);
+      const previous = state.effective;
+      if (previous?.outcome === outcome && previous.reference === reference && previous.reason === reason &&
+        previous.clarified_on === clarifiedOn && previous.evidence_record === evidence.id && previous.evidence_version === evidence.version) {
+        return {id:previous.id,existing:true};
+      }
+      check(input.reviewKey === state.reviewKey,'Die Rückmeldungen oder der Klärungsstand haben sich geändert. Öffnen Sie die Klärung erneut.',409);
+      const id = randomUUID();
+      run(`INSERT INTO ebz_kfo_feedback_clarifications
+        (id,notice,dispatch,answer,technical_basis,evidence_record,evidence_version,outcome,reference,reason,clarified_on,created,actor)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      id,entry.id,state.dispatch.id,state.answer.id,state.basis,evidence.id,evidence.version,outcome,reference,reason,clarifiedOn,now(),account.id);
+      audit(account.id,'ebz.kfo.feedback-clarification.record',id);
+      return {id,existing:false};
+    });
+  });
   function kfoNoticeDelivery(row,current = ebzCaseTestHistory(row.basis_plan,'MIT').find(entry => entry.id === row.notice)) {
     const revoked = !current.dispatch && get('SELECT 1 FROM ebz_test_dispatches WHERE export=? AND revoked_at IS NOT NULL',row.notice);
-    const feedbackConflict = Boolean(current.technical_rejection && current.dispatch && current.answer?.dispatchId === current.dispatch);
-    const deliveryStatus = current.technical_rejection ? 'Technisch zurückgewiesen' :
+    const clarification = kfoFeedbackEvidence(row.notice,current);
+    const feedbackConflict = Boolean(clarification && !clarification.effective);
+    const technicalRejection = Boolean(current.technical_rejection && clarification?.effective?.outcome !== 'answer');
+    const answer = clarification?.effective?.outcome === 'failure' ? null : current.answer;
+    const deliveryStatus = technicalRejection ? 'Technisch zurückgewiesen' :
       current.dispatch ? 'Testübergabe dokumentiert' : revoked ? 'Testübergabe aufgehoben' : 'Entwurf';
-    const status = feedbackConflict ? kfoFeedbackConflictStatus : current.answer?.outcome || deliveryStatus;
+    const status = feedbackConflict ? kfoFeedbackConflictStatus : answer?.outcome || deliveryStatus;
     return {status,dispatchId:current.dispatch,dispatchDate:current.dispatch_date,
-      decisionDate:current.answer?.decided,technicalRejection:Boolean(current.technical_rejection),feedbackConflict};
+      decisionDate:answer?.decided,technicalRejection,feedbackConflict};
   }
   function kfoEndingHistory(originalId) {
     return all(kfoEndingLinks + ' WHERE n.original_export=? ORDER BY e.rowid DESC',originalId).map(row => ({
@@ -10690,7 +10784,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const state = {...progress.state,retryDate:retryDate > progress.state.retryDate ? retryDate : progress.state.retryDate};
     return {paper,origin,basis,state,resumedAfter:notices.resumedAfter};
   }
-  function kfoPaperEvidence(patient,input) {
+  function kfoEvidenceRevision(patient,input) {
     check(input && typeof input.id === 'string' && Number.isInteger(input.version),
       'Wählen Sie einen PDF-Nachweis mit seiner Aktenfassung.',422);
     const entry = readRecord(input.id);
@@ -10747,8 +10841,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         /^(?:0\d{8}|(?:21|26)\d{7})$/.test(billingNumber) && /^\d{7}(?:91|50)$/.test(dentistNumber),
         'Prüfen Sie Krankenkasse, Versichertennummer und Praxisnummern anhand des Abrechnungsfalls und der Belege.',422);
       check(input.confirmation === true,'Bestätigen Sie den geprüften Papierplan und die zugehörige Genehmigung.',422);
-      const planEvidence = kfoPaperEvidence(billingCase.patient,input.planEvidence);
-      const approvalEvidence = kfoPaperEvidence(billingCase.patient,input.approvalEvidence);
+      const planEvidence = kfoEvidenceRevision(billingCase.patient,input.planEvidence);
+      const approvalEvidence = kfoEvidenceRevision(billingCase.patient,input.approvalEvidence);
       return saveRecord('kfopaper',billingCase.patient,{title:'KFO-Papiergenehmigung',date:approvalDate,caseId:billingCase.id,caseVersion:billingCase.version,
         issueDate,approvalDate,treatmentStart,payerId,billingNumber,dentistNumber,member,patientIdentity,
         planEvidence,approvalEvidence,confirmation:true,status:'Geprüft'},account.id);
@@ -12280,7 +12374,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
       kfoTransferCandidate:kfoTransferCandidateValue,kfoTransferReviews,parTransferCandidate,parTransferReviews,
       hkpTransferCandidate,hkpTransferReviews,
-      cptOrigin:cptOrigin || null,canAmendCpt:Boolean(cptAmendmentDate),cptAmendmentDate,cptInput,kfoEnding,kfoCourse,pmbBasis:pmbBasis || null,
+      cptOrigin:cptOrigin || null,canAmendCpt:Boolean(cptAmendmentDate),cptAmendmentDate,cptInput,kfoEnding,kfoCourse,
+      kfoFeedbackClarification:kfoMit ? kfoFeedbackClarificationDetail(entry.id) : null,pmbBasis:pmbBasis || null,
       pmbAmendment,canAmendPmb:Boolean(pmbAmendmentDate),pmbAmendmentDate,pmbAmendmentUntil:pmbState?.coverageUntil || null,pmbInput,
       hkpExtensionProblem:hkpPeriod?.problem || null,hkpNoticeDispatchProblem,hkpCurrentVersion:currentHkp?.version || null,
       hkpApprovalId:hkpPeriod?.approval?.id || null,hkpApprovalDate:hkpPeriod?.approval?.decided || null,
@@ -12644,8 +12739,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         }
         check(dispatch,'Erfassen Sie zuerst die Testübergabe dieser KFO-Mitteilung mit passender KIM-Message-ID.',422);
         if (message.type === 'ANW' && (kfoCourse || paperEnding)) {
-          check(kfoNoticeDelivery(kfoCourse || paperEnding).status === 'Testübergabe dokumentiert',
-            'Die Testübergabe wurde technisch zurückgewiesen oder hat bereits eine Kassenantwort.',422);
+          const current = kfoNoticeDelivery(kfoCourse || paperEnding);
+          check(['Testübergabe dokumentiert','Technisch zurückgewiesen'].includes(current.status) && !latestTestAnswer(request.id),
+            'Für die Testübergabe ist bereits eine Kassenantwort erfasst.',422);
         }
       }
       if (kfoMit && (paperEnding?.kind === 'resumption' || get('SELECT 1 FROM ebz_kfo_resumptions WHERE notice=?',request.id))) {
@@ -12657,7 +12753,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           const resumption = paperEnding || get(kfoResumptionLinks + ' WHERE s.notice=?',request.id);
           const state = paperEnding ? kfoPaperState(paperEnding.paper_origin) : kfoNoticeState(resumption.original_export);
           const current = state.attempts.find(entry => entry.id === request.id);
-          check(current?.status === 'Testübergabe dokumentiert',
+          check(['Testübergabe dokumentiert','Technisch zurückgewiesen'].includes(current?.status) && !latestTestAnswer(request.id),
             'Für diese Kassenantwort fehlt eine wirksame Testübergabe der Wiederaufnahme und der Abbruchmitteilung.',422);
           dispatch = get('SELECT id,simulated_date FROM ebz_test_dispatches WHERE id=? AND revoked_at IS NULL',current.dispatchId);
           check(dispatch && dispatch.simulated_date <= message.decided,

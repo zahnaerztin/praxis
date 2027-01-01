@@ -139,6 +139,7 @@ const additional = {
   ebzKfoPaperNotices:'KFO-Testmitteilungen zu Papierursprüngen',
   ebzKfoPaperEndings:'KFO-Abschluss, Abbruch und Wiederaufnahme zu Papierursprüngen',
   ebzKfoPaperFollowups:'KFO-Folgeanträge zu Papierursprüngen',
+  kfoFeedbackClarifications:'Klärungen widersprüchlicher KFO-Test-Rückmeldungen',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -733,6 +734,20 @@ function overview(archive,files) {
       revisionReference(item.receivingCaseId,item.receivingCaseVersion,'Neuer Fall · Fassung ' + item.receivingCaseVersion) +
       '</dd></dl></li>').join('') + '</ol>';
   }
+  function kfoFeedbackClarificationFields(items) {
+    return '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Mitteilungsnummer':item.orderNumber,'Testübergabe':item.dispatchId,'Kassenantwort':item.answerId,
+      'Klärungsergebnis':item.outcome === 'answer' ? 'Anwendbarkeit der Antwort bestätigt' : 'Technische Zurückweisung bestätigt',
+      'Gültigkeit':item.effective ? 'Für den aktuellen Stand wirksam' : 'Historische Klärung',
+      'Technische Rückmeldungen':(item.technical || []).map(entry => ({
+        'Art':entry.kind,'Ergebnis':entry.failed ? 'Technische Zurückweisung' : 'Keine technische Zurückweisung',
+        'Belegkennung':entry.id,'SHA-256':entry.digest,
+      })),'Klärungsdatum':item.clarifiedOn,
+      'Auskunftsreferenz':item.reference,'Begründung':item.reason,'Erfasst am':item.createdAt,'Erfasst durch':item.actor,
+    }) + '<dl><dt>Mitteilungsgrundlage</dt><dd>' + revisionReference(item.sourcePlanId,item.sourceVersion,
+      'Aktenfassung ' + item.sourceVersion) + '</dd><dt>Klärungsbeleg</dt><dd>' + revisionReference(item.evidenceId,item.evidenceVersion,
+      (item.evidenceTitle || 'PDF-Beleg') + ' · Fassung ' + item.evidenceVersion) + '</dd></dl></li>').join('') + '</ol>';
+  }
   const swsJawArchivePlans = (data,type) => data.events.filter(event => event.recordType === type).map(event => {
     const row = ({line,recordType,fields}) => ({'Quellzeile':line,'Satzart':recordType,
       ...Object.fromEntries(swsJawFields(recordType,fields).filter(([,value]) => value)),
@@ -861,6 +876,7 @@ function overview(archive,files) {
         key === 'ebzKfoPaperNotices' ? kfoCourseFields(archive[key]) :
         key === 'ebzKfoPaperEndings' ? kfoPaperEndingFields(archive[key]) :
         key === 'ebzKfoPaperFollowups' ? kfoPaperFollowupFields(archive[key]) :
+        key === 'kfoFeedbackClarifications' ? kfoFeedbackClarificationFields(archive[key]) :
         key === 'kfoTransferReviews' ? kfoTransferReviewFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +

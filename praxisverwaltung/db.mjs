@@ -603,6 +603,23 @@ export function openDatabase(path) {
       CHECK(notice<>original_export AND notice<>basis_export)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS ebz_kfo_endings_original ON ebz_kfo_endings(original_export);
+    CREATE TABLE IF NOT EXISTS ebz_kfo_feedback_clarifications (
+      id TEXT PRIMARY KEY, notice TEXT NOT NULL REFERENCES ebz_exports(id),
+      dispatch TEXT NOT NULL REFERENCES ebz_test_dispatches(id),
+      answer TEXT NOT NULL REFERENCES ebz_test_replies(id),
+      technical_basis TEXT NOT NULL CHECK(json_valid(technical_basis) AND json_type(technical_basis)='array'),
+      evidence_record TEXT NOT NULL, evidence_version INTEGER NOT NULL,
+      outcome TEXT NOT NULL CHECK(outcome IN ('answer','failure')),
+      reference TEXT NOT NULL CHECK(length(trim(reference)) BETWEEN 1 AND 500),
+      reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 1500),
+      clarified_on TEXT NOT NULL, created TEXT NOT NULL, actor TEXT NOT NULL REFERENCES accounts(id),
+      FOREIGN KEY(evidence_record,evidence_version) REFERENCES revisions(record,version)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS ebz_kfo_feedback_clarifications_notice ON ebz_kfo_feedback_clarifications(notice);
+    CREATE TRIGGER IF NOT EXISTS ebz_kfo_feedback_clarification_no_update BEFORE UPDATE ON ebz_kfo_feedback_clarifications
+      BEGIN SELECT RAISE(ABORT,'EBZ KFO feedback clarification is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS ebz_kfo_feedback_clarification_no_delete BEFORE DELETE ON ebz_kfo_feedback_clarifications
+      BEGIN SELECT RAISE(ABORT,'EBZ KFO feedback clarification is append-only'); END;
     CREATE TABLE IF NOT EXISTS ebz_kfo_resumptions (
       notice TEXT PRIMARY KEY REFERENCES ebz_exports(id),
       abandonment_notice TEXT NOT NULL REFERENCES ebz_kfo_endings(notice),

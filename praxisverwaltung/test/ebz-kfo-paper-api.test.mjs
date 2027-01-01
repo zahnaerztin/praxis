@@ -355,6 +355,24 @@ test('KFO paper-origin completion, abandonment and resumption: ' + outcomes.join
         } finally { db.close(); }
         await assert.rejects(inspectDatabase(damaged),/KFO-Papierabschlussmitteilung/);
       }
+      const lateFailure = failure.replace('paper-resume-first-','paper-resume-retry-');
+      assert.equal((await call('ebz/replies',lateFailure)).entry,retry.id);
+      const conflicted = await call(paperPath);
+      assert.equal(conflicted.eligible,null);
+      assert.equal(conflicted.endingNotices.find(item => item.id === retry.id).status,'Widersprüchliche Test-Rückmeldungen');
+      const candidate = (await call('ebz/' + retry.id)).kfoFeedbackClarification.candidate;
+      assert.equal(candidate.patientId,patient.id);
+      assert.equal(candidate.messageId,'paper-resume-retry-' + outcome + '@praxis.invalid');
+      const clarificationPdf = await call('records/attachment',{patient:patient.id,title:'Fiktive schriftliche Kassenklärung',
+        filename:'klaerung.pdf',content:Buffer.from('%PDF-1.4\n% Fiktive externe Klärung\n').toString('base64')});
+      const clarification = await call('ebz/kfo-feedback-clarification/' + retry.id,{reviewKey:candidate.reviewKey,
+        outcome:'answer',evidenceId:clarificationPdf.id,evidenceVersion:clarificationPdf.version,
+        reason:'Fiktiv bestätigte Kassenantwort',reference:'Fiktives Schreiben der Kasse',clarifiedOn:'2027-08-01',synthetic:true});
+      assert.ok(clarification.id);
+      assert.ok((await call(paperPath)).eligible);
+      const reviewed = (await call('ebz/' + retry.id)).kfoFeedbackClarification.history.find(item => item.id === clarification.id);
+      assert.equal(reviewed.effective,true);
+      assert.equal(reviewed.evidenceId,clarificationPdf.id);
     } else assert.equal(after.eligible,null);
   }
 });

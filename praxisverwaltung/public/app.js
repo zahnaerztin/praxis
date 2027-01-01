@@ -5449,8 +5449,84 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false,pmb = fa
     !state.recovery && dispatches.some(entry => !entry.revoked_at) ?
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
+function kfoFeedbackOriginalLinks(answerId,technical) {
+  return '<div class="actions">' +
+    (answerId ? '<a class="btn" href="/api/ebz/replies/' + esc(answerId) + '/download">Kassenantwort als Original-XML herunterladen</a>' : '') +
+    (technical || []).map(item => item.kind === 'FEH' ?
+      '<a class="btn" href="/api/ebz/replies/' + esc(item.id) + '/download">Technische Fehlermeldung als Original-XML herunterladen</a>' :
+      item.kind === 'DSN' ? '<a class="btn" href="/api/ebz/test-delivery-reports/' + esc(item.id) + '/download">Technischen Zustellbericht als Original-EML herunterladen</a>' : '').join('') + '</div>';
+}
+function kfoFeedbackClarificationPanel(id,clarification) {
+  if (!clarification || (!clarification.candidate && !clarification.history?.length)) return '';
+  const {candidate,history = []} = clarification;
+  const effective = history.some(item => item.effective);
+  return panel('Klärung widersprüchlicher Test-Rückmeldungen',
+    (candidate && !effective ? '<p class="panel-copy" role="status">Für dieselbe Testübergabe liegen eine Kassenantwort und eine technische Zurückweisung vor. ' +
+      'Prüfen Sie die Originale und dokumentieren Sie die externe Klärung. Neue relevante Rückmeldungen können eine erneute Klärung erfordern.</p>' +
+      detailList([['KIM-Message-ID der Testübergabe',candidate.messageId]]) + kfoFeedbackOriginalLinks(candidate.answerId,candidate.technical) : '') +
+    (candidate ?
+      (!candidate.evidenceOptions.length ? '<p class="panel-copy">Für die Klärung benötigen Sie einen schriftlichen fiktiven PDF-Beleg in dieser Patientenakte.</p>' +
+        link('Dokumente der Patientenakte öffnen','patient/' + candidate.patientId + '/files','file') : '') : '') +
+    (history.length ? history.map(item => '<section class="ebz-reply"><div class="panel-heading"><h3>' +
+      (item.effective ? 'Wirksame lokale Klärung' : 'Frühere lokale Klärung') + ' · ' + esc(displayDate(item.clarifiedOn)) + '</h3></div>' +
+      detailList([['Ergebnis',item.outcome === 'answer' ? 'Gültigkeit der vorhandenen Kassenantwort extern bestätigt' :
+        'Technische Zurückweisung und Unwirksamkeit der Antwort für diese Übergabe extern bestätigt'],
+      ['Externe Referenz',item.reference],['Klärungsvermerk',item.reason],['Erfasst',timestamp(item.createdAt) + ' · ' + item.actor],
+      ['Schriftlicher Beleg',item.evidenceTitle + ' · Fassung ' + item.evidenceVersion]]) +
+      '<div class="actions">' + button('Belegfassung ansehen','letter-source:' + item.evidenceId + ':' + item.evidenceVersion,'file') +
+      '<a class="btn" href="/api/attachments/' + esc(item.evidenceId) + '">Original-PDF herunterladen</a></div>' +
+      kfoFeedbackOriginalLinks(item.answerId,item.technical) + '</section>').join('') : '') +
+    '<p class="panel-copy">Der Vermerk hält die externe Auskunft für diese Testübergabe fest. Kassenantwort und technische Rückmeldungen stehen als Originale zur Prüfung bereit.</p>',
+    candidate && candidate.evidenceOptions.length && !state.recovery ? button(effective ? 'Klärung berichtigen' : 'Technische Rückmeldung klären','kfo-feedback-clarify:' + id,'file') : '');
+}
+async function kfoFeedbackClarificationForm(id) {
+  const {entry,kfoFeedbackClarification} = await api('/ebz/' + id);
+  const candidate = kfoFeedbackClarification?.candidate;
+  const correcting = kfoFeedbackClarification?.history?.some(item => item.effective);
+  if (!candidate) {
+    modal('Technische Rückmeldung klären','<p>Für diesen Testvorgang liegt derzeit keine offene Klärung vor. Laden Sie den Vorgang erneut.</p>');
+    return;
+  }
+  if (!candidate.evidenceOptions.length) {
+    modal('Technische Rückmeldung klären','<p>Für die Klärung benötigen Sie einen schriftlichen fiktiven PDF-Beleg in dieser Patientenakte.</p>' +
+      link('Dokumente der Patientenakte öffnen','patient/' + candidate.patientId + '/files','file'));
+    return;
+  }
+  modal(correcting ? 'Klärung berichtigen' : 'Technische Rückmeldung klären',
+    (correcting ? '<p>Sie berichtigen die bisher wirksame lokale Klärung. Vergleichen Sie die neue fiktive externe Auskunft und ihren schriftlichen Beleg mit den Originalen.</p>' :
+      '<p>Vergleichen Sie die fiktive externe Klärung mit den Originalen.</p>') +
+    '<p>Der Vermerk gehört zur konkreten Testübergabe und zu den angezeigten Rückmeldungen.</p>' +
+    detailList([['Testperson',entry.patient],['Testvorgang',entry.title],['Antrags- oder Mitteilungsnummer',entry.order_number],
+      ['KIM-Message-ID der Testübergabe',candidate.messageId]]) + kfoFeedbackOriginalLinks(candidate.answerId,candidate.technical) +
+    grid(select('outcome','Extern bestätigtes Ergebnis',[['','Bitte auswählen'],
+      ['answer','Die vorhandene Kassenantwort gilt weiterhin für diese Testübergabe'],
+      ['failure','Die technische Zurückweisung gilt. Die vorhandene Antwort ist für diese Testübergabe unwirksam.']], '') +
+      select('evidence','Schriftlicher fiktiver PDF-Beleg aus der Patientenakte',[['','Bitte auswählen'],...candidate.evidenceOptions.map(item =>
+        [item.id + ':' + item.version,item.title + ' · Fassung ' + item.version])], '') +
+      input('clarifiedOn','Datum der externen Klärung','','date',true) +
+      input('reference','Externe Referenz der Klärung','','text',true) +
+      area('reason','Klärungsvermerk','',true)) +
+    boolField('confirmed','Alle Angaben und der Beleg sind fiktiv. Ich habe die Originale, die externe Klärung und ihre Zuordnung zu dieser Testübergabe geprüft.'),
+    'Klärung speichern',async form => {
+      const option = candidate.evidenceOptions.find(item => item.id + ':' + item.version === form.elements.evidence.value);
+      if (!option) throw new Error('Wählen Sie einen schriftlichen Beleg aus der Patientenakte.');
+      if (!form.elements.confirmed.checked) throw new Error('Bestätigen Sie die Prüfung der fiktiven Klärung.');
+      await api('/ebz/kfo-feedback-clarification/' + id,'POST',{
+        reviewKey:candidate.reviewKey,outcome:form.elements.outcome.value,evidenceId:option.id,evidenceVersion:option.version,
+        reason:form.elements.reason.value,reference:form.elements.reference.value,clarifiedOn:form.elements.clarifiedOn.value,synthetic:true,
+      });
+      success('Lokale Klärung gespeichert.');
+      return () => render();
+    },{focusErrors:true});
+  const form = dialog.querySelector('form');
+  form.elements.confirmed.required = true;
+  form.elements.reference.maxLength = 500;
+  form.elements.reason.maxLength = 1500;
+  form.elements.clarifiedOn.min = candidate.earliestDate;
+  form.elements.clarifiedOn.max = state.today;
+}
 async function ebzDetail(id) {
-  const {entry,snapshot,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,hkpExtensionProblem,hkpNoticeDispatchProblem,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse,kfoTransferCandidate,kfoTransferReviews = []} = await api('/ebz/' + id);
+  const {entry,snapshot,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,hkpExtensionProblem,hkpNoticeDispatchProblem,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse,kfoTransferCandidate,kfoTransferReviews = [],kfoFeedbackClarification} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
@@ -5639,8 +5715,7 @@ async function ebzDetail(id) {
         empty('Noch keine Testübergabe dokumentiert.')),
       state.recovery || dispatchProblem ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
     ebzDeliveryPanel(entry.id,dispatches,deliveryReports,kbr,cpt,pmb) +
-    ((kfoEnding?.feedbackConflict || kfoCourse?.feedbackConflict) ?
-      '<p class="panel-copy" role="status">Die Kassenantwort und eine technische Rückmeldung beziehen sich auf dieselbe Testübergabe. Prüfen Sie beide Originale und klären Sie den Stand vor einem weiteren KFO-Schritt.</p>' : '') +
+    kfoFeedbackClarificationPanel(entry.id,kfoFeedbackClarification) +
     panel('Test-Rückmeldungen',replies.length ? replies.map(({id:replyId,imported_at,imported_by,message:m}) => (
       '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(kfoCourse?.kind === 'additional' && m.outcome === 'Abgelehnt' ? 'Nichtzustimmung' : m.outcome) + ' · ' + esc(m.type) + '</h3>' +
       '<a class="text-link" href="/api/ebz/replies/' + replyId + '/download">Original-XML herunterladen</a></div>' +
@@ -15537,6 +15612,7 @@ async function runAction(action, target) {
     case 'ebz-dispatch': await ebzDispatchForm(a); break;
     case 'ebz-dispatch-revoke': revokeEbzDispatchForm(a,b); break;
     case 'ebz-dsn': ebzFeedbackPreviewForm('dsn',a); break;
+    case 'kfo-feedback-clarify': await kfoFeedbackClarificationForm(a); break;
     case 'ebz-hkp-extension': await ebzHkpExtensionForm(a,b); break;
     case 'ebz-hkp-amendment': await ebzHkpAmendmentForm(a); break;
     case 'ebz-plan': {

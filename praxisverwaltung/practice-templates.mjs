@@ -5,6 +5,10 @@ const hygiene = { title:'Hygiene in der Zahnarztpraxis, BZÄK und DAHZ', url:'ht
 const reprocessingRegulation = { title:'Aufbereitung von Medizinprodukten, § 8 MPBetreibV', url:'https://www.gesetze-im-internet.de/mpbetreibv_2025/__8.html' };
 const reprocessingGuideline = { title:'Aufbereitung von Medizinprodukten, RKI', url:'https://www.rki.de/DE/Themen/Infektionskrankheiten/Krankenhaushygiene/Infektionshygiene-A-Z/M/Medizinprodukte/medizinprodukte-node.html' };
 const security = { title:'IT-Sicherheit in der Zahnarztpraxis, KZBV', url:'https://www.kzbv.de/zahnaerzte/digitales/it%E2%80%90sicherheit/' };
+const pvsSwitch = {title:'Checkliste zur PVS-Wahl und Datenübernahme, KZBV',
+  url:'https://www.kzbv.de/zahnaerzte/digitales/praxissoftware/checkliste-fuer-die-pvs-wahl/'};
+const systemSwitch = {title:'Systemwechselschnittstelle SWS 2.0, KZBV',
+  url:'https://www.ina.gematik.de/fileadmin/user_upload/Systemwechselschnittstelle_Spezifikation_Version_2.0.pdf'};
 const consultation = { title:'Aufklärungspflichten nach § 630e BGB', url:'https://www.gesetze-im-internet.de/bgb/__630e.html' };
 const advice = { title:'Patientenberatung der KZBV', url:'https://www.kzbv.de/patienten/patientenberatung/' };
 const par = { title:'Parodontitisbehandlung, KZBV', url:'https://www.kzbv.de/patienten/medizinische-infos/parodontitis/behandlung-der-parodontitis/' };
@@ -507,6 +511,26 @@ export const practiceTemplates = [
     ['Weitergabe und Ablage','Empfänger, berechtigten Anlass, Umfang und sicheren Übertragungsweg vor der Weitergabe prüfen. Festhalten, welche Bilddaten und welcher Befund wann bereitgestellt wurden. Originale, Berichtigungen und offene Rückfragen entsprechend der internen Aufbewahrungsregel zuordnen.'],
   ],['Person, Region, Datum und Vollständigkeit der Bildserie geprüft.','Befund, Bildserie und Herkunft eindeutig zugeordnet.',
     'Bei Weitergabe Empfänger, Anlass, Datenumfang und Übergabenachweis festgehalten.'],[qm,imagingIndication,imagingRecords]),
+  document('qm-pvs-wechsel','Praxisdaten aus dem Altsystem übernehmen','Arbeitsanweisung',[
+    ['Verantwortung und Stichtag','Die Praxisleitung benennt Zuständigkeiten für Export, technische Übernahme, klinischen Abgleich und den Umgang mit offenen Abrechnungen. Im Wechselprotokoll stehen Quellsystem, Exportdatum, Abrechnungsnummer, Exportumfang, Stichtag und der Zugang zum weiterhin benötigten Altarchiv. Für Änderungen nach dem Stichtag wird eine Nachlieferung vereinbart.'],
+    ['Quelle und Testübernahme','Originalexport und zugehörige Ordner geschützt ablegen. Vor der produktiven Übernahme in einer getrennten Instanz Vorschau, Berechtigungen und Zugriff nach Wiederherstellung erproben. Namen, Geburtsdaten und Quellkennungen anhand der Originalunterlagen abgleichen und Dubletten vor dem Anlegen klären.'],
+    ['Akten und offene Vorgänge abgleichen','Stammdaten, Befunde, Altunterlagen und offene Forderungen nach vereinbartem Umfang übernehmen. In der Bestandsliste Quell- und Zielzahlen, ausgewählte Akten, offene Beträge und die Fundstellen der Originale festhalten. Je repräsentativer Akte mindestens einen Befund oder eine Leistung bis zum Original zurückverfolgen. Fehlende Unterlagen in einer Liste mit Zuständigkeit und Termin führen.'],
+    ['Historische EBZ-Originale zuordnen','Bei übernommenen PAR-Plänen Dateinamen, Antragsnummer und Nachrichtenart mit der P100-Quellzeile abgleichen. Zuerst die identifizierte Ausgangsdatei archivieren, danach ihre Antwort oder Fehlermeldung. Für offene Vorgänge den belegten Stand im bisherigen System gesondert klären. Einen historischen Status nur mit dem dazugehörigen Beleg in die weitere Fallbearbeitung übernehmen.'],
+    ['Abschluss freigeben','Die Praxisleitung vergleicht den erreichten Umfang mit der vereinbarten Bestandsliste. Für offene Abweichungen werden der Zugriff auf die Quelle, Zuständigkeit und Frist festgehalten. Den Wechsel erst nach dokumentierter Entscheidung über Vollständigkeit, Ausnahmen und Nachlieferung abschließen.'],
+  ],['Stichtag, Datenumfang, verantwortliche Personen und Zugang zum Altarchiv festgehalten.',
+    'Probelauf mit Stichproben und Wiederherstellung dokumentiert.',
+    'Quellkennungen, Dubletten, Originale und offene Abrechnungen abgeglichen.',
+    'Anträge, Rückmeldungen und offene EBZ-Vorgänge mit Fundstellen dokumentiert.',
+    'Abweichungen und Nachlieferung mit verantwortlicher Person und Frist erfasst.'],[qm,pvsSwitch,systemSwitch,documentation]),
+  document('qm-pvs-wechsel-abnahme','Datenübernahme abnehmen und Abweichungen verfolgen','Checkliste',[
+    ['Basisdaten der Abnahme','Quellsystem und Exportdatum, Stichtag, betroffene Abrechnungsnummer, Zielinstanz und Version eintragen. Prüferin oder Prüfer, fachliche Freigabe und Fundstelle des Exportprotokolls ergänzen.'],
+    ['Bestandsprüfung','Für jede übernommene Datenart Quellanzahl, Zielanzahl, Differenz und Fundstelle eintragen. Offene Forderungen zusätzlich mit dem offenen Gesamtbetrag der Quelle und dem geprüften Zielbetrag abgleichen. Abweichungen einzeln begründen und zuordnen.'],
+    ['Stichproben und offene Fälle','Akten mit laufender Behandlung, historischem Zahnbefund, PAR-Messreihe, alten Dokumenten und offener Forderung auswählen, soweit im Bestand vorhanden. Bei EBZ-Vorgängen Quelle, Planreferenz, Antrag und vorhandene Rückmeldung prüfen. Zu jeder Stichprobe Ergebnis, Fundstelle und ggf. Folgeschritt vermerken.'],
+    ['Wiederherstellung und Entscheidung','Datum und Ergebnis der Prüfwiederherstellung, Zugriff auf das Altarchiv und den Stand der Nachlieferungen festhalten. Für verbleibende Punkte Zuständigkeit, Frist und vorläufiges Vorgehen eintragen. Die Praxisleitung dokumentiert die Freigabe oder eine erneute Prüfung mit Termin.'],
+  ],['Quell- und Zielzahlen sowie offene Beträge belegt.',
+    'Aktenstichproben und ursprüngliche Dateien anhand ihrer Fundstellen geprüft.',
+    'Offene Fälle, Fristen, Nachlieferungen und festgelegtes Vorgehen dokumentiert.',
+    'Wiederherstellung getestet und Abschlussentscheidung abgezeichnet.'],[qm,pvsSwitch,systemSwitch]),
   document('qm-ausfallbetrieb','Praxisbetrieb bei Ausfall von Akte, Netzwerk oder TI','Notfallmanagement',[
     ['Ausfall feststellen','Beginn, betroffene Dienste und gerade laufende Vorgänge dokumentieren. Die festgelegte Kontaktkette nutzen. Die Behandlungsleitung entscheidet anhand verfügbarer Befunde, Anamnese und Sicherheitsanforderungen, welche Versorgung fortgesetzt, unterbrochen oder übergeben werden kann.'],
     ['Überbrückung organisieren','Die freigegebenen Ausfallbögen und gesicherten Ablageorte verwenden. Identität, Zeitpunkt, dokumentierende Person, Maßnahme, Einwilligung und offene Schritte bei jedem betroffenen Fall festhalten. Für Versicherungsprüfung und Versand die jeweils gültigen Ersatzwege prüfen. Unklaren Versandstatus für die spätere Abstimmung markieren.'],

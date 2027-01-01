@@ -1721,7 +1721,7 @@ test('practice templates are editable, sourced drafts and cannot leak into publi
     return result;
   };
   await request('login',{login:'admin',password:'Test-Vorlagen-Only-123'});
-  for (const [group,expected] of [['qm',46],['education',45],['conversation',16]]) {
+  for (const [group,expected] of [['qm',48],['education',45],['conversation',16]]) {
     const path = 'practice-templates/' + group;
     const templates = await request(path);
     assert.equal(templates.length,expected);
@@ -1746,6 +1746,11 @@ test('practice templates are editable, sourced drafts and cannot leak into publi
   const emergency = qmTemplates.find(entry => entry.key === 'qm-ausfallbetrieb');
   assert.equal(emergency.category,'Notfallmanagement');
   assert.ok(qmTemplates.some(entry => entry.key === 'qm-protokollarchiv' && entry.sources.some(source => new URL(source.url).hostname === 'www.bsi.bund.de')));
+  for (const key of ['qm-pvs-wechsel','qm-pvs-wechsel-abnahme']) {
+    const migration = qmTemplates.find(entry => entry.key === key);
+    assert.ok(migration?.sources.some(source => source.url.includes('Systemwechselschnittstelle_Spezifikation')));
+    assert.equal((await request('records/' + migration.recordId)).data.status,'Entwurf');
+  }
   await request('practice-templates/education',{keys:[emergency.key]},400);
   const path = 'records/' + template.recordId;
   const draft = await request(path);

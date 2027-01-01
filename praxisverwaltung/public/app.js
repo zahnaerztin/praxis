@@ -4782,6 +4782,7 @@ async function hkpView(row) {
     if (d.status === 'Entwurf') actions += button('Bearbeiten','hkp-edit:' + row.id,'edit') + action('discuss','primary');
     if (d.status === 'Besprochen') actions += action('accept','primary') + action('decline');
     if (d.status === 'Angenommen' && !state.recovery) {
+      actions += button('Teilleistung prüfen','hkp-partial-subsidy:' + row.id,'file');
       if (amendment?.existing) actions += link('EBZ-Änderungstest öffnen','ebz/' + amendment.existing.id,'file');
       else if (amendment?.origin) actions += button('EBZ-Änderungstest erstellen','ebz-hkp-amendment:' + row.id,'file','primary');
       else if (!amendment?.blocked) actions += button('EBZ-Testdatei erstellen','ebz:' + row.id,'file','primary');
@@ -4791,6 +4792,9 @@ async function hkpView(row) {
     if (['Besprochen','Angenommen'].includes(d.status) && row.sharedVersion !== row.version) actions += button('Im Portal bereitstellen','publish:' + row.id,'arrow');
     if (row.sharedVersion) actions += button('Portalzugriff entziehen','revoke:' + row.id);
     if (!state.recovery) actions += button('Laborauftrag anlegen','lab-new:' + row.patient + ':' + row.id,'file');
+    if (!state.recovery && (d.status === 'Entwurf' || information.basisVersion)) {
+      actions += button('Patientenformular als Vorschau','hkp-form-preview:' + row.id,'file');
+    }
     if (!state.recovery && information.basisVersion && !information.documents.some(doc => doc.source.version === information.basisVersion)) {
       actions += button('Besprechungsunterlage erstellen','hkp-information:' + row.id,'file');
     }
@@ -4818,6 +4822,25 @@ async function hkpView(row) {
   return '<a class="text-link back" href="#' + (portal ? 'documents' : 'plans') + '">‹ ' + (portal ? 'Meine Dokumente' : 'Behandlungspläne') + '</a>' +
     pageHead(d.title,d.status + ' · Fassung ' + row.version,actions) + renderHkp(d) +
     (decisions ? hkpPayerDecisions(row,decisions) : '') + details;
+}
+async function hkpPatientFormPreview(id) {
+  const plan = await api('/records/' + id);
+  const formType = plan.data.hkp.care === 'Regelversorgung' ? '3c' : '3d';
+  modal('Patientenformular ' + formType + ' als interne Vorschau',
+    '<p>Die Vorschau dient der Prüfung der Formularangaben in der Praxis. Für die Aushändigung verwenden Sie das amtliche Formular.</p>' +
+    grid(input('clinician','Zahnärztin oder Zahnarzt',state.account.name,'text',true) +
+      input('orderNumber','Antragsnummer, falls vorhanden','')),'Vorschau herunterladen',async form => {
+    const response = await fetch('/api/hkp/' + id + '/patient-form-preview',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...serialize(form),version:plan.version}),
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    const url = URL.createObjectURL(await response.blob());
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = 'HKP-Formularvorschau-' + formType + '.pdf';
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+  });
 }
 async function hkpInformationForm(id) {
   const plan = await api('/records/' + id);
@@ -4849,6 +4872,45 @@ async function hkpInformationForm(id) {
   form.elements.copy.addEventListener('change',sync);
   sync();
 }
+async function hkpPartialSubsidyForm(id) {
+  const plan = await api('/records/' + id);
+  if (plan.data.status !== 'Angenommen') throw new Error('Der HKP ist nicht mehr angenommen.');
+  const findings = plan.data.hkp.findings;
+  const findingOptions = [['','Bitte auswählen'],...findings.map((item,index) => [String(index),
+    item.number + ' · ' + (item.regions.join(', ') || 'Gesamtbefund') + ' · geplant: ' + item.count])];
+  const row = () => '<fieldset class="line-item" data-partial-row><legend>Teilleistungszeile</legend>' + grid(
+    select('findingIndex','Basisbefund aus dem HKP',findingOptions,'',false) +
+    select('caseNumber','Teilleistungsbefund',[['','Bitte auswählen'],...['8.1','8.2','8.3','8.4','8.5','8.6']],'',false) +
+    input('quantity','Anzahl','1') + input('baseAmount','Festzuschuss je Basisbefund laut Kassenentscheidung (€)','')) + '</fieldset>';
+  modal('Teilleistung fachlich prüfen',
+    '<p>Planfassung ' + esc(plan.version) + '. Tragen Sie für jeden Basisbefund den geprüften vollen Einzelbetrag aus der Kassenentscheidung ein.</p>' +
+    '<p>Die Auswahl von 8.1 bis 8.6 setzt die Prüfung der tatsächlich erbrachten Behandlung voraus. Bei Prothesen müssen Abformung und Bissermittlung erfolgt sein. Der Prüfstand berechnet weder zahnärztliches Honorar noch Material oder Labor und ersetzt keine Abrechnungsentscheidung.</p>' +
+    '<p>8.1 / 8.2: präparierter Zahn, Teleskop oder Wurzelstiftkappe; 8.3 / 8.4: präparierte Brückenanker; 8.5 / 8.6: Prothese nach Abformung und Bissermittlung. 8.2, 8.4 und 8.6 setzen zusätzlich weitergehende Maßnahmen voraus.</p>' +
+    '<div data-partial-rows>' + row() + '</div><button type="button" class="btn" data-partial-add>Zeile hinzufügen</button>' +
+    boolField('confirmed','Die Einzelbeträge sind mit der Kassenentscheidung und dieser Planfassung abgeglichen.'),
+    'Prüfwerte berechnen',async form => {
+      const rows = [...form.querySelectorAll('[data-partial-row]')].map(positionValues)
+        .filter(value => value.findingIndex !== '' || value.caseNumber !== '' || value.baseAmount !== '')
+        .map(value => ({...value,findingIndex:value.findingIndex === '' ? -1 : Number(value.findingIndex)}));
+      const result = await api('/hkp/' + id + '/partial-subsidy','POST',{version:plan.version,rows,confirmed:form.elements.confirmed.checked});
+      const exact = value => (value / 400).toFixed(4).replace('.',',') + ' €';
+      return () => modal('Teilleistung: Prüfwerte',
+        '<p>Planfassung ' + esc(result.planVersion) + '. Unverbindlicher Rechenstand; weder Freigabe noch Abrechnung. Befunde, Behandlungsstand, eventuelle Zusatzbefunde, Kassenentscheidung und Rundung sind vor jeder Abrechnung fachlich zu prüfen.</p>' +
+        table(['Teilleistung','Basisbefund','Anzahl','Anteil','Rechnerischer Anteil'],result.lines.map(line => [line.caseNumber,
+          line.baseFinding + ' · ' + (line.regions.join(', ') || 'Gesamtbefund'),String(line.quantity),line.percent + ' %',exact(line.quarterCents)].map(esc))) +
+        detailList([['Rechnerische Summe exakt',exact(result.quarterCents)],['Gerundeter Prüfwert',money(result.roundedEstimate)]]) +
+        '<p>Zusatzbefunde sind nicht eingerechnet.' + (result.lines.some(line => line.additionalFindingsToReview.length) ?
+          ' Gegebenenfalls prüfen: ' + esc([...new Set(result.lines.flatMap(line => line.additionalFindingsToReview))].join(', ')) + '.' : '') +
+        ' Für die Abrechnung gelten die Prüfung der tatsächlich erbrachten Leistungen und der gültigen KZV-Vorgaben.</p>');
+    });
+  const form = dialog.querySelector('form');
+  form.elements.confirmed.required = true;
+  form.querySelector('[data-partial-add]').addEventListener('click',() => {
+    const container = form.querySelector('[data-partial-rows]');
+    if (container.querySelectorAll('[data-partial-row]').length < 99) container.insertAdjacentHTML('beforeend',row());
+  });
+}
+
 async function hkpInvoiceForm(id) {
   const [plan,overview] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions')]);
   const eligible = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt');
@@ -5720,8 +5782,15 @@ const ebzRows = {
     input('regions','Zähne oder Kiefer, z. B. 16, 17',r.regions?.join(', ')) + input('count','Anzahl',r.count || '1','text',true)],
   bema:['BEMA-Leistung',r => input('number','Gebührennummer',r.number,'text',true) + input('count','Anzahl',r.count || '1','text',true)],
   goz:['GOZ-Leistung',r => input('number','Gebührennummer',r.number,'text',true) + input('count','Anzahl',r.count || '1','text',true) +
-    input('regions','Zähne oder Kiefer',r.regions?.join(', ')) + input('title','Leistungsbeschreibung',r.title,'text',true)],
+    input('regions','Zähne oder Kiefer',r.regions?.join(', ')) + input('title','Leistungsbeschreibung',r.title,'text',true) +
+    input('amount','Betrag für die gesamte Zeile (€)',decimal(r.amount))],
 };
+const hkpDetailCodes = [
+  ['01','Unfall, Unfallfolgen oder Berufskrankheit'],['02','Soziales Entschädigungsrecht (SER)'],
+  ['03','Interimsversorgung Oberkiefer'],['04','Interimsversorgung Unterkiefer'],
+  ['05','Immediatversorgung Oberkiefer'],['06','Immediatversorgung Unterkiefer'],['07','Nichtedelmetall (NEM)'],
+  ['08','Unbrauchbarer Zahnersatz im Oberkiefer'],['09','Unbrauchbarer Zahnersatz im Unterkiefer'],
+];
 function ebzRow(kind,row={}) {
   const [label,fields] = ebzRows[kind];
   return '<fieldset class="line-item"><legend>' + esc(label) + '</legend>' + grid(fields(row)) + button('Zeile entfernen','ebz-remove') + '</fieldset>';
@@ -5729,10 +5798,10 @@ function ebzRow(kind,row={}) {
 function ebzSection(kind,rows,subsidyBasis) {
   const entries = rows || (['teeth','findings'].includes(kind) ? [{}] : []);
   const guidance = {
-    teeth:['Zahnbefunde','Für einen Erstantrag mindestens einen Zahn mit Befund oder Versorgung angeben. Jeder Zahn darf nur einmal erscheinen.'],
+    teeth:['Zahnbefunde','Für einen Erstantrag mindestens einen Zahn mit Befund oder Versorgung angeben. Bei einer Wiederherstellung kann das Zahnschema leer bleiben.'],
     findings:['Festzuschussbefunde','Mindestens einen Befund erfassen. Zähne als FDI-Nummern, Kiefer als OK oder UK angeben.'],
     bema:['BEMA-Leistungen','Bei einem BEMA-Honorar die zugehörigen Leistungen ergänzen.'],
-    goz:['GOZ-Leistungen','Bei einem GOZ-Honorar die zugehörigen Leistungen ergänzen.'],
+    goz:['GOZ-Leistungen','Bei einem GOZ-Honorar die zugehörigen Leistungen ergänzen. Für die Formularvorschau wird der Betrag jeder Zeile benötigt.'],
   };
   const estimate = kind === 'findings' ? '<details class="qm-review"><summary>Festzuschuss aus der Tabelle schätzen</summary>' +
     '<p>Die Rechenhilfe verwendet die erfassten Befundnummern, Mengen und die Bonus- oder Härtefallangabe. ' +
@@ -5768,18 +5837,32 @@ async function hkpForm(id,patient) {
       '<div class="wide" data-hkp-mixed>' + input('mixedDifferentFee','Davon zahnärztliches Honorar für andersartige Leistungen (€)',decimal(h.mixedDifferentFee)) +
         '<p data-hkp-billing-route aria-live="polite"></p></div>' +
       input('materials','Material und Labor (€)',decimal(h.materials)) + input('subsidy','Geschätzter Festzuschuss (€)',decimal(d.subsidy)) +
+      '<div class="wide" data-hkp-reference>' +
+        input('regularReferenceAmount','Vergleichswert der Regelversorgung (100 % Festzuschuss in €)',
+          h.regularReferenceSource === 'manual' ? decimal(h.regularReferenceAmount) : '') +
+        '<p>Bei einer übernommenen Tabellenschätzung wird der 100-%-Vergleichswert automatisch ermittelt.</p></div>' +
       input('remarkCodes','Bemerkungsschlüssel',h.remarkCodes?.join(', ')) +
       area('remarks','Ergänzende Erläuterung zum Befund oder Art der Wiederherstellung',h.remarks,false)) + '</div>' +
+    '<details class="qm-review"><summary>Weitere Angaben zum Zahnersatz</summary>' + grid(
+      hkpDetailCodes.map(([code,label]) => boolField('hkpDetail' + code,label,h.additionalDetails?.codes.includes(code))).join('') +
+      '<div data-hkp-age="08">' + input('upperAge','Alter im Oberkiefer (Jahre)',h.additionalDetails?.upperAge) + '</div>' +
+      '<div data-hkp-age="09">' + input('lowerAge','Alter im Unterkiefer (Jahre)',h.additionalDetails?.lowerAge) + '</div>') + '</details>' +
     '<p class="plan-part"><a class="text-link" href="https://www.gkv-datenaustausch.de/leistungserbringer/zahnaerzte/elektronisches_beantragungs_und_genehmigungsverfahren/elektronisches_beantragungs_genehmigungsverfahren.jsp" target="_blank" rel="noopener noreferrer">Amtliche Schlüsselverzeichnisse zur technischen Anlage</a></p>' +
     Object.keys(ebzRows).map(kind => ebzSection(kind,h[kind],h.subsidyBasis)).join(''),'Entwurf speichern',async form => {
     const {patient:chosen,...values} = positionValues(form.querySelector('[data-hkp-main]'));
     for (const kind of Object.keys(ebzRows)) values[kind] = [...form.querySelectorAll('[data-ebz-rows="' + kind + '"] fieldset')].map(positionValues);
+    values.teeth = values.teeth.filter(tooth => Object.values(tooth).some(value => value.trim()));
     if (selectedEstimate && selectedEstimate !== estimateKey()) {
       throw new Error('Die Eingaben zur übernommenen Schätzung haben sich geändert. Berechnen Sie den Festzuschuss erneut oder tragen Sie ihn selbst ein.');
     }
     const saved = await api('/records/' + (row?.id || 'plan'),row ? 'PUT' : 'POST',{
       ...values,mixedDifferentFee:values.care === 'Mischversorgung' ? values.mixedDifferentFee : '',
       subsidyEstimateDate:selectedEstimate ? form.elements.subsidyApprovalDate.value : '',
+      additionalDetails:{
+        codes:hkpDetailCodes.map(([code]) => code).filter(code => form.elements['hkpDetail' + code].checked),
+        upperAge:form.elements.hkpDetail08.checked ? form.elements.upperAge.value : '',
+        lowerAge:form.elements.hkpDetail09.checked ? form.elements.lowerAge.value : '',
+      },
       type:'HKP',patient:row?.patient || patient || chosen,version:row?.version,hardship:form.elements.hardship.checked,
     });
     success('Heil- und Kostenplan gespeichert.');
@@ -5797,6 +5880,7 @@ async function hkpForm(id,patient) {
   const syncMixed = () => {
     const mixed = form.elements.care.value === 'Mischversorgung';
     setFormGroup(form.querySelector('[data-hkp-mixed]'),mixed);
+    setFormGroup(form.querySelector('[data-hkp-reference]'),form.elements.care.value !== 'Regelversorgung');
     form.elements.mixedDifferentFee.required = mixed;
     const different = cents(form.elements.mixedDifferentFee.value);
     const bema = cents(form.elements.hBema.value || '0');
@@ -5811,6 +5895,15 @@ async function hkpForm(id,patient) {
   };
   for (const name of ['care','hBema','hGoz','mixedDifferentFee']) form.elements[name].addEventListener('input',syncMixed);
   syncMixed();
+  for (const [code,name] of [['08','upperAge'],['09','lowerAge']]) {
+    const control = form.elements['hkpDetail' + code];
+    const syncAge = () => {
+      setFormGroup(form.querySelector('[data-hkp-age="' + code + '"]'),control.checked);
+      form.elements[name].required = control.checked;
+    };
+    control.addEventListener('change',syncAge);
+    syncAge();
+  }
   const estimateButton = form.querySelector('[data-hkp-estimate]');
   const applyEstimate = form.querySelector('[data-hkp-estimate-apply]');
   const estimateResult = form.querySelector('[data-hkp-estimate-result]');
@@ -8024,7 +8117,9 @@ async function runAction(action, target) {
     case 'hkp-edit': await hkpForm(a); break;
     case 'hkp-action': await hkpAction(a,b); break;
     case 'hkp-information': await hkpInformationForm(a); break;
+    case 'hkp-form-preview': await hkpPatientFormPreview(a); break;
     case 'hkp-invoice': await hkpInvoiceForm(a); break;
+    case 'hkp-partial-subsidy': await hkpPartialSubsidyForm(a); break;
     case 'kva-new': await kvaForm(null,a); break;
     case 'kva-edit': await kvaForm(a); break;
     case 'kva-action': await kvaAction(a,b); break;

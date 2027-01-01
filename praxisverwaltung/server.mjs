@@ -11,7 +11,8 @@ import {
   Problem,check,field,one,day,decimal,clinicalKinds,recordKinds,validateRecord,validateInvoiceItem,invoiceDurationIssue,gozCatalog,
   qmChecklist,qmDocumentCategories,qmNextReview,qmReviewOutcomes,consentDecisions,consentRecipients,time,
 } from './domain.mjs';
-import { buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,prepareHkp } from './ebz.mjs';
+import { buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,hkpFirstIssueDate,prepareHkp } from './ebz.mjs';
+import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { bemaCatalog,gkvCase,gkvService,coverageIssues,duplicateKey,quarterId,quarterOf,
@@ -28,6 +29,8 @@ import { changeVisit,visitOptions } from './visits.mjs';
 import { berlinInstant } from './berlin-time.mjs';
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
 import { estimateHkpSubsidy } from './hkp-subsidy.mjs';
+import { renderHkpPatientForm } from './hkp-patient-form.mjs';
+import { calculatePartialSubsidy } from './hkp-partial-subsidy.mjs';
 import { paymentAccount,paymentQrSvg,sepaPayment } from './sepa-payment.mjs';
 import { letterChannels,letterDraft,letterSections,letterSourceKinds,letterTemplates } from './correspondence.mjs';
 import { preparePsi } from './psi.mjs';
@@ -4514,6 +4517,33 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row.kind === 'plan' && row.data.hkp,'Strukturierter Heil- und Kostenplan nicht gefunden.',404);
     return row;
   }
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-subsidy$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const plan = hkpInformationPlan(account,match[1]);
+    check(plan.data.type === 'HKP' && plan.data.status === 'Angenommen','Für den Prüfstand ist ein angenommener HKP erforderlich.',409);
+    check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+    check(input.confirmed === true,'Bestätigen Sie den Abgleich der Einzelbeträge mit der Kassenentscheidung.');
+    check(Array.isArray(input.rows) && input.rows.length >= 1 && input.rows.length <= 99,'Erfassen Sie ein bis 99 Teilleistungszeilen.');
+    const used = new Map();
+    const lines = input.rows.map(row => {
+      check(row && typeof row === 'object' && !Array.isArray(row) && Number.isInteger(row.findingIndex) &&
+        row.findingIndex >= 0 && row.findingIndex < plan.data.hkp.findings.length,'Wählen Sie einen Befund aus der aktuellen Planfassung.');
+      const finding = plan.data.hkp.findings[row.findingIndex];
+      const rawCount = String(row.quantity ?? '');
+      check(/^(?:[1-9][0-9]?)$/.test(rawCount),'Die Anzahl muss zwischen 1 und 99 liegen.');
+      const quantity = Number(rawCount);
+      const count = (used.get(row.findingIndex) || 0) + quantity;
+      check(count <= Number(finding.count),'Die Gesamtzahl überschreitet die Menge dieses Planbefunds.');
+      used.set(row.findingIndex,count);
+      const baseAmount = decimal(row.baseAmount,'Festzuschuss je Basisbefund laut Kassenentscheidung',0,9999999999);
+      return {...calculatePartialSubsidy({caseNumber:row.caseNumber,baseFinding:finding.number,baseAmount,quantity}),
+        findingIndex:row.findingIndex,regions:finding.regions};
+    });
+    const quarterCents = lines.reduce((sum,line) => sum + line.quarterCents,0);
+    check(Number.isSafeInteger(quarterCents) && Number.isSafeInteger(quarterCents + 2),'Der berechnete Gesamtbetrag ist zu groß.');
+    audit(account.id,'hkp.partial-subsidy.preview',plan.id + ':' + plan.version);
+    return {planVersion:plan.version,lines,quarterCents,roundedEstimate:Math.floor((quarterCents + 2) / 4)};
+  });
   function hkpCurrentInvoice(id) {
     return parseRecord(get(`SELECT * FROM current_records WHERE kind='invoice' AND json_extract(data,'$.hkpBilling.plan')=?
       AND json_extract(data,'$.status') IN ('Entwurf','Freigegeben','Bereitgestellt') ORDER BY created DESC LIMIT 1`,id));
@@ -4644,6 +4674,28 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         id:row.id,version:row.version,sharedVersion:row.sharedVersion,source:row.data.hkpSource,
         explanation:row.data.hkpExplanation,copy:row.data.copy,date:row.data.date,
       }))};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/patient-form-preview$/, clinicalRoles, async ({req,res,account,match}) => {
+    const input = await requestBody(req);
+    const plan = hkpInformationPlan(account,match[1]);
+    check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+    const basis = plan.data.status === 'Entwurf' ? plan : hkpDiscussionBasis(plan);
+    check(basis,'Für die Formularvorschau wird eine aktuelle Entwurfs- oder Besprechungsfassung benötigt.',409);
+    const hkp = basis.data.hkp;
+    const form = hkp.care === 'Regelversorgung' ? '3c' : '3d';
+    const patient = readPatient(plan.patient);
+    const practice = profile();
+    check(practice.name && practice.street && practice.city && patient.details.street && patient.details.city &&
+      patient.details.birth && patient.details.member && patient.details.payer,
+    'Ergänzen Sie die Anschriften sowie Geburtsdatum, Versichertennummer und Krankenkasse vor der Formularvorschau.',422);
+    const issue = {
+      date:localDay(),orderNumber:field(input.orderNumber,'Antragsnummer',30),
+      clinician:field(input.clinician,'Zahnärztin oder Zahnarzt',180,true),
+      rate:hkp.subsidyBasis?.rate ?? null,
+    };
+    const pdf = renderHkpPatientForm({form,plan:basis.data,patient,practice,issue});
+    audit(account.id,'hkp.patient_form.preview',plan.id + ':' + basis.version);
+    sendPdfDownload(res,'HKP-Formularvorschau-' + form + '.pdf',pdf);
   });
   const hkpEuro = new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'});
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/patient-information$/, clinicalRoles, async ({req,account,match}) => {
@@ -6926,15 +6978,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(submission >= original.simulated_date && submission >= approval.decided,
         'Die simulierte Erstellung liegt vor dem Vorantrag oder seiner Testgenehmigung.');
       const originalHeader = readEbzTestExportHeader(original.xml);
+      const firstIssued = hkpFirstIssueDate({id:original.id,plan:original.plan,issued:originalHeader.issued},id => {
+        const row = get(`SELECT e.id,e.plan,e.xml FROM ebz_hkp_amendments h
+          JOIN ebz_exports e ON e.id=h.original_export WHERE h.amendment=?`,id);
+        return row ? {id:row.id,plan:row.plan,issued:readEbzTestExportHeader(row.xml).issued} : null;
+      });
       const prior = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',plan.id,original.plan_version));
-      const requestFields = ['teeth','findings','bema','goz','remarks','remarkCodes','hBema','hGoz','materials','total','planType','labLocation','bonus','hardship'];
-      const clinicalContent = hkp => JSON.stringify([
-        ...requestFields.map(key => hkp[key]),Boolean(hkp.directBilling || hkp.care === 'Andersartige Versorgung'),
-      ]);
-      check(clinicalContent(prior.data.hkp) !== clinicalContent(plan.data.hkp),
+      check(hkpEbzContent(prior.data.hkp) !== hkpEbzContent(plan.data.hkp),
         'Die aktuelle Fassung enthält keine Änderungen an den HKP-Antragsdaten.',409);
       const artifact = buildEbzTestHkp({plan,patient:readPatient(plan.patient),input:{...input,patientAgreement:true},original:{orderNumber:original.order_number,
-        issued:originalHeader.issued,approved:approval.decided,parties:readEbzHkpParties(original.xml)}});
+        issued:originalHeader.issued,firstIssued,approved:approval.decided,parties:readEbzHkpParties(original.xml)}});
       const id = saveEbzArtifact(plan,account,artifact);
       run('INSERT INTO ebz_hkp_amendments VALUES (?,?,?,?)',id,original.id,approval.id,reason);
       audit(account.id,'ebz.hkp_amendment.create',id);

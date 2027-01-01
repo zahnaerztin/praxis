@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { pdfPython } from '../invoice-pdf.mjs';
+import { renderHkpPatientForm } from '../hkp-patient-form.mjs';
+
+const base = () => ({
+  form:'3d',patient:{name:'Mia Hoffmann',details:{birth:'1980-02-03',street:'Musterweg 1',city:'10115 Berlin',member:'A123456789',payer:'Krankenkasse'}},
+  practice:{name:'Praxis am Park',street:'Musterweg 2',city:'10115 Berlin'},issue:{date:'2026-12-31',clinician:'Dr. Nora Weber',orderNumber:'',rate:60},
+  plan:{title:'Zahnersatz',date:'2026-12-31',body:'Geplante Krone',amount:70000,subsidy:23903,hkp:{
+    care:'Gleichartige Versorgung',standard:'Regelversorgung mit Krone',alternatives:'Andere Versorgung',labLocation:'Berlin',
+    teeth:[{tooth:'18',finding:'f',standard:'K',therapy:'KM'},{tooth:'21',finding:'k',standard:'K',therapy:'K'}],
+    findings:[{number:'1.1',regions:['21'],count:'1'}],bema:[{number:'19',count:'1'}],
+    goz:[{number:'5000',title:'Vollkrone',regions:['21'],count:'1',amount:30000}],
+    hBema:20000,hGoz:30000,materials:20000,regularReferenceAmount:39838,bonus:'0',hardship:false,
+    remarkCodes:['01'],remarks:'Medizinische Indikation',additionalDetails:{codes:['01'],upperAge:null,lowerAge:null},
+  }},
+});
+
+function extracted(pdf) {
+  const result = spawnSync(pdfPython(),['-I','-c',
+    'import io,sys,json; from pypdf import PdfReader; r=PdfReader(io.BytesIO(sys.stdin.buffer.read())); print(json.dumps([p.extract_text() for p in r.pages]))'],
+  {input:pdf,maxBuffer:8 * 1024 * 1024});
+  assert.equal(result.status,0,result.stderr?.toString());
+  return JSON.parse(result.stdout.toString());
+}
+
+test('HKP preview preserves costs and teeth and marks every page as non-official',() => {
+  const input = base();
+  const pdf = renderHkpPatientForm(input);
+  assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
+  const pages = extracted(pdf);
+  assert.ok(pages.length >= 2);
+  assert.ok(pages.every(page => page.includes('INTERNE VORSCHAU - KEIN AMTLICHER VORDRUCK')));
+  const text = pages.join('\n');
+  for (const expected of ['Mia Hoffmann','Noch nicht vergeben','18','21','Vollkrone','300,00 EUR','398,38 EUR','239,03 EUR']) {
+    assert.ok(text.includes(expected),expected);
+  }
+});
+
+test('HKP preview rejects missing, inconsistent and wrong-form values',() => {
+  const input = base();
+  delete input.plan.hkp.goz[0].amount;
+  assert.throws(() => renderHkpPatientForm(input),/Einzelbeträge/);
+  input.plan.hkp.goz[0].amount = 1;
+  assert.throws(() => renderHkpPatientForm(input),/Einzelbeträge/);
+  input.form = '3c';
+  assert.throws(() => renderHkpPatientForm(input),/Versorgungsart/);
+});
+
+test('3c preview includes the regular-care costs without 3d comparison',() => {
+  const input = base();
+  input.form = '3c';
+  input.plan.hkp.care = 'Regelversorgung';
+  input.plan.hkp.goz = [];
+  input.plan.hkp.hGoz = 0;
+  input.plan.amount = 40000;
+  const text = extracted(renderHkpPatientForm(input)).join('\n');
+  assert.match(text,/Prüfansicht zu Vordruck 3c/);
+  assert.match(text,/400,00 EUR/);
+  assert.doesNotMatch(text,/Vergleichswert Regelversorgung/);
+});
+
+test('comparison uses uncapped table estimate and caps it at the regular reference',() => {
+  const input = base();
+  input.plan.subsidy = 10000;
+  input.plan.hkp.regularReferenceAmount = 39838;
+  input.plan.hkp.subsidyBasis = {amount:23903};
+  let text = extracted(renderHkpPatientForm(input)).join('\n');
+  assert.match(text,/Rechnerischer Festzuschuss zum Vergleich: 239,03 EUR/);
+  assert.match(text,/Rechnerischer Eigenanteil bei Regelversorgung: 159,35 EUR/);
+  input.plan.hkp.regularReferenceAmount = 20000;
+  text = extracted(renderHkpPatientForm(input)).join('\n');
+  assert.match(text,/Rechnerischer Festzuschuss zum Vergleich: 200,00 EUR/);
+  assert.match(text,/Rechnerischer Eigenanteil bei Regelversorgung: 0,00 EUR/);
+});
+
+test('long patient-facing text and many positions are retained across pages',() => {
+  const input = base();
+  input.plan.body = ('Lange Behandlungsbeschreibung für die versicherte Person. ').repeat(80) + 'Ende der Beschreibung.';
+  input.plan.hkp.findings = Array.from({length:40},(_,i) => ({number:'1.1',regions:['21'],count:String(i + 1)}));
+  const pages = extracted(renderHkpPatientForm(input));
+  assert.ok(pages.length > 2);
+  assert.match(pages.join('\n'),/Ende der Beschreibung\./);
+  assert.match(pages.join('\n'),/40/);
+  assert.ok(pages.every(page => page.includes('INTERNE VORSCHAU - KEIN AMTLICHER VORDRUCK')));
+});

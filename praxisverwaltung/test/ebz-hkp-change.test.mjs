@@ -5,7 +5,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {buildEbzTestHkp,prepareHkp} from '../ebz.mjs';
+import {buildEbzTestHkp,hkpFirstIssueDate,prepareHkp} from '../ebz.mjs';
 import {readEbzHkpParties} from '../ebz-reply.mjs';
 
 const person={details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Ada',last:'Beispiel',birth:'1990-01-05'}};
@@ -25,13 +25,15 @@ test('ZER test corrections bind the approved original and validate under both of
   const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
   const plan={data:prepareHkp(data)};
   const first=buildEbzTestHkp({plan,patient:person,practice,input:{...input,submissionDate:'2026-12-02'}});
-  const original={orderNumber:first.orderNumber,issued:'2026-12-01',approved:'2026-12-03',parties:readEbzHkpParties(first.xml)};
-  const updated={data:prepareHkp({...data,date:'2026-12-04',materials:'900'})};
+  const original={orderNumber:first.orderNumber,issued:'2026-12-01',firstIssued:'2026-12-01',approved:'2026-12-03',parties:readEbzHkpParties(first.xml)};
+  const updated={data:prepareHkp({...data,date:'2026-12-04',materials:'900',
+    additionalDetails:{codes:['08','01','09'],upperAge:'15',lowerAge:'9'}})};
   for (const [schema,day] of [['2.1.0','2026-12-05'],['3.0.0','2027-01-02']]) {
     const changed=buildEbzTestHkp({plan:updated,patient:person,practice,input:{...input,submissionDate:day},original});
     assert.notEqual(changed.orderNumber,first.orderNumber);
     assert.match(changed.xml,/<zer:Verarbeitungskennzeichen>21<\/zer:Verarbeitungskennzeichen>/);
     assert.ok(changed.xml.includes('<zer:Antragsnummer_urspruenglicher_Behandlungsplan>'+first.orderNumber));
+    assert.match(changed.xml,/<zer:Weitere_Angaben><zer:Angabe>01<\/zer:Angabe><zer:Angabe>08<\/zer:Angabe><zer:Angabe>09<\/zer:Angabe><zer:Alter_OK>15<\/zer:Alter_OK><zer:Alter_UK>9<\/zer:Alter_UK><\/zer:Weitere_Angaben>/);
     assert.deepEqual(readEbzHkpParties(changed.xml),original.parties);
     if (directory) {
       const file=join(directory,schema+'.xml');
@@ -45,4 +47,26 @@ test('ZER test corrections bind the approved original and validate under both of
   assert.throws(()=>buildEbzTestHkp({plan:{data:prepareHkp({...data,date:'2026-12-02'})},patient:person,practice,input,original}),/Genehmigung/);
   assert.throws(()=>buildEbzTestHkp({plan:updated,patient:{details:{...person.details,member:'X000000002'}},practice,input,original}),/versicherte Person/);
   assert.throws(()=>buildEbzTestHkp({plan:updated,patient:person,practice,input:{...input,synthetic:false},original}),/fiktiver Daten/);
+});
+
+test('ZER corrections preserve the first issue date across multiple amendments',()=>{
+  const first=buildEbzTestHkp({plan:{data:prepareHkp(data)},patient:person,practice,input:{...input,submissionDate:'2026-12-02'}});
+  const original={orderNumber:first.orderNumber,issued:'2026-12-01',firstIssued:'2026-12-01',approved:'2026-12-03',parties:readEbzHkpParties(first.xml)};
+  const changed=buildEbzTestHkp({plan:{data:prepareHkp({...data,date:'2027-01-02',materials:'900'})},patient:person,practice,
+    input:{...input,submissionDate:'2027-01-02'},original});
+  assert.match(changed.xml,/<zer:Zuschusshoehe>0<\/zer:Zuschusshoehe>/);
+  const entries = {
+    second:{id:'first',plan:'plan',issued:'2026-12-01'},
+    third:{id:'second',plan:'plan',issued:'2027-01-02'},
+  };
+  const firstIssued=hkpFirstIssueDate({id:'third',plan:'plan',issued:'2027-01-04'},id=>entries[id]);
+  assert.equal(firstIssued,'2026-12-01');
+  const next=buildEbzTestHkp({plan:{data:prepareHkp({...data,date:'2027-01-06',materials:'950'})},patient:person,practice,
+    input:{...input,submissionDate:'2027-01-06'},original:{orderNumber:changed.orderNumber,issued:'2027-01-02',
+      firstIssued,approved:'2027-01-05',parties:readEbzHkpParties(changed.xml)}});
+  assert.match(next.xml,/<zer:Zuschusshoehe>0<\/zer:Zuschusshoehe>/);
+  const newPlan=buildEbzTestHkp({plan:{data:prepareHkp({...data,date:'2027-01-02'})},patient:person,practice,
+    input:{...input,submissionDate:'2027-01-02'}});
+  assert.match(newPlan.xml,/<zer:Zuschusshoehe>4<\/zer:Zuschusshoehe>/);
+  assert.throws(()=>hkpFirstIssueDate({id:'first',plan:'plan',issued:'2026-12-01'},()=>({id:'first',plan:'plan',issued:'2026-12-01'})),/ungültig/);
 });

@@ -953,10 +953,26 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const other = people.find(person => person.name === 'Jonas Klein');
   const plan = await team('records/plan',{...hkpInput,patient:own.id});
   const path = 'hkp/' + plan.id;
+  const previewPath = path + '/patient-form-preview';
+  const previewValues = {clinician:'Dr. Test'};
+  await team(previewPath,{...previewValues,version:plan.version},422);
+  const ready = await team('records/' + plan.id,{...hkpInput,version:plan.version,regularReferenceAmount:'450',
+    goz:hkpInput.goz.map(item => ({...item,amount:'400'})),additionalDetails:{codes:['08'],upperAge:'7'}},200,'PUT');
+  await team(previewPath,{...previewValues,version:plan.version},409);
+  await portal(previewPath,{...previewValues,version:ready.version},403);
+  const preview = await team(previewPath,{...previewValues,version:ready.version});
+  assert.equal(preview.subarray(0,5).toString(),'%PDF-');
+  const previewText = spawnSync(pdfPython(),['-I','-B','-c',
+    'import io,sys; from pypdf import PdfReader; print("\\n".join(p.extract_text() for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages))'],
+    {input:preview,encoding:'utf8'});
+  assert.equal(previewText.status,0,previewText.stderr);
+  assert.match(previewText.stdout,/KEIN AMTLICHER VORDRUCK/);
+  assert.match(previewText.stdout,/450,00/);
+  assert.match(previewText.stdout,/400,00/);
   const infoPath = path + '/patient-information';
   const values = {explanation:'Fiktive Erläuterung zur Keramikkrone.',confirmed:true};
-  await team(infoPath,{...values,version:plan.version},409);
-  const discussed = await team(path + '/action',{version:plan.version,action:'discuss',date,confirmed:true});
+  await team(infoPath,{...values,version:ready.version},409);
+  const discussed = await team(path + '/action',{version:ready.version,action:'discuss',date,confirmed:true});
   const pdf = spawnSync(pdfPython(),['-I','-B','-c','import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72, 700, "Synthetic HKP form fixture"); p.save()']);
   assert.equal(pdf.status,0,pdf.stderr.toString());
   const attached = {title:'Fiktives Originalformular',filename:'fiktives-original.pdf',content:pdf.stdout.toString('base64')};
@@ -982,6 +998,19 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   assert.deepEqual(await portal('education/' + first.id + '/copy/' + first.version),pdf.stdout);
   assert.equal((await portal('records/' + first.id)).data.hkpSource,undefined);
   const accepted = await team(path + '/action',{version:discussed.version,action:'accept',date,confirmed:true,reference:'Fiktive Zusage'});
+  const partialPath = path + '/partial-subsidy';
+  const partialRow = {findingIndex:0,caseNumber:'8.1',baseAmount:'239,03',quantity:'1'};
+  const partial = {version:accepted.version,confirmed:true,rows:[partialRow]};
+  const calculated = await team(partialPath,partial);
+  assert.equal(calculated.planVersion,accepted.version);
+  assert.equal(calculated.quarterCents,47806);
+  assert.equal(calculated.roundedEstimate,11952);
+  await team(partialPath,{...partial,version:discussed.version},409);
+  await team(partialPath,{...partial,confirmed:false},400);
+  await team(partialPath,{...partial,rows:[partialRow,partialRow]},400);
+  await team(partialPath,{...partial,rows:[{...partialRow,caseNumber:'8.3'}]},400);
+  await team(partialPath,{...partial,rows:[{...partialRow,findingIndex:99}]},400);
+  await portal(partialPath,partial,403);
   const {basisVersion} = await team(infoPath);
   assert.equal(basisVersion,discussed.version);
   await team(infoPath,{...input,version:accepted.version,explanation:'Zweite Fassung'},409);

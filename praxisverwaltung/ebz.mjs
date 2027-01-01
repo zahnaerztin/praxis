@@ -47,6 +47,21 @@ function toothLocations(list) {
   return list.length ? block('zer','Zahnangaben',list.map(n => tag('zer','Zahnangabe',n))) : '';
 }
 
+function hkpAdditionalDetails(input = {}) {
+  check(input && typeof input === 'object' && !Array.isArray(input),'Weitere HKP-Angaben sind ungültig.');
+  const codes = input.codes ?? [];
+  check(Array.isArray(codes) && new Set(codes).size === codes.length &&
+    codes.every(code => typeof code === 'string' && /^0[1-9]$/.test(code)),
+    'Die Schlüssel für weitere HKP-Angaben sind ungültig oder doppelt.');
+  function age(key, code, jaw) {
+    const raw = String(input[key] ?? '');
+    check(codes.includes(code) ? wholeCount.test(raw) : raw === '',
+      'Geben Sie das Alter in Jahren nur bei unbrauchbarem Zahnersatz im ' + jaw + ' an.');
+    return raw ? Number(raw) : null;
+  }
+  return {codes:[...codes].sort(),upperAge:age('upperAge','08','Oberkiefer'),lowerAge:age('lowerAge','09','Unterkiefer')};
+}
+
 export function normalizeHkpClinical(input) {
   const teeth = rows(input.teeth,'Zahnbefunde',0,32).map(row => {
     const tooth = code(row.tooth,'Zahn',toothCode,2);
@@ -78,6 +93,7 @@ export function normalizeHkpClinical(input) {
   const goz = rows(input.goz,'GOZ-Leistungen',0,99).map(row => ({
     regions:regions(row.regions),number:code(row.number,'GOZ-Nummer',/^(?:[AaäÄ]\d{4}|\d{4}[Aa]?)$/,5),
     title:value(row.title,'GOZ-Leistungsbeschreibung',600),count:code(row.count,'Anzahl der GOZ-Leistung',wholeCount,2),
+    amount:row.amount == null || row.amount === '' ? null : decimal(row.amount,'Betrag der GOZ-Position',0,9999999),
   }));
   const hBema = decimal(input.hBema || '0','BEMA-Honorar',0,9999999);
   const hGoz = decimal(input.hGoz || '0','GOZ-Honorar',0,9999999);
@@ -85,11 +101,16 @@ export function normalizeHkpClinical(input) {
   const total = hBema + hGoz + materials;
   check(total > 0 && total <= 9999999,'Die geschätzten Gesamtkosten müssen zwischen 0,01 € und 99.999,99 € liegen.');
   check((hBema > 0) === (bema.length > 0) && (hGoz > 0) === (goz.length > 0),'Erfassen Sie Betrag und zugehörige Leistungspositionen jeweils zusammen.');
+  const enteredGoz = goz.filter(row => row.amount !== null);
+  const sumGoz = enteredGoz.reduce((sum,row) => sum + row.amount,0);
+  check(sumGoz <= hGoz && (enteredGoz.length !== goz.length || sumGoz === hGoz),
+    'Die GOZ-Einzelbeträge müssen in Summe dem geplanten GOZ-Honorar entsprechen.');
   const planType = one(input.planType,['06','08'],'Art des Antrags');
   check(teeth.length || planType === '08','Für einen erstmaligen Heil- und Kostenplan sind Angaben zum Gebiss erforderlich.');
   check(planType !== '08' || remarks || remarkCodes.some(code => ['10','11','12','13','14','16','17'].includes(code)),
     'Geben Sie bei Wiederherstellung oder Erweiterung die Art der Leistung in den Bemerkungen an.');
   return {teeth,findings,bema,goz,remarks,remarkCodes,hBema,hGoz,materials,total,planType,
+    additionalDetails:hkpAdditionalDetails(input.additionalDetails),
     labLocation:value(input.labLocation,'Herstellungsort',100),bonus:one(input.bonus,['0','1','2'],'Bonusnachweis'),
     hardship:input.hardship === true};
 }
@@ -106,9 +127,15 @@ export function prepareHkp(input) {
   const estimate = approvalDate ? estimateHkpSubsidy({...clinical,approvalDate}) : null;
   check(!estimate || subsidy === Math.min(estimate.amount,clinical.total),
     'Berechnen Sie den Tabellenbetrag mit den aktuellen Befunden, Kosten und Bonusangaben erneut.');
+  const referenceInput = input.regularReferenceAmount;
+  const manualReference = referenceInput != null && referenceInput !== '';
+  const regularReferenceAmount = care === 'Regelversorgung' ? null :
+    manualReference ? decimal(referenceInput,'Vergleichswert der Regelversorgung (100 % Festzuschuss)',1,9999999) :
+      estimate ? estimateHkpSubsidy({...clinical,approvalDate,hardship:true}).amount : null;
   return {type:'HKP',status:'Entwurf',title:field(input.title,'Bezeichnung',200,true),date:day(input.date,'Datum des HKP'),
     body:field(input.body,'Beschreibung der geplanten Versorgung',8000,true),amount:clinical.total,
-    subsidy,hkp:{...clinical,care,mixedDifferentFee,directBilling,
+    subsidy,hkp:{...clinical,care,mixedDifferentFee,directBilling,regularReferenceAmount,
+      regularReferenceSource:regularReferenceAmount === null ? null : manualReference ? 'manual' : 'table',
       ...(estimate ? {subsidyBasis:{approvalDate,amount:estimate.amount,rate:estimate.rate,provisional:estimate.provisional,source:estimate.source}} : {}),
       standard:field(input.standard,'Erläuterung zur Regelversorgung',8000,true),
       alternatives:field(input.alternatives,'Besprochene Alternativen',8000)}};
@@ -204,6 +231,21 @@ export function buildEbzTestHkpExtension({original,previous,input,now}) {
   })});
 }
 
+export function hkpFirstIssueDate(origin,previous) {
+  const seen = new Set();
+  const plan = origin.plan;
+  let current = origin;
+  while (true) {
+    check(current && current.plan === plan && !seen.has(current.id),'Die HKP-Testantragskette ist ungültig.',409);
+    seen.add(current.id);
+    const issued = day(current.issued,'Ausstellungsdatum des Testantrags');
+    const parent = previous(current.id);
+    if (!parent) return issued;
+    check(parent.issued <= issued,'Die HKP-Testantragskette ist zeitlich ungültig.',409);
+    current = parent;
+  }
+}
+
 export function buildEbzTestHkp({plan,patient,practice,input,original=null,now}) {
   check(plan.data.type === 'HKP' && plan.data.hkp,'Der EBZ-Testdatensatz benötigt einen strukturierten Heil- und Kostenplan.');
   const issued = day(plan.data.date,'Ausstellungsdatum des HKP');
@@ -229,7 +271,9 @@ export function buildEbzTestHkp({plan,patient,practice,input,original=null,now})
       'Für eine andere Krankenkasse benötigen Sie einen eigenen Wechselvorgang.');
   }
   const {teeth,findings,bema,goz,remarks,remarkCodes,hBema,hGoz,materials,total,planType,bonus,hardship,labLocation,directBilling} = plan.data.hkp;
-  const subsidyKey = String(Number(bonus) + (issued >= '2027-01-01' ? 4 : 0));
+  const firstIssued = original ? day(original.firstIssued,'Erstmaliges Ausstellungsdatum') : issued;
+  check(!original || firstIssued <= original.issued,'Das erstmalige Ausstellungsdatum liegt nach dem ursprünglichen Testantrag.');
+  const subsidyKey = String(Number(bonus) + (firstIssued >= '2027-01-01' ? 4 : 0));
   const subsidyFindings = findings.map(row => block('zer','Befund_fuer_Festzuschuss',[
     tag('zer','Befundnummer',row.number),toothLocations(row.regions),tag('zer','Anzahl',row.count),
   ]));
@@ -243,6 +287,8 @@ export function buildEbzTestHkp({plan,patient,practice,input,original=null,now})
       Material_und_Laborkosten:materials ? formatAmount(materials) : '',Behandlungskosten_insgesamt:formatAmount(total),
     }),
   ]);
+  const additional = plan.data.hkp.additionalDetails;
+  const additionalCodes = [...(additional?.codes || []),...(directBilling ? ['10'] : [])];
   const scope = block('zer','Befund_des_Gesamtgebisses',[
     teeth.length ? block('zer','Zahnbefunde',teeth.map(row => block('zer','Zahnbefund',tags('zer',{
       Zahnangabe:row.tooth,Befund:row.finding,Regelversorgung:row.standard,Therapieplanung:row.therapy,
@@ -250,8 +296,10 @@ export function buildEbzTestHkp({plan,patient,practice,input,original=null,now})
     (remarkCodes.length || remarks) ? block('zer','Bemerkungen',[
       ...remarkCodes.map(r => tag('zer','Bemerkung',r)),...tags('zer',{Zusaetzliche_Erlaeuterung:remarks}),
     ]) : '',
-    // Technische Anlage EBZ 3.0, Abschnitt 6.16: weitere Angabe 10 = Direktabrechnung.
-    directBilling ? block('zer','Weitere_Angaben',[tag('zer','Angabe','10')]) : '',
+    additionalCodes.length ? block('zer','Weitere_Angaben',[
+      ...additionalCodes.map(code => tag('zer','Angabe',code)),
+      ...tags('zer',{Alter_OK:additional?.upperAge ?? '',Alter_UK:additional?.lowerAge ?? ''}),
+    ]) : '',
   ]);
   return buildTestApplication({type:'ZER',issued,patient,practice,input,parties:original?.parties,now,render:orderNumber => [
       ...tags('zer',{

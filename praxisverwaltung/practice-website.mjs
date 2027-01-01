@@ -1,0 +1,132 @@
+import { check,day,field,one } from './domain.mjs';
+
+export const websiteDays = ['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'];
+
+export function normalizeWebsite(input,required=false) {
+  check(Array.isArray(input.hours) && input.hours.length === websiteDays.length,'Erfassen Sie die Sprechzeiten für alle Wochentage.');
+  check(Array.isArray(input.services) && input.services.length <= 6,'Erfassen Sie bis zu sechs Leistungen.');
+  const phone = field(input.phone,'Telefon',35,required);
+  check(!phone || (/^\+?[0-9][0-9 ()/.-]*$/.test(phone) && phone.replace(/\D/g,'').length >= 5),'Prüfen Sie die Telefonnummer.');
+  const email = field(input.email,'Öffentliche E-Mail-Adresse',160);
+  check(!email || /^[a-z0-9.!#$%'+=_-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email),'Prüfen Sie die öffentliche E-Mail-Adresse.');
+  const entries = input.specialHours ?? [];
+  check(Array.isArray(entries) && entries.length <= 20,'Erfassen Sie höchstens 20 Zeiträume mit besonderen Sprechzeiten.');
+  const specialHours = entries.map(entry => {
+    check(entry && typeof entry === 'object' && !Array.isArray(entry),'Ungültiger Zeitraum für besondere Sprechzeiten.');
+    const from = day(entry.from,'Beginn der besonderen Sprechzeiten');
+    const to = day(entry.to || from,'Ende der besonderen Sprechzeiten');
+    check(from <= to,'Das Ende der besonderen Sprechzeiten liegt vor dem Beginn.');
+    const kind = one(entry.kind,['closed','different'],'Art der besonderen Sprechzeiten');
+    const hours = field(entry.hours,'Abweichende Sprechzeiten',200,kind === 'different');
+    check(kind !== 'closed' || !hours,'Für eine Schließung werden keine Sprechzeiten angegeben.');
+    return {from,to,kind,title:field(entry.title,'Überschrift',120,true),hours,note:field(entry.note,'Ergänzung',500)};
+  }).sort((a,b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+  check(specialHours.every((entry,index) => index === 0 || specialHours[index-1].to < entry.from),
+    'Zeiträume mit besonderen Sprechzeiten dürfen sich nicht überschneiden.');
+  return {
+    name:field(input.name,'Praxisname',100,required),
+    headline:field(input.headline,'Überschrift der Startseite',120,required),
+    introduction:field(input.introduction,'Einleitung',900,required),
+    street:field(input.street,'Straße und Hausnummer',120,required),
+    city:field(input.city,'Postleitzahl und Ort',90,required),
+    phone,email,
+    hours:input.hours.map((value,index) => field(value,websiteDays[index],100) || 'Geschlossen'),
+    specialHours,
+    access:field(input.access,'Anfahrt und Zugang',1200),
+    callbackEnabled:input.callbackEnabled === true,
+    firstVisit:field(input.firstVisit,'Erster Besuch',1200),
+    notice:field(input.notice,'Aktueller Hinweis',350),
+    services:input.services.map(service => ({
+      title:field(service?.title,'Bezeichnung der Leistung',90,required),
+      description:field(service?.description,'Beschreibung der Leistung',500,required),
+    })),
+    imprint:field(input.imprint,'Impressum',10000,required),
+    privacy:field(input.privacy,'Datenschutzerklärung',18000,required),
+  };
+}
+
+export const demoWebsite = {
+  name:'Zahnarztpraxis am Park',headline:'Zahnmedizin mit Zeit für Ihre Fragen.',
+  introduction:'Vom ersten Kennenlernen bis zur Nachsorge besprechen wir mit Ihnen, was Sie brauchen und welche Behandlung zu Ihnen passt.',
+  street:'Musterweg 1',city:'10115 Berlin',phone:'030 000000',email:'',
+  hours:['08:00–13:00, 14:00–17:00','10:00–18:00','08:00–13:00','10:00–18:00','08:00–13:00','Geschlossen','Geschlossen'],
+  access:'Bitte fragen Sie bei der Terminvereinbarung nach dem für Sie passenden Zugang.',
+  firstVisit:'Bringen Sie bitte Ihre Versichertenkarte und, falls vorhanden, Ihre Medikamentenliste und relevante Unterlagen mit. Planen Sie beim ersten Termin etwas Zeit für das Kennenlernen ein.',
+  notice:'',
+  callbackEnabled:true,
+  services:[
+    {title:'Vorsorge und Prophylaxe',description:'Kontrolluntersuchungen, individuelle Mundhygieneberatung und professionelle Zahnreinigung.'},
+    {title:'Zahnerhalt',description:'Wir erklären Ihnen die Möglichkeiten bei Karies, Beschwerden am Zahn und Erkrankungen des Zahnfleischs.'},
+    {title:'Zahnersatz',description:'Wir besprechen mit Ihnen geeignete Versorgungen, den Ablauf und die voraussichtlichen Kosten.'},
+  ],
+  imprint:'Dieser Auftritt zeigt eine fiktive Zahnarztpraxis und dient der Demonstration von Praxiszimmer.',
+  privacy:'Diese Vorschau enthält Beispieldaten. Bitte verwenden Sie im zugehörigen Demo-Patientenportal ausschließlich erfundene Angaben.',
+};
+
+const escape = value => String(value).replace(/[&<>"']/g,char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const copy = value => '<p class="copy">' + escape(value) + '</p>';
+
+export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false,demo=false,submitted=false,error='',today}={}) {
+  const currentDay = today || new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date());
+  const futureHours = (data.specialHours || []).filter(entry => entry.to >= currentDay);
+  const dateLabel = value => value.slice(8,10) + '.' + value.slice(5,7) + '.' + value.slice(0,4);
+  const specialEntry = entry => '<article><h3>' + escape(entry.title) + '</h3><p>' +
+    escape(dateLabel(entry.from) + (entry.to === entry.from ? '' : '–' + dateLabel(entry.to))) + ' · ' +
+    escape(entry.kind === 'closed' ? 'Geschlossen' : entry.hours) + '</p>' + (entry.note ? copy(entry.note) : '') + '</article>';
+  const specialSection = entries => entries.length ? '<section class="special-hours" aria-label="Besondere Sprechzeiten">' +
+    '<h2>Besondere Sprechzeiten</h2>' + entries.map(specialEntry).join('') + '</section>' : '';
+  const documentPage = page === 'impressum' ? ['Impressum',data.imprint] :
+    page === 'datenschutz' ? ['Datenschutz',data.privacy] : null;
+  const name = escape(data.name);
+  const viewLabel = preview ? 'Interne Vorschau · Entwurfsfassung' : demo ? 'Demo · Fiktive Praxis' : '';
+  const phone = demo ? escape(data.phone) : '<a href="tel:' + escape(data.phone.replace(/[^+0-9]/g,'')) + '">' + escape(data.phone) + '</a>';
+  const address = escape(data.street) + '<br>' + escape(data.city);
+  const hero = demo ? '<figure class="hero-image"><img src="/praxis-demo.jpg" alt="" width="1448" height="1086" fetchpriority="high"></figure>' :
+    '<aside class="hero-address"><span>Hier finden Sie uns</span><strong>' + address + '</strong><span>Telefon ' + phone + '</span></aside>';
+  const services = data.services.length ? '<section id="leistungen" class="services"><h2>Unsere Leistungen</h2><div class="service-grid">' +
+    data.services.map(service => '<article><h3>' + escape(service.title) + '</h3>' + copy(service.description) + '</article>').join('') +
+    '</div></section>' : '';
+  const visit = data.firstVisit ? '<section id="erstbesuch" class="visit"><h2>Ihr erster Besuch</h2>' + copy(data.firstVisit) + '</section>' : '';
+  const callbackLink = data.callbackEnabled && !preview ?
+    '<a class="primary" href="' + base + '/rueckruf">Rückruf für einen Termin anfragen</a>' : '';
+  const contact = '<section id="kontakt" class="contact"><div><h2>Kontakt und Anfahrt</h2><address>' + address + '<br>Telefon ' + phone +
+    (data.email && !demo ? '<br><a href="mailto:' + encodeURIComponent(data.email).replace('%40','@') + '">' + escape(data.email) + '</a>' : '') + '</address>' +
+    (data.access ? copy(data.access) : '') +
+    (demo ? '' : '<a class="directions" href="https://www.openstreetmap.org/search?query=' + encodeURIComponent(data.street + ', ' + data.city) + '">Adresse auf OpenStreetMap öffnen ↗</a>') +
+    '</div><div><h2>Sprechzeiten</h2><dl class="hours">' + websiteDays.map((day,index) => '<div><dt>' + day + '</dt><dd>' +
+    escape(data.hours[index]) + '</dd></div>').join('') + '</dl>' + specialSection(futureHours) + '</div></section>';
+  const home = (data.notice ? '<p class="notice">' + escape(data.notice) + '</p>' : '') +
+    '<section class="hero"><div class="hero-copy"><h1>' + escape(data.headline) + '</h1>' + copy(data.introduction) +
+    '<div class="hero-actions">' + callbackLink + '<a' + (callbackLink ? '' : ' class="primary"') +
+    ' href="/#overview">Zum Patientenportal</a><a href="#kontakt">Praxis kontaktieren</a></div></div>' + hero + '</section>' +
+    services + visit + contact;
+  const callback = '<section class="legal callback"><h1>Rückruf zur Terminvereinbarung</h1>' +
+    specialSection(futureHours.filter(entry => entry.from <= currentDay)) +
+    (submitted ? '<p role="status">Die Anfrage ist eingegangen. Das Praxisteam meldet sich telefonisch, um einen Termin zu vereinbaren.</p>' +
+      '<p><a href="' + base + '">Zur Praxiswebsite</a></p>' :
+      '<p>Geben Sie Ihren Namen und eine Telefonnummer für den Rückruf an. Den Termin vereinbaren Sie mit dem Praxisteam am Telefon.</p>' +
+      (error ? '<p class="notice" role="alert">' + escape(error) + '</p>' : '') +
+      '<form method="post" action="' + base + '/rueckruf" class="callback-form">' +
+      '<label>Vorname<input name="first" autocomplete="given-name" maxlength="80" required></label>' +
+      '<label>Nachname<input name="last" autocomplete="family-name" maxlength="80" required></label>' +
+      '<label>Telefonnummer<input name="phone" type="tel" autocomplete="tel" maxlength="35" required></label>' +
+      '<label>Bevorzugte Zeit für den Rückruf<select name="preference"><option value="any">Während der Sprechzeiten</option>' +
+      '<option value="am">Vormittags</option><option value="pm">Nachmittags</option></select></label>' +
+      '<div hidden><label>Faxnummer<input name="fax" autocomplete="off" tabindex="-1"></label></div>' +
+      '<p>Die Praxis verwendet diese Angaben zur Bearbeitung Ihrer Rückrufanfrage. Aus dem Rückrufeingang werden sie nach Abschluss ' +
+      'oder nach 30 Tagen entfernt. Bei einer Terminvereinbarung erfasst die Praxis die notwendigen Angaben in der Patientenakte. ' +
+      '<a href="' + base + '/datenschutz">Datenschutzerklärung</a></p>' +
+      '<label class="callback-confirm"><input type="checkbox" name="confirmed" value="yes" required> Ich bitte um einen Rückruf und habe die Datenschutzhinweise gelesen.</label>' +
+      '<button class="primary" type="submit">Rückruf anfragen</button></form>') + '</section>';
+  return '<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+    (preview || demo ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="description" content="' + escape(data.introduction.slice(0,160)) + '">') +
+    '<title>' + (documentPage ? documentPage[0] + ' · ' : page === 'rueckruf' ? 'Rückruf · ' : '') + name + '</title><link rel="stylesheet" href="/praxis-website.css"></head><body>' +
+    '<a class="skip" href="#inhalt">Zum Inhalt</a>' + (viewLabel ? '<div class="view-label">' + viewLabel + '</div>' : '') +
+    '<header class="site-header"><div class="wrap"><a class="brand" href="' + base + '">' + name + '</a><nav aria-label="Hauptnavigation">' +
+    (services ? '<a href="' + base + '#leistungen">Leistungen</a>' : '') + '<a href="' + base + '#kontakt">Kontakt</a>' +
+    '<a href="/#overview">Patientenportal</a></nav></div></header>' +
+    '<main class="wrap" id="inhalt">' + (documentPage ? '<article class="legal"><h1>' + documentPage[0] + '</h1>' + copy(documentPage[1]) + '</article>' :
+      page === 'rueckruf' ? callback : home) +
+    '</main><footer><div class="wrap"><span>' + name + '</span><nav aria-label="Rechtliches"><a href="' + base + '/impressum">Impressum</a>' +
+    '<a href="' + base + '/datenschutz">Datenschutz</a></nav></div></footer></body></html>';
+}

@@ -1,0 +1,501 @@
+import {backup,DatabaseSync} from 'node:sqlite';
+import {existsSync} from 'node:fs';
+import {chmod,link,lstat,mkdir,mkdtemp,open,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {basename,dirname,join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+import {transaction} from './db.mjs';
+
+const execute = promisify(execFile);
+const databaseOptions = {readOnly:true,enableForeignKeyConstraints:true};
+export const recoveryKey = 'recovery-copy';
+
+export function isRecoveryCopy(path) {
+  if (path === ':memory:' || !existsSync(path)) return false;
+  const db = new DatabaseSync(path,databaseOptions);
+  try {
+    return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get() &&
+      !!db.prepare('SELECT 1 FROM settings WHERE key=?').get(recoveryKey);
+  } finally { db.close(); }
+}
+
+function assert(condition,message) {
+  if (!condition) throw new Error(message);
+}
+
+function summary(db) {
+  db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
+  assert(db.prepare('PRAGMA integrity_check').all().every(row => row.integrity_check === 'ok') &&
+    !db.prepare('PRAGMA foreign_key_check').get(),'Die SQLite-Integritätsprüfung ist fehlgeschlagen.');
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
+  assert(['settings','records','revisions','accounts','patients','attachments','sessions','audits'].every(table => tables.has(table)),
+    'Die Datei enthält keine vollständige Praxiszimmer-Datenbank.');
+  const mode = db.prepare("SELECT data FROM settings WHERE key='mode'").get()?.data;
+  assert(['demo','test'].includes(mode),'Die Datenbank enthält keinen gültigen Praxiszimmer-Betriebsmodus.');
+  const missing = db.prepare(`SELECT r.id FROM records r LEFT JOIN revisions v ON v.record=r.id
+    GROUP BY r.id HAVING count(v.version)=0 OR min(v.version)<>1 OR max(v.version)<>count(v.version) LIMIT 1`).get();
+  assert(!missing,'In der Sicherung fehlt mindestens eine Aktenfassung.');
+  const incomplete = db.prepare(`SELECT r.id FROM records r LEFT JOIN attachments a ON a.record=r.id
+    LEFT JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.kind='attachment'
+    AND (a.record IS NULL OR substr(a.content,1,5)<>CAST('%PDF-' AS BLOB)
+      OR json_type(v.data,'$.size') IS NOT 'integer' OR length(a.content)<>json_extract(v.data,'$.size')) LIMIT 1`).get();
+  assert(!incomplete,'Mindestens ein PDF-Anhang fehlt oder stimmt nicht mit seiner gespeicherten Größe überein.');
+  if (tables.has('portal_document_submissions')) {
+    const invalidIntake = db.prepare(`SELECT c.id FROM current_records c
+      LEFT JOIN portal_document_submissions s ON s.record=c.id AND s.patient=c.patient
+      LEFT JOIN attachments a ON a.record=c.id
+      LEFT JOIN current_records f ON f.id=json_extract(c.data,'$.attachment')
+      WHERE c.kind='incomingdocument' AND (
+        s.record IS NULL OR CASE json_extract(c.data,'$.status')
+          WHEN 'Eingereicht' THEN a.record IS NULL OR length(a.content) IS NOT json_extract(c.data,'$.size')
+            OR substr(a.content,1,5)<>CAST('%PDF-' AS BLOB)
+          WHEN 'In Prüfung' THEN a.record IS NULL OR length(a.content) IS NOT json_extract(c.data,'$.size')
+            OR substr(a.content,1,5)<>CAST('%PDF-' AS BLOB)
+          WHEN 'Übernommen' THEN a.record IS NOT NULL OR f.patient IS NOT c.patient OR f.kind IS NOT 'attachment'
+            OR json_extract(f.data,'$.sourceIntake') IS NOT c.id
+          WHEN 'Abgelehnt' THEN a.record IS NOT NULL
+          WHEN 'Zurückgezogen' THEN a.record IS NOT NULL
+          ELSE 1 END) LIMIT 1`).get();
+    assert(!invalidIntake,'Mindestens eine PDF-Einreichung ist unvollständig oder falsch zugeordnet.');
+  }
+  if (tables.has('invoice_documents')) {
+    for (const {pdf,digest} of db.prepare('SELECT pdf,digest FROM invoice_documents').iterate()) {
+      assert(Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(pdf).digest('hex') === digest,
+        'Mindestens ein archiviertes Rechnungs-PDF ist beschädigt.');
+    }
+  }
+  if (tables.has('mkv_documents')) {
+    for (const {pdf,digest} of db.prepare('SELECT pdf,digest FROM mkv_documents').iterate()) {
+      assert(Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(pdf).digest('hex') === digest,
+        'Mindestens eine archivierte Druckfassung einer Mehrkostenvereinbarung ist beschädigt.');
+    }
+  }
+  if (tables.has('ip_inquiry_revisions')) {
+    const incomplete = db.prepare(`SELECT inquiry FROM ip_inquiry_revisions GROUP BY inquiry
+      HAVING min(version)<>1 OR max(version)<>count(*) OR count(DISTINCT patient)<>1 OR count(DISTINCT half)<>1 LIMIT 1`).get();
+    assert(!incomplete,'Eine IP-Vorabfrage hat fehlende oder widersprüchliche Fassungen.');
+  }
+  if (tables.has('ip_questionnaires')) {
+    const invalid = db.prepare(`SELECT q.id FROM ip_questionnaires q
+      JOIN accounts a ON a.id=q.recipient LEFT JOIN portal_delegate_grants g ON g.id=q.grant_id
+      WHERE (q.grant_id IS NULL AND (a.role<>'patient' OR a.patient IS NOT q.patient))
+        OR (q.grant_id IS NOT NULL AND (a.role<>'delegate' OR g.account IS NOT q.recipient OR g.patient IS NOT q.patient
+          OR NOT EXISTS (SELECT 1 FROM json_each(g.scopes) WHERE value='ipQuestionnaires')))
+      UNION ALL SELECT q.id FROM ip_questionnaire_closures c
+      JOIN ip_questionnaires q ON q.id=c.questionnaire
+      LEFT JOIN ip_questionnaire_answers a ON a.questionnaire=q.id
+      LEFT JOIN ip_inquiry_revisions i ON i.inquiry=c.inquiry AND i.version=c.inquiry_version
+      WHERE c.inquiry IS NOT NULL AND (a.questionnaire IS NULL OR i.patient IS NOT q.patient
+        OR i.half IS NOT q.half OR json_extract(i.data,'$.portalQuestionnaire') IS NOT q.id)
+      UNION ALL SELECT i.inquiry FROM ip_inquiry_revisions i
+      LEFT JOIN ip_questionnaire_closures c ON c.questionnaire=json_extract(i.data,'$.portalQuestionnaire') AND c.inquiry=i.inquiry
+      WHERE json_type(i.data,'$.portalQuestionnaire')='text' AND c.questionnaire IS NULL LIMIT 1`).get();
+    assert(!invalid,'Eine IP-Portalanfrage hat eine widersprüchliche Konto- oder Nachweiszuordnung.');
+  }
+  if (tables.has('case_copy_requests')) {
+    const invalid = db.prepare(`SELECT e.request FROM case_copy_events e
+      JOIN case_copy_requests q ON q.id=e.request LEFT JOIN accounts a ON a.id=e.recipient
+      WHERE (e.version>1 AND NOT EXISTS (SELECT 1 FROM case_copy_events previous
+        WHERE previous.request=e.request AND previous.version=e.version-1))
+        OR (e.action='publish' AND (a.patient IS NOT q.patient OR a.role<>'patient'
+          OR NOT EXISTS (SELECT 1 FROM case_copy_files f WHERE f.request=e.request AND f.event=e.version)))
+      UNION ALL SELECT f.request FROM case_copy_files f JOIN case_copy_requests q ON q.id=f.request
+      JOIN case_copy_events e ON e.request=f.request AND e.version=f.event JOIN records r ON r.id=f.record
+      LEFT JOIN attachments a ON a.record=f.record LEFT JOIN scan_assets s ON s.record=f.record
+      LEFT JOIN dicom_assets d ON d.record=f.record
+      WHERE r.patient IS NOT q.patient OR r.kind<>f.kind OR e.action<>'publish' OR CASE f.kind
+        WHEN 'attachment' THEN length(a.content) IS NOT f.size
+        WHEN 'scan' THEN s.patient IS NOT q.patient OR s.digest IS NOT f.digest OR length(s.content) IS NOT f.size
+        WHEN 'radiograph' THEN d.patient IS NOT q.patient OR d.digest IS NOT f.digest OR length(d.content) IS NOT f.size
+      END
+      UNION ALL SELECT r.request FROM case_copy_receipts r JOIN case_copy_events e
+        ON e.request=r.request AND e.version=r.event WHERE e.action<>'publish' LIMIT 1`).get();
+    assert(!invalid,'Eine Aktenkopie enthält eine widersprüchliche Freigabe, Datei oder Empfangsbestätigung.');
+    for (const {content,digest} of db.prepare(`SELECT a.content,f.digest FROM case_copy_files f
+      JOIN attachments a ON a.record=f.record WHERE f.kind='attachment' GROUP BY f.record,f.digest`).iterate()) {
+      assert(createHash('sha256').update(content).digest('hex') === digest,'Ein PDF einer freigegebenen Aktenkopie ist beschädigt.');
+    }
+  }
+  if (tables.has('portal_delegate_grants')) {
+    const invalid = db.prepare(`SELECT g.id FROM portal_delegate_grants g JOIN accounts a ON a.id=g.account
+      WHERE a.role<>'delegate' OR (g.attachment IS NOT NULL AND NOT EXISTS
+        (SELECT 1 FROM records r WHERE r.id=g.attachment AND r.patient=g.patient AND r.kind='attachment'))
+      UNION ALL SELECT g.id FROM portal_delegate_documents d JOIN portal_delegate_grants g ON g.id=d.grant_id
+        JOIN records r ON r.id=d.record LEFT JOIN patientinfo_handouts h ON h.record=d.record AND h.version=d.version
+        WHERE r.kind<>'patientinfo' OR r.patient IS NOT g.patient OR h.record IS NULL LIMIT 1`).get();
+    assert(!invalid,'Eine Vertretungsfreigabe enthält eine ungültige Konto- oder Dokumentzuordnung.');
+  }
+  if (tables.has('upt_course_revisions')) {
+    const incomplete = db.prepare(`SELECT original FROM upt_course_revisions GROUP BY original
+      HAVING min(version)<>1 OR max(version)<>count(*) LIMIT 1`).get();
+    assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
+  }
+  if (tables.has('ebz_hkp_amendments')) {
+    const invalid = db.prepare(`SELECT h.amendment FROM ebz_hkp_amendments h
+      JOIN ebz_exports e ON e.id=h.amendment JOIN ebz_exports o ON o.id=h.original_export
+      JOIN ebz_test_replies r ON r.id=h.approval_reply
+      WHERE e.plan IS NOT o.plan OR e.plan_version<=o.plan_version OR e.simulated_date<o.simulated_date
+        OR r.export IS NOT o.id OR r.kind<>'ANW'
+        OR coalesce(json_extract(r.message,'$.outcome'),'') NOT IN ('Genehmigt','Genehmigung geändert') LIMIT 1`).get();
+    assert(!invalid,'Ein EBZ-Zahnersatz-Änderungsantrag hat einen widersprüchlichen Genehmigungsbezug.');
+  }
+  if (tables.has('gkv_submission_events')) {
+    const incomplete = db.prepare(`SELECT e.submission FROM gkv_submission_events e
+      JOIN gkv_submission_events root ON root.id=e.submission
+      GROUP BY e.submission HAVING min(e.version)<>1 OR max(e.version)<>count(*)
+        OR sum(e.snapshot<>root.snapshot)>0 LIMIT 1`).get();
+    assert(!incomplete,'Ein Abrechnungsverlauf hat fehlende Fassungen oder widersprüchliche Prüffassungen.');
+    for (const {data,pdf} of db.prepare('SELECT data,pdf FROM gkv_submission_events').iterate()) {
+      const {document} = JSON.parse(data);
+      assert(document ? pdf && pdf.length === document.size && Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' &&
+        createHash('sha256').update(pdf).digest('hex') === document.digest : pdf === null,
+      'Mindestens ein Nachweis zur externen KZV-Einreichung fehlt oder ist beschädigt.');
+    }
+  }
+  if (tables.has('correspondence_documents')) {
+    const missingLetter = db.prepare(`SELECT c.id FROM current_records c LEFT JOIN correspondence_documents d ON d.record=c.id
+      WHERE c.kind='letter' AND json_extract(c.data,'$.status') IN ('Ausgestellt','Ersetzt') AND d.record IS NULL LIMIT 1`).get();
+    assert(!missingLetter,'Mindestens ein ausgestellter Praxisbrief fehlt.');
+    for (const {pdf,digest,kind,status} of db.prepare(`SELECT d.pdf,d.digest,r.kind,json_extract(v.data,'$.status') AS status
+      FROM correspondence_documents d JOIN records r ON r.id=d.record JOIN revisions v ON v.record=d.record AND v.version=d.version`).iterate()) {
+      assert(kind === 'letter' && status === 'Ausgestellt' && Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' &&
+        createHash('sha256').update(pdf).digest('hex') === digest,'Ein archivierter Praxisbrief ist beschädigt.');
+    }
+  }
+  if (tables.has('payment_notice_documents')) {
+    const invalid = db.prepare(`SELECT n.id FROM records n LEFT JOIN payment_notice_documents p ON p.record=n.id
+      LEFT JOIN records i ON i.id=p.invoice LEFT JOIN revisions v ON v.record=n.id AND v.version=1
+      WHERE n.kind='paymentnotice' AND (p.record IS NULL OR i.kind IS NOT 'invoice' OR i.patient IS NOT n.patient
+        OR json_extract(v.data,'$.invoice') IS NOT p.invoice) LIMIT 1`).get();
+    assert(!invalid,'Ein Zahlungsschreiben fehlt oder verweist auf eine andere Patientenakte.');
+    for (const {pdf,digest,kind} of db.prepare(`SELECT p.pdf,p.digest,n.kind
+      FROM payment_notice_documents p JOIN records n ON n.id=p.record`).iterate()) {
+      assert(kind === 'paymentnotice' && Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' &&
+        createHash('sha256').update(pdf).digest('hex') === digest,'Ein archiviertes Zahlungsschreiben ist beschädigt.');
+    }
+  }
+  if (tables.has('accounting_exports')) {
+    const incompleteHandoff = db.prepare(`SELECT export_id FROM accounting_handoffs GROUP BY export_id
+      HAVING min(version)<>1 OR max(version)<>count(*) LIMIT 1`).get();
+    assert(!incompleteHandoff,'Der Übergabeverlauf eines Buchhaltungsexports ist unvollständig.');
+    const linkedEvents = db.prepare('SELECT event FROM accounting_export_events WHERE export_id=? ORDER BY event');
+    const archivedPdf = db.prepare('SELECT digest,version,length(pdf) AS size FROM invoice_documents WHERE invoice=? AND target=?');
+    for (const row of db.prepare('SELECT * FROM accounting_exports').iterate()) {
+      assert(createHash('sha256').update(row.report).digest('hex') === row.report_digest &&
+        createHash('sha256').update(row.csv).digest('hex') === row.csv_digest,'Ein Buchhaltungsexport ist beschädigt.');
+      const report = JSON.parse(row.report);
+      const expected = report.entries.map(entry => entry.key).sort();
+      const events = linkedEvents.all(row.id).map(entry => entry.event);
+      assert(report.id === row.id && report.period.month === row.month && report.sequence === row.sequence &&
+        expected.length === events.length && expected.every((key,index) => key === events[index]),
+      'Ein Buchhaltungsexport enthält uneindeutige Vorgangszuordnungen.');
+      for (const item of report.evidence) {
+        const pdf = archivedPdf.get(item.invoice,item.target);
+        assert(pdf && pdf.version === item.artifact.version && pdf.size === item.artifact.size && pdf.digest === item.artifact.digest,
+          'Ein zu einem Buchhaltungsexport gehörender Beleg weicht von der gesicherten Fassung ab.');
+      }
+    }
+  }
+  if (tables.has('bank_credit_events')) {
+    const invalid = tables.has('bank_credit_allocations') ? db.prepare(`SELECT e.credit FROM bank_credit_events e
+      JOIN bank_credits c ON c.id=e.credit
+      LEFT JOIN bank_credit_allocations l ON l.credit=e.credit AND l.version=e.version
+      LEFT JOIN invoice_movements m ON m.id=l.movement
+      GROUP BY e.credit,e.version
+      HAVING (e.kind='split' AND (count(m.id)<2 OR count(DISTINCT m.invoice)<>count(m.id)))
+        OR (e.kind IN ('book','link') AND count(m.id)<>1)
+        OR (e.kind IN ('exclude','reopen') AND count(m.id)<>0)
+        OR (e.kind IN ('split','book','link') AND coalesce(sum(m.amount),0)<>c.amount)
+        OR sum(CASE WHEN m.id IS NOT NULL AND
+          (m.kind<>'payment' OR m.method<>'Überweisung' OR c.booking_date<>m.booking_date) THEN 1 ELSE 0 END)>0
+      LIMIT 1`).get() : db.prepare(`SELECT e.credit FROM bank_credit_events e JOIN bank_credits c ON c.id=e.credit
+      JOIN invoice_movements m ON m.id=e.movement
+      WHERE m.kind<>'payment' OR m.method<>'Überweisung' OR c.booking_date<>m.booking_date OR c.amount<>m.amount LIMIT 1`).get();
+    const missingVersion = db.prepare(`SELECT credit FROM bank_credit_events GROUP BY credit
+      HAVING min(version)<>1 OR max(version)<>count(*) LIMIT 1`).get();
+    assert(!invalid && !missingVersion,'Mindestens eine Zuordnung aus dem Bankabgleich ist unvollständig oder widersprüchlich.');
+  }
+  const invalidHkpDecision = db.prepare(`SELECT c.id FROM current_records c
+    LEFT JOIN revisions v ON v.record=c.id AND v.version=json_extract(c.data,'$.hkpDecisionVersion')
+    LEFT JOIN records p ON p.id=json_extract(c.data,'$.plan')
+    LEFT JOIN revisions b ON b.record=p.id AND b.version=json_extract(c.data,'$.planBasis.version')
+    WHERE c.kind='payer' AND json_extract(c.data,'$.hkpDecisionVersion') IS NOT NULL AND (
+      v.record IS NULL OR p.id IS NULL OR p.kind<>'plan' OR p.patient<>c.patient OR b.record IS NULL OR
+      coalesce(json_extract(b.data,'$.type'),'')<>'HKP' OR coalesce(json_extract(b.data,'$.status'),'')<>'Angenommen' OR
+      coalesce(json_extract(v.data,'$.event.recordedVersion'),0)<>v.version OR
+      coalesce(json_extract(v.data,'$.event.hkpDecision.planVersion'),0)<>b.version)
+    LIMIT 1`).get();
+  assert(!invalidHkpDecision,'Mindestens ein zugeordneter Zahnersatzbescheid verweist auf eine abweichende Planfassung.');
+  if (tables.has('patientinfo_handouts')) {
+    const invalidHkp = db.prepare(`SELECT n.id FROM current_records n
+      LEFT JOIN records p ON p.id=json_extract(n.data,'$.hkpSource.id')
+      LEFT JOIN revisions v ON v.record=p.id AND v.version=json_extract(n.data,'$.hkpSource.version')
+      LEFT JOIN patientinfo_handouts h ON h.record=n.id AND h.version=n.version
+      WHERE n.kind='patientinfo' AND json_type(n.data,'$.hkpSource')='object' AND
+        (p.id IS NULL OR p.kind<>'plan' OR p.patient<>n.patient OR v.record IS NULL OR h.record IS NULL OR
+         coalesce(json_extract(v.data,'$.type'),'')<>'HKP' OR coalesce(json_extract(v.data,'$.status'),'')<>'Besprochen')
+      LIMIT 1`).get();
+    assert(!invalidHkp,'Mindestens eine HKP-Besprechungsunterlage ist nicht mit ihrer gesicherten Planfassung verbunden.');
+  }
+  if (tables.has('visit_anamnesis_requests')) {
+    const invalid = db.prepare(`SELECT p.id FROM visit_anamnesis_requests p
+      JOIN records a ON a.id=p.appointment JOIN accounts actor ON actor.id=p.actor
+      LEFT JOIN accounts w ON w.id=p.withdrawn_by LEFT JOIN records b ON b.id=p.record
+      WHERE a.kind<>'appointment' OR actor.role='patient' OR w.role='patient'
+        OR (p.record IS NOT NULL AND (b.kind<>'anamnesis' OR b.patient<>a.patient))
+      LIMIT 1`).get();
+    assert(!invalid,'Mindestens eine Anamneseanfrage gehört zu einer abweichenden Patientenakte.');
+  }
+  if (tables.has('message_work_events')) {
+    const invalid = db.prepare(`SELECT w.thread FROM message_work_events w
+      JOIN current_records root ON root.id=w.thread JOIN current_records line ON line.id=w.message
+      JOIN accounts a ON a.id=w.actor LEFT JOIN accounts owner ON owner.id=w.owner
+      WHERE root.kind<>'message' OR line.kind<>'message' OR root.patient<>line.patient
+        OR coalesce(json_extract(root.data,'$.thread'),'')<>''
+        OR (line.id<>root.id AND coalesce(json_extract(line.data,'$.thread'),'')<>root.id)
+        OR (w.action='incoming' AND (a.role<>'patient' OR w.stage<>'open' OR w.due IS NOT NULL OR a.patient<>root.patient
+          OR coalesce(json_extract(line.data,'$.direction'),'')<>'An Praxis'))
+        OR (w.action='review' AND a.role='patient') OR owner.role='patient'
+      LIMIT 1`).get();
+    const missingVersion = db.prepare(`SELECT thread FROM message_work_events GROUP BY thread
+      HAVING min(version)<>1 OR max(version)<>count(*) LIMIT 1`).get();
+    assert(!invalid && !missingVersion,'Mindestens ein Bearbeitungsverlauf von Portalnachrichten ist uneindeutig.');
+  }
+  if (tables.has('reprocessing_files')) {
+    const missing = db.prepare(`SELECT c.id FROM current_records c,json_each(c.data,'$.evidence') e
+      LEFT JOIN reprocessing_files f ON f.batch=c.id AND f.id=json_extract(e.value,'$.id') WHERE c.kind='reprocessing'
+      AND (f.id IS NULL OR length(f.content)<>json_extract(e.value,'$.size')) LIMIT 1`).get();
+    assert(!missing,'In der Sicherung fehlt mindestens ein Chargennachweis.');
+    for (const {content,digest,kind} of db.prepare(`SELECT f.content,f.digest,r.kind
+      FROM reprocessing_files f JOIN records r ON r.id=f.batch`).iterate()) {
+      assert(kind === 'reprocessing' && Buffer.from(content.subarray(0,5)).toString() === '%PDF-' &&
+        createHash('sha256').update(content).digest('hex') === digest,'Ein gesicherter Chargennachweis ist beschädigt.');
+    }
+    const invalidUse = db.prepare(`SELECT c.id FROM current_records c
+      LEFT JOIN records n ON n.id=json_extract(c.data,'$.note')
+      LEFT JOIN revisions v ON v.record=n.id AND v.version=json_extract(c.data,'$.noteVersion')
+      LEFT JOIN records b ON b.id=json_extract(c.data,'$.batch.id')
+      LEFT JOIN revisions bv ON bv.record=b.id AND bv.version=json_extract(c.data,'$.batch.version')
+      WHERE c.kind='instrumentuse' AND (n.kind IS NOT 'note' OR n.patient IS NOT c.patient OR v.version IS NULL OR
+        b.kind IS NOT 'reprocessing' OR json_extract(bv.data,'$.status') IS NOT 'Freigegeben' OR
+        json_extract(bv.data,'$.scope') IS NOT 'Anwendung') LIMIT 1`).get();
+    assert(!invalidUse,'Mindestens eine Instrumentenanwendung ist nicht eindeutig mit Behandlung und Freigabe verknüpft.');
+  }
+  if (tables.has('scan_assets')) {
+    const missingScan = db.prepare(`SELECT r.id FROM records r LEFT JOIN scan_assets s ON s.record=r.id
+      WHERE r.kind='scan' AND (s.record IS NULL OR r.patient IS NOT s.patient) LIMIT 1`).get();
+    assert(!missingScan,'Mindestens ein Scan-Original fehlt oder gehört zu einer anderen Patientenakte.');
+    for (const {content,digest,size,kind} of db.prepare(`SELECT s.content,s.digest,r.kind,json_extract(v.data,'$.size') AS size
+      FROM scan_assets s JOIN records r ON r.id=s.record JOIN revisions v ON v.record=r.id AND v.version=1`).iterate()) {
+      assert(kind === 'scan' && content.length === size && createHash('sha256').update(content).digest('hex') === digest,
+        'Mindestens eine gesicherte STL-Datei ist beschädigt.');
+    }
+  }
+  if (tables.has('dicom_assets')) {
+    const missingDicom = db.prepare(`SELECT r.id FROM records r LEFT JOIN dicom_assets d ON d.record=r.id
+      WHERE r.kind='radiograph' AND (d.record IS NULL OR r.patient IS NOT d.patient) LIMIT 1`).get();
+    assert(!missingDicom,'Mindestens ein DICOM-Original fehlt oder gehört zu einer anderen Patientenakte.');
+    for (const {content,digest,size,kind,uid,sop_uid} of db.prepare(`SELECT d.content,d.digest,d.sop_uid,r.kind,
+      json_extract(v.data,'$.size') AS size,json_extract(v.data,'$.dicom.uid') AS uid
+      FROM dicom_assets d JOIN records r ON r.id=d.record JOIN revisions v ON v.record=r.id AND v.version=1`).iterate()) {
+      assert(kind === 'radiograph' && uid === sop_uid && content.length === size &&
+        Buffer.from(content.subarray(128,132)).toString() === 'DICM' && createHash('sha256').update(content).digest('hex') === digest,
+        'Mindestens eine gesicherte DICOM-Datei ist beschädigt.');
+    }
+  }
+  const count = table => db.prepare('SELECT count(*) AS total FROM ' + table).get().total;
+  return {mode,recovery:!!db.prepare('SELECT 1 FROM settings WHERE key=?').get(recoveryKey),
+    patients:count('patients'),accounts:count('accounts'),records:count('records'),versions:count('revisions'),
+    pdfs:count('attachments') + (tables.has('invoice_documents') ? count('invoice_documents') : 0)
+      + (tables.has('mkv_documents') ? count('mkv_documents') : 0)
+      + (tables.has('correspondence_documents') ? count('correspondence_documents') : 0)
+      + (tables.has('payment_notice_documents') ? count('payment_notice_documents') : 0)
+      + (tables.has('reprocessing_files') ? count('reprocessing_files') : 0),
+    scans:tables.has('scan_assets') ? count('scan_assets') : 0,dicoms:tables.has('dicom_assets') ? count('dicom_assets') : 0};
+}
+
+export async function inspectDatabase(path) {
+  const db = new DatabaseSync(await realpath(path),databaseOptions);
+  try { return summary(db); }
+  finally { db.close(); }
+}
+
+async function privateWorkspace(parent,operation) {
+  const directory = await mkdtemp(join(parent,'.praxiszimmer-'));
+  try { return await operation(directory); }
+  finally { await rm(directory,{recursive:true,force:true}); }
+}
+
+async function ensureVacant(target,sqlite=false) {
+  for (const suffix of sqlite ? ['','-wal','-shm','-journal'] : ['']) {
+    try { await lstat(target + suffix); }
+    catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    const error = new Error('Zieldatei oder SQLite-Nebendatei existiert bereits. Wählen Sie ein neues Ziel.');
+    error.code = 'EEXIST';
+    throw error;
+  }
+}
+
+async function publishNewFile(target,operation,sqlite=false) {
+  target = resolve(target);
+  await mkdir(dirname(target),{recursive:true,mode:0o700});
+  const parent = await realpath(dirname(target));
+  const destination = join(parent,basename(target));
+  await ensureVacant(destination,sqlite);
+  return privateWorkspace(parent,async directory => {
+    const pending = join(directory,'prepared');
+    const details = await operation(pending);
+    await chmod(pending,0o600);
+    const file = await open(pending,'r+');
+    try { await file.sync(); }
+    finally { await file.close(); }
+    await ensureVacant(destination,sqlite);
+    await link(pending,destination);
+    if (process.platform !== 'win32') {
+      const location = await open(parent,'r');
+      try { await location.sync(); }
+      finally { await location.close(); }
+    }
+    return details;
+  });
+}
+
+async function copyDatabase(source,target) {
+  const db = new DatabaseSync(await realpath(source),databaseOptions);
+  try { await backup(db,target); }
+  finally { db.close(); }
+  await chmod(target,0o600);
+  return inspectDatabase(target);
+}
+
+export async function saveBackup(source,target) {
+  return publishNewFile(target,pending => copyDatabase(source,pending),true);
+}
+
+async function age(args) {
+  try {
+    await execute(process.env.PRAXIS_AGE_BIN || 'age',args,{windowsHide:true,timeout:900000,maxBuffer:64000});
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Das Programm age wurde nicht gefunden. Installieren Sie age ab Version 1.4.');
+    throw new Error('Die age-Verarbeitung ist fehlgeschlagen. Prüfen Sie Version, Schlüsseldatei und verschlüsselte Sicherung.');
+  }
+}
+
+async function recipientsFile(source,target) {
+  source = await realpath(source);
+  assert((await stat(source)).size <= 1024*1024,'Die Empfängerdatei ist zu groß.');
+  const keys = (await readFile(source,'utf8')).split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  assert(keys.length && keys.every(key => /^age1pq1[023456789acdefghjklmnpqrstuvwxyz]+$/.test(key)),
+    'Die Empfängerdatei muss öffentliche age-Schlüssel vom Typ age1pq enthalten.');
+  await writeFile(target,keys.join('\n') + '\n',{mode:0o600,flag:'wx'});
+}
+
+export async function saveEncryptedBackup(source,target,recipients) {
+  return privateWorkspace(tmpdir(),async directory => {
+    const keys = join(directory,'recipients');
+    await recipientsFile(recipients,keys);
+    const snapshot = join(directory,'snapshot.sqlite');
+    const details = await copyDatabase(source,snapshot);
+    return publishNewFile(target,async pending => {
+      await age(['--encrypt','--recipients-file',keys,'--output',pending,snapshot]);
+      return details;
+    });
+  });
+}
+export async function saveDailyBackup(source,destination,recipients,now=new Date()) {
+  const date = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+  const file = 'praxiszimmer-' + date + '.sqlite.age';
+  const target = resolve(destination,file);
+  try {
+    await ensureVacant(target);
+    return {state:'created',file,...await saveEncryptedBackup(source,target,recipients)};
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const existing = await lstat(target);
+    assert(existing.isFile() && existing.size > 0,'Der tägliche Sicherungsname ist bereits belegt.');
+    return {state:'already-exists',file};
+  }
+}
+
+async function decrypt(source,target,identity) {
+  await age(['--decrypt','--identity',await realpath(identity),'--output',target,await realpath(source)]);
+  await chmod(target,0o600);
+  return inspectDatabase(target);
+}
+
+export async function verifyEncryptedBackup(source,identity) {
+  return privateWorkspace(tmpdir(),directory => decrypt(source,join(directory,'verified.sqlite'),identity));
+}
+
+function prepareRecoveredCopy(path,activate) {
+  const db = new DatabaseSync(path,{enableForeignKeyConstraints:true});
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000;');
+    transaction(db,() => {
+      db.exec('DELETE FROM sessions;');
+      const has = name => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+      if (has('portal_enrollments')) db.exec(`UPDATE accounts SET active=0 WHERE id IN (SELECT account FROM portal_enrollments);
+        DELETE FROM portal_enrollments;`);
+      if (has('mfa_recovery_codes')) db.exec('DELETE FROM mfa_recovery_codes;');
+      if (has('mfa_devices')) db.prepare('UPDATE mfa_devices SET last_step=max(last_step,?)').run(Math.floor(Date.now()/30000)+1);
+      if (has('mfa_attempts')) db.exec('DELETE FROM mfa_attempts;');
+      if (has('appointment_mail_queue')) db.exec(`UPDATE appointment_mail_queue SET state='skipped',lease_id=NULL,lease_until=NULL,secret=NULL
+        WHERE state IN ('pending','sending') OR secret IS NOT NULL`);
+      if (has('appointment_mail_preferences')) db.exec('UPDATE appointment_mail_preferences SET challenge_hash=NULL,challenge_until=NULL,failed_attempts=0');
+      if (activate) db.prepare('DELETE FROM settings WHERE key=?').run(recoveryKey);
+      else db.prepare('INSERT OR REPLACE INTO settings (key,data) VALUES (?,?)').run(recoveryKey,new Date().toISOString());
+      db.prepare('INSERT INTO audits (timestamp,actor,action,target) VALUES (?,NULL,?,NULL)')
+        .run(new Date().toISOString(),activate ? 'backup.recovery.publish' : 'backup.recovery.prepare');
+    });
+    const journal = db.prepare('PRAGMA journal_mode=DELETE').get()?.journal_mode;
+    assert(journal === 'delete','Die SQLite-Nebendateien konnten nicht in die Wiederherstellung übernommen werden.');
+  } finally { db.close(); }
+}
+
+export async function restoreEncryptedBackup(source,target,identity) {
+  return publishNewFile(target,async pending => {
+    await decrypt(source,pending,identity);
+    prepareRecoveredCopy(pending,false);
+    return inspectDatabase(pending);
+  },true);
+}
+
+export async function prepareRecoveryCopy(source,target) {
+  return publishNewFile(target,async pending => {
+    await copyDatabase(source,pending);
+    prepareRecoveredCopy(pending,false);
+    return inspectDatabase(pending);
+  },true);
+}
+
+export async function publishRecoveryCopy(source,target) {
+  return publishNewFile(target,async pending => {
+    const details = await copyDatabase(source,pending);
+    assert(details.recovery,'Für die Übernahme benötigen Sie eine zuvor erstellte Wiederherstellungskopie.');
+    prepareRecoveredCopy(pending,true);
+    return inspectDatabase(pending);
+  },true);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    const args = process.argv.slice(2);
+    const commands = {seal:[saveEncryptedBackup,3],daily:[saveDailyBackup,3],verify:[verifyEncryptedBackup,2],restore:[restoreEncryptedBackup,3],
+      'restore-plain':[prepareRecoveryCopy,2],publish:[publishRecoveryCopy,2],inspect:[inspectDatabase,1]};
+    const [action,...parameters] = args;
+    const [operation,arity] = Object.hasOwn(commands,action) ? commands[action] : [saveBackup,2];
+    const values = Object.hasOwn(commands,action) ? parameters : args;
+    assert(values.length === arity,
+      'Aufrufe: node backup.mjs QUELLE ZIEL | seal QUELLE ZIEL EMPFÄNGERDATEI | daily QUELLE ORDNER EMPFÄNGERDATEI | verify SICHERUNG SCHLÜSSEL | restore SICHERUNG ZIEL SCHLÜSSEL | restore-plain SICHERUNG ZIEL | publish PRÜFKOPIE ZIEL | inspect DATENBANK');
+    console.log(JSON.stringify(await operation(...values)));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

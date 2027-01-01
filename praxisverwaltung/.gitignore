@@ -1,0 +1,7 @@
+data/
+.env
+backups/
+node_modules/
+schemas/
+__pycache__/
+.venv-pdf/

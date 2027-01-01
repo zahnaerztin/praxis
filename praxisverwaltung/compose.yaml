@@ -1,0 +1,54 @@
+services:
+  praxiszimmer:
+    build: .
+    depends_on:
+      clamav:
+        condition: service_started
+    ports:
+      - "127.0.0.1:3080:3080"
+    environment:
+      PRAXIS_ORIGIN: "${PRAXIS_ORIGIN:-http://localhost:3080}"
+      PRAXIS_SETUP_TOKEN: "${PRAXIS_SETUP_TOKEN:?Einrichtungsschluessel in .env setzen}"
+      PRAXIS_MFA_KEY: "${PRAXIS_MFA_KEY:-}"
+      PRAXIS_MFA_REQUIRED: "${PRAXIS_MFA_REQUIRED:-0}"
+      PRAXIS_SMTP_HOST: "${PRAXIS_SMTP_HOST:-}"
+      PRAXIS_SMTP_PORT: "${PRAXIS_SMTP_PORT:-}"
+      PRAXIS_SMTP_MODE: "${PRAXIS_SMTP_MODE:-starttls}"
+      PRAXIS_SMTP_FROM: "${PRAXIS_SMTP_FROM:-}"
+      PRAXIS_SMTP_USER: "${PRAXIS_SMTP_USER:-}"
+      PRAXIS_SMTP_PASSWORD: "${PRAXIS_SMTP_PASSWORD:-}"
+      PRAXIS_CLAMD_SOCKET: /run/praxis-clamav/clamd.sock
+    volumes:
+      - praxis_data:/app/data
+      - clamav_socket:/run/praxis-clamav:ro
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:http').get('http://127.0.0.1:3080/healthz',{headers:{Host:new URL(process.env.PRAXIS_ORIGIN).host}},res=>{res.resume();if(res.statusCode!==200)process.exitCode=1}).on('error',()=>process.exitCode=1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  clamav:
+    build:
+      context: .
+      dockerfile: clamav.Dockerfile
+    environment:
+      TZ: UTC
+      FRESHCLAM_CHECKS: "4"
+    volumes:
+      - clamav_database:/var/lib/clamav
+      - clamav_socket:/run/clamav
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  praxis_data:
+  clamav_database:
+  clamav_socket:

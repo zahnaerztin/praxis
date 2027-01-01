@@ -1,0 +1,219 @@
+import { createHash } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
+import { Zip,ZipPassThrough } from 'fflate';
+import { check } from './domain.mjs';
+import { anamnesisQuestions } from './public/anamnesis-fields.js';
+import { periodontalSites } from './public/periodontal-sites.js';
+
+const MiB = 1024 * 1024;
+const kinds = {
+  demographics:'Frühere Stammdaten',note:'Behandlung',tooth:'Zahnbefund',parstatus:'Parodontalstatus',
+  uptapproval:'UPT-Genehmigung',consent:'Aufklärungsgespräch',patientinfo:'Patientenunterlage',attachment:'PDF-Unterlage',
+  laborder:'Laborauftrag',scan:'Patientenscan',appointment:'Termin',invoice:'Rechnung',paymentnotice:'Zahlungsaufforderung',plan:'Behandlungsplan',
+  payer:'Kostenträgervorgang',payerdocument:'Kostenträgernachweis',message:'Nachricht',request:'Terminanfrage',
+  gkvcase:'Kassenfall',gkvservice:'Kassenleistung',anamnesis:'Anamnesebogen',
+  instrumentuse:'Instrumentenanwendung',incomingdocument:'Eingereichte Unterlage',followup:'Wiedervorlage',
+  healthprofile:'Medikation und Allergien',letter:'Praxisbrief',psi:'Parodontaler Screening-Index',
+  radiograph:'Röntgenaufnahme',diagnosis:'Diagnose',privatecharge:'Privatleistung',
+};
+const labels = {
+  first:'Vorname',last:'Nachname',birth:'Geburtsdatum',insurance:'Versicherungsart',payer:'Kostenträger',
+  member:'Versichertennummer',email:'E-Mail',phone:'Telefon',street:'Straße',city:'PLZ und Ort',
+  title:'Titel',date:'Datum',body:'Text',teeth:'Zähne',tooth:'Zahn',status:'Status',findings:'Befund',
+  reason:'Begründung',correction:'Berichtigungsgrund',filename:'Originaldateiname',type:'Art',language:'Sprache',
+  hkpSource:'Besprochene HKP-Fassung',hkpExplanation:'Erläuterung zur Behandlungsplanung',
+  pages:'Seiten',feedback:'Mitteilung im Patientenportal',fileRemoved:'Datei aus Eingang entfernt am',sourceIntake:'Ursprüngliche Einreichung',
+  fileScan:'Schadsoftware-Prüfung',engine:'Prüfprogramm',signatureDate:'Datum der Signaturen',signatures:'Signaturversion',checkedAt:'Prüfzeitpunkt',
+  nextContact:'Nächster Kontakt',event:'Vorgang',channel:'Kontaktweg',outcome:'Ergebnis',appointment:'Terminreferenz',
+  healthProfile:'Gesundheitsübersicht bei Anlage',strength:'Wirkstärke',substance:'Wirkstoff',dosage:'Dokumentierte Dosierung',
+  sections:'Brieftext',sources:'Aktenbezüge',recipient:'Empfang',replacementNumber:'Nummer des berichtigten Briefs',
+  sextants:'Sextanten',psiSource:'Zugeordnete PSI-Fassung',psiHandoff:'Persönliche Übergabe',anomaly:'Klinische Auffälligkeit',
+  psiReference:'PSI-Befundbezug',psiReview:'Interne PSI-Abrechnungsprüfung',priorQuarter:'Früheres Abrechnungsquartal',
+  outsideSystematicTreatment:'Keine laufende systematische PAR-Behandlung bestätigt',handoff:'Schriftliche PSI-Information',
+  treatment:'Bisherige Behandlung und Verlauf',precautions:'Relevante Angaben für die Mitbehandlung',
+  enclosures:'Anlagen und mitgegebene Unterlagen',
+  mkv:'Mehrkostenvereinbarung',standard:'Besprochene Kassenversorgung',amount:'Betrag',subsidy:'Kassenanteil',
+  baselines:'Vergleichbare Kassenversorgung',bema:'BEMA-Nummer',points:'BEMA-Punkte',credit:'Kassenanteil',
+  pointRate:'Vertraglicher BEMA-Punktwert',rateReference:'Fundstelle des Punktwerts',rateFrom:'Punktwert gültig ab',
+  rateUntil:'Punktwert gültig bis',pointsReference:'Fundstelle der BEMA-Punkte',catalog:'BEMA-Katalog',
+  items:'Positionen der gewählten Versorgung',code:'Gebührennummer',description:'Leistungsbeschreibung',
+  quantity:'Anzahl',fee:'Einfacher Gebührensatz',factor:'Faktor',dentist:'Zahnärztin oder Zahnarzt',
+  signer:'Versicherte Person oder Vertretung',representation:'Vertretungsgrundlage',prepared:'Festgeschriebene Druckfassung',
+  signed:'Unterschriften',copy:'Unterschriebene PDF-Unterlage',
+  administration:'Anwendungsweg',reaction:'Beobachtete Reaktion',certainty:'Sicherheit der Angabe',
+  icd:'ICD-10-GM',secondary:'Zusatzkodes',display:'Kodebezeichnung',usage:'Kodeverwendung',laterality:'Seitenlokalisation',
+  closedDate:'Abschlussdatum',
+  privateCharges:'Übernommene Privatleistungen',privateChargeRelease:'Rückgabe an die Leistungsliste',
+  treatmentSource:'Behandlungsbezug der Kassenleistung',treatmentSourceChange:'Grund des Behandlungsabgleichs',
+  issuedAt:'PDF festgeschrieben am',issuedBy:'PDF festgeschrieben durch',scope:'Übergebene Unterlagen',
+  correctedAt:'Berichtigt am',correctedBy:'Berichtigt durch',
+  eebEvidence:'Extern bestätigter eEB-Nachweis',eebWithdrawal:'Aufhebung des eEB-Nachweises',
+  insurer:'Zuständiger Kostenträger',responsible:'Verantwortlich',payerRecord:'Kostenträgervorgang',
+  payerVersion:'Zugehörige Vorgangsfassung',recordedVersion:'Fassung des Verlaufseintrags',planBasis:'Bezugsfassung des Plans',
+  hkpDecision:'Kassenentscheidung zum Zahnersatz',hkpDecisionVersion:'Fassung des aktuell zugeordneten Bescheids',
+  noticeDate:'Datum des Kassenbescheids',conditions:'Bewilligter Umfang oder Auflagen',
+  caseBasis:'Bezugsfassung des Kassenfalls',document:'PDF-Nachweis',before:'Vorheriger Stand',corrects:'Berichtigte Fassung',
+  visit:'Besuchsablauf',visitAppointment:'Terminbezug des Behandlungseintrags',stage:'Besuchsstand',
+  from:'Vorheriger Besuchsstand',arrived:'Ankunft',started:'Behandlungsbeginn',action:'Vorgang',
+  impact:'Bedeutung für die Behandlung',knownSince:'Bekannt seit',endedOn:'Enddatum',outdated:'Erneuter Abgleich erforderlich',
+  formVersion:'Vorlagenfassung',submissionVersion:'Einreichungsfassung',submission:'Angaben aus dem Patientenportal',
+  question:'Rückfrage',review:'Fachlich geprüfte Angaben',sourceVersion:'Geprüfte Einreichungsfassung',
+  answers:'Antworten',state:'Antwort',details:'Ergänzung',remarks:'Weitere Angaben',note:'Prüfvermerk',at:'Zeitpunkt',source:'Quelle',
+  toothStatus:'Zustand der Zahnposition',surfaces:'Flächenbefunde',finding:'Befund',restoration:'Vorhandene Versorgung',examId:'Gemeinsame Erfassung',
+  deadline:'Zahlungsfrist',due:'Fälligkeit',proof:'Nachweis des Rechnungszugangs',invoiceNumber:'Rechnungsnummer',invoiceDate:'Rechnungsdatum',
+  shared:'Im Portal bereitgestellt',received:'Empfang bestätigt',voidReason:'Grund für das Verwerfen',
+  noteVersion:'Fassung der Behandlungsnotiz',batch:'Aufbereitungscharge',package:'Packstück',retrospective:'Grund für den Nachtrag',
+  indication:'Rechtfertigende Indikation oder dokumentierter Anlass',exposure:'Expositionsangaben',dateReason:'Grund für abweichendes Aufnahmedatum',
+  message_id:'KIM-Message-ID',simulated_date:'Simuliertes Datum',recorded_at:'Dokumentiert am',recorded_by:'Dokumentiert von',
+  revoked_at:'Aufgehoben am',revoker:'Aufgehoben von',revocation_reason:'Grund der Aufhebung',
+  reported_at:'Berichtsdatum',imported_at:'Importiert am',imported_by:'Importiert von',
+  inReplyTo:'KIM-Message-ID des Ausgangs',reportingMta:'Meldender Server',recipients:'Empfängerstatus',
+  ...Object.fromEntries(anamnesisQuestions.map(([key,label]) => [key,label])),
+};
+const additional = {
+  ebz:'EBZ-Testanträge',ebzReplies:'EBZ-Testrückmeldungen',ebzDispatches:'EBZ-Testübergaben',
+  ebzDeliveryReports:'Technische EBZ-Testzustellberichte',ebzHkpExtensions:'EBZ-Testmitteilungen zur HKP-Verlängerung',uptOrigins:'Referenzen zu UPT-Testanträgen',
+  ebzAmendments:'EBZ-Teständerungen von Heil- und Kostenplänen',
+  uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
+  individualProphylaxis:'IP-Vorabfragen und ergänzende Nachweise',
+  ipQuestionnaires:'Portalanfragen zur Individualprophylaxe mit Antworten und Prüfvermerken',
+  portalDelegations:'Vertretungsfreigaben, Dokumentfreigaben und Widerrufe',
+  caseCopies:'Anfragen, Entscheidungen und Übergaben von Aktenkopien',
+  eebDocuments:'Elektronische Ersatzbescheinigungen im Test',eebCaseLinks:'Zuordnungen der eEB-Testbescheinigungen',
+  eebReceivedDocuments:'Extern empfangene eEB-Nutzdaten',eebReceivedCaseLinks:'Fallzuordnung der empfangenen Ersatzbescheinigungen',
+  consentEvents:'Aufklärungsentscheidungen',informationReceipts:'Empfangsbestätigungen zu Patientenunterlagen',
+  informationHandouts:'Festgeschriebene Patienten-PDFs',informationHandoffs:'Übergaben von Patientenunterlagen',
+  invoiceMovements:'Zahlungen und Rückzahlungen',invoiceCancellations:'Stornobelege',invoiceReplacements:'Ersatzrechnungen',
+  invoiceDeliveries:'Rechnungsversand',invoiceReceipts:'Empfangsbestätigungen zu Rechnungen',
+  bankPayments:'Zahlungszuordnungen aus Kontoauszügen',
+  estimateReceipts:'Empfangsbestätigungen zu Kostenvoranschlägen',estimateInvoices:'Rechnungsbezüge zu Kostenvoranschlägen',
+  fillingBenefits:'GKV-Leistungen zu Mehrkostenvereinbarungen',fillingInvoices:'Rechnungsbezüge zu Mehrkostenvereinbarungen',
+  labInvoices:'Elektronische Laborbelege',publications:'Im Portal freigegebene Fassungen',messageReads:'Lesebestätigungen zu Nachrichten',
+  messageWorkflow:'Interne Bearbeitung von Portalnachrichten',
+  visitAnamnesisRequests:'Anamnesebögen zur Besuchsvorbereitung',
+};
+const chars = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+const escape = value => String(value ?? '').replace(/[&<>"']/g,char => chars[char]);
+const date = new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Berlin'});
+const hba1cPercent = new Intl.NumberFormat('de-DE',{style:'percent',minimumFractionDigits:2});
+const periodontalLabels = {
+  examinationTime:'Uhrzeit der Untersuchung',clinician:'Untersuchende Person',
+  tobacco:'Tabakkonsum',diabetes:'Diabetes mellitus',hba1c:'HbA1c',toothLoss:'Parodontitisbedingter Zahnverlust',
+  anamnesis:'Parodontitisbezogene Anamnese',radiology:'Röntgenbefund',radiologyDate:'Datum der Röntgenaufnahme',
+  diagnosis:'Diagnose',stage:'Stadium',grade:'Grad',extent:'Ausdehnung',sites:'Messstellen',
+  depth:'Sondierungstiefe',margin:'Gingivarand zur Schmelz-Zement-Grenze (apikal positiv)',bleeding:'Sondierungsblutung',
+  mobility:'Lockerungsgrad',furcations:'Furkationsgrad',baselineId:'Vergleichsbefund',...Object.fromEntries(periodontalSites),
+};
+const archivePageStart = '<!doctype html><html lang="de"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">';
+
+function valueHtml(value, format = '', key = '') {
+  if (value === null || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'Ja' : 'Nein';
+  if (format === 'mkv' && typeof value === 'number' && ['amount','subsidy','credit','fee'].includes(key))
+    return escape(new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'}).format(value / 100));
+  if (format === 'mkv' && typeof value === 'number' && key === 'pointRate')
+    return escape(new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:6}).format(value / 1000000) + ' €');
+  if (format === 'parstatus' && typeof value === 'number') {
+    if (key === 'hba1c') return escape(hba1cPercent.format(value / 10000));
+    if (key === 'depth' || key === 'margin') return escape(value + ' mm');
+  }
+  if (Array.isArray(value)) return value.length ? '<ol>' + value.map(item => '<li>' + valueHtml(item,format) + '</li>').join('') + '</ol>' : '—';
+  if (typeof value !== 'object') return escape(value);
+  return '<dl>' + Object.entries(value).filter(([key]) => key !== 'download').map(([key,item]) => {
+    const label = format === 'parstatus' && Object.hasOwn(periodontalLabels,key) ? periodontalLabels[key] :
+      Object.hasOwn(labels,key) ? labels[key] : key;
+    return '<dt>' + escape(label) + '</dt><dd>' + valueHtml(item,format,key) + '</dd>';
+  }).join('') + '</dl>';
+}
+
+function overview(archive,files) {
+  const sections = archive.entries.map(entry => {
+    const versions = [...entry.versions].reverse().map(({version,timestamp,author,data}) =>
+      '<details' + (version === entry.versions.at(-1)?.version ? ' open' : '') + '><summary>Fassung ' + version + ' · ' +
+      escape(date.format(new Date(timestamp))) + ' · ' + escape(author) + '</summary>' +
+      valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind) + '</details>').join('');
+    const latest = entry.versions.at(-1)?.data;
+    return '<article id="eintrag-' + escape(entry.id) + '"><h3>' + escape(kinds[entry.kind] || entry.kind) +
+      (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + versions + '</article>';
+  }).join('');
+  const metadata = Object.entries(additional).filter(([key]) => archive[key]?.length).map(([key,label]) =>
+    '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' + valueHtml(archive[key]) + '</details>').join('');
+  return archivePageStart +
+    '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +
+    'h2{margin-top:2rem}article{border-top:1px solid #bac9cc;padding:.6rem 0}details{padding:.35rem 0}summary{cursor:pointer}' +
+    'dl{margin:.5rem 0}dt{font-weight:600}dd{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 .4rem 1rem}a{color:#155d66}' +
+    '@media print{body{margin:0}article{break-inside:avoid}}</style></head><body><main><h1>Patientenakte ' + escape(archive.patient.number) +
+    '</h1><p>Interne Prüffassung vom ' + escape(date.format(new Date(archive.exported))) + ' · vertraulich</p>' +
+    '<p>Vor der Weitergabe Empfänger und Umfang prüfen. EBZ-Dateien in diesem Paket sind Testartefakte.</p>' +
+    '<h2>Stammdaten</h2>' + valueHtml(archive.patient.details) +
+    '<h2>Originaldateien</h2>' + (files.length ? '<ul>' + files.map(file =>
+      '<li><a href="' + escape(file.path) + '">' + escape(file.label) + '</a>' +
+      (file.record ? ' · <a href="#eintrag-' + escape(file.record) + '">Zum Akteneintrag</a>' : '') + '</li>').join('') + '</ul>' :
+      '<p>Keine Originaldateien gespeichert.</p>') +
+    '<h2>Aktenverlauf</h2>' + (sections || '<p>Keine Verlaufseinträge gespeichert.</p>') +
+    (metadata ? '<h2>Zuordnungen und Nachweise</h2>' + metadata : '') + '</main></body></html>';
+}
+
+export function caseCopyOverview({version,recorded,coverage},files) {
+  const fileList = files.map(({path,label}) => '<li><a href="' + escape(path) + '">' + escape(label) +
+    '</a> <span>(' + escape(path) + ')</span></li>').join('');
+  const page = archivePageStart + '<title>Kopie meiner Behandlungsakte</title><style>' +
+    'body{margin:2rem auto;max-width:48rem;padding:0 1.25rem;font:1rem/1.6 system-ui;color:#14282d}' +
+    'a{color:#155d66}li{margin-block:.65rem;overflow-wrap:anywhere}li span{color:#475c63}' +
+    '</style></head><body><main><h1>Kopie meiner Behandlungsakte</h1><p>' +
+    (coverage === 'partial' ? 'Teilkopie' : 'Kopie für den angefragten Umfang') + ' · Fassung ' + escape(version) +
+    ' · Bereitgestellt am ' + escape(date.format(new Date(recorded))) + ' (Berliner Zeit)</p>' +
+    '<p>Entpacken Sie alle Dateien in denselben Ordner. Öffnen Sie anschließend diese Übersicht im entpackten Ordner.</p>' +
+    '<h2>Bereitgestellte Dateien</h2><ul>' + fileList + '</ul></main></body></html>';
+  return {path:'Aktenkopie.html',bytes:Buffer.from(page)};
+}
+
+export function archiveDocuments(archive,files) {
+  check(files.length <= 10000,'Zu viele Originaldateien für ein einzelnes Aktenpaket.',413);
+  check(files.reduce((sum,file) => sum + file.size,0) <= 3500 * MiB,'Die Originaldateien überschreiten die Paketgrenze von 3500 MiB.',413);
+  const data = Buffer.from(JSON.stringify(archive,null,2));
+  check(data.length <= 32 * MiB,'Die strukturierten Aktendaten überschreiten die Paketgrenze.',413);
+  const page = Buffer.from(overview(archive,files));
+  check(page.length <= 96 * MiB,'Die lesbare Aktenübersicht überschreitet die Paketgrenze.',413);
+  return [{path:'Akte.html',bytes:page},{path:'Akte.json',bytes:data}];
+}
+
+export async function* archiveStream(exported,documents,files,format='praxiszimmer.case.archive.v1') {
+  const pending = [];
+  const zip = new Zip((error,chunk) => {
+    if (error) throw error;
+    if (chunk.length) pending.push(chunk);
+  });
+  const manifest = [];
+  const chunkSize = MiB;
+  for (const item of [...documents,...files]) {
+    const {path,record,label,digest,bytes} = item;
+    const size = bytes ? bytes.length : item.size;
+    const stream = new ZipPassThrough(path);
+    stream.mtime = new Date(exported);
+    zip.add(stream);
+    const hash = createHash('sha256');
+    for (let offset = 0; offset < size; offset += chunkSize) {
+      const length = Math.min(chunkSize,size - offset);
+      const chunk = bytes ? bytes.subarray(offset,offset + length) : item.read(offset,length);
+      check(chunk?.length === length,'Eine gespeicherte Originaldatei ist unvollständig.',503);
+      hash.update(chunk);
+      stream.push(chunk);
+      yield* pending.splice(0);
+      await setImmediate();
+    }
+    const sha256 = hash.digest('hex');
+    check(!digest || sha256 === digest,'Die Prüfsumme einer gespeicherten Originaldatei weicht ab.',503);
+    stream.push(new Uint8Array(0),true);
+    yield* pending.splice(0);
+    manifest.push({path,record,label,size,sha256});
+  }
+  const index = new ZipPassThrough('Dateiverzeichnis.json');
+  index.mtime = new Date(exported);
+  zip.add(index);
+  index.push(Buffer.from(JSON.stringify({format,exported,files:manifest},null,2)),true);
+  zip.end();
+  yield* pending;
+}

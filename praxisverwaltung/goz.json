@@ -1,0 +1,862 @@
+{
+  "0010": {
+    "description": "Eingehende Untersuchung zur Feststellung von Zahn-, Mund- und Kiefererkrankungen einschließlich Erhebung des Parodontalbefundes sowie Aufzeichnung des Befundes",
+    "points": 100
+  },
+  "0030": {
+    "description": "Aufstellung eines schriftlichen Heil- und Kostenplans nach Befundaufnahme und gegebenenfalls Auswertung von Modellen",
+    "points": 200
+  },
+  "0040": {
+    "description": "Aufstellung eines schriftlichen Heil- und Kostenplans bei kieferorthopädischer Behandlung oder bei funktionsanalytischen und funktionstherapeutischen Maßnahmen nach Befundaufnahme und Ausarbeitung einer Behandlungsplanung",
+    "points": 250
+  },
+  "0050": {
+    "description": "Abformung oder Teilabformung eines Kiefers für ein Situationsmodell einschließlich Auswertung zur Diagnose oder Planung",
+    "points": 120
+  },
+  "0060": {
+    "description": "Abformung beider Kiefer für Situationsmodelle und einfache Bissfixierung einschließlich Auswertung zur Diagnose oder Planung",
+    "points": 260
+  },
+  "0065": {
+    "description": "Optisch-elektronische Abformung einschließlich vorbereitender Maßnahmen, einfache digitale Bissregistrierung und Archivierung, je Kieferhälfte oder Frontzahnbereich",
+    "points": 80
+  },
+  "0070": {
+    "description": "Vitalitätsprüfung eines Zahnes oder mehrerer Zähne einschließlich Vergleichstest, je Sitzung",
+    "points": 50
+  },
+  "0080": {
+    "description": "Intraorale Oberflächenanästhesie, je Kieferhälfte oder Frontzahnbereich",
+    "points": 30
+  },
+  "0090": {
+    "description": "Intraorale Infiltrationsanästhesie",
+    "points": 60
+  },
+  "0100": {
+    "description": "Intraorale Leitungsanästhesie",
+    "points": 70
+  },
+  "0110": {
+    "description": "Zuschlag für die Anwendung eines Operationsmikroskops bei den Leistungen nach den Nummern 2195, 2330, 2340, 2360, 2410, 2440, 3020, 3030, 3040, 3045, 3060, 3110, 3120, 3190, 3200, 4090, 4100, 4130, 4133, 9100, 9110, 9120, 9130 und 9170",
+    "points": 400
+  },
+  "0120": {
+    "description": "Zuschlag für die Anwendung eines Lasers bei den Leistungen nach den Nummern 2410, 3070, 3080, 3210, 3240, 4080, 4090, 4100, 4130, 4133 und 9160",
+    "points": null
+  },
+  "1000": {
+    "description": "Erstellung eines Mundhygienestatus und eingehende Unterweisung zur Vorbeugung gegen Karies und parodontale Erkrankungen, Dauer mindestens 25 Minuten",
+    "points": 200
+  },
+  "1010": {
+    "description": "Kontrolle des Übungserfolges einschließlich weiterer Unterweisung, Dauer mindestens 15 Minuten",
+    "points": 100
+  },
+  "1020": {
+    "description": "Lokale Fluoridierung zur Verbesserung der Zahnhartsubstanz, zur Kariesvorbeugung und -behandlung, mit Lack oder Gel, je Sitzung",
+    "points": 50
+  },
+  "1030": {
+    "description": "Lokale Anwendung von Medikamenten zur Kariesvorbeugung oder initialen Kariesbehandlung mit einer individuell gefertigten Schiene als Medikamententräger, je Kiefer",
+    "points": 90
+  },
+  "1040": {
+    "description": "Professionelle Zahnreinigung",
+    "points": 28
+  },
+  "2000": {
+    "description": "Versiegelung von kariesfreien Zahnfissuren mit aushärtenden Kunststoffen, auch Glattflächenversiegelung, je Zahn",
+    "points": 90
+  },
+  "2010": {
+    "description": "Behandlung überempfindlicher Zahnflächen, je Kiefer",
+    "points": 50
+  },
+  "2020": {
+    "description": "Temporärer speicheldichter Verschluss einer Kavität",
+    "points": 98
+  },
+  "2030": {
+    "description": "Besondere Maßnahmen beim Präparieren oder Füllen von Kavitäten (z. B. Separieren, Beseitigen störenden Zahnfleisches, Stillung einer übermäßigen Papillenblutung), je Kieferhälfte oder Frontzahnbereich",
+    "points": 65
+  },
+  "2040": {
+    "description": "Anlegen von Spanngummi, je Kieferhälfte oder Frontzahnbereich",
+    "points": 65
+  },
+  "2050": {
+    "description": "Präparieren einer Kavität und Restauration mit plastischem Füllungsmaterial einschließlich Unterfüllung, Anlegen einer Matrize oder Benutzen anderer Hilfsmittel zur Formung der Füllung, einflächig",
+    "points": 213
+  },
+  "2060": {
+    "description": "Präparieren einer Kavität und Restauration mit Kompositmaterialien, in Adhäsivtechnik (Konditionieren), einflächig, gegebenenfalls einschließlich Mehrschichttechnik, einschließlich Polieren, gegebenenfalls einschließlich Verwendung von Inserts",
+    "points": 527
+  },
+  "2070": {
+    "description": "Präparieren einer Kavität und Restauration mit plastischem Füllungsmaterial einschließlich Unterfüllung, Anlegen einer Matrize oder Benutzen anderer Hilfsmittel zur Formung der Füllung, zweiflächig",
+    "points": 242
+  },
+  "2080": {
+    "description": "Präparieren einer Kavität und Restauration mit Kompositmaterialien, in Adhäsivtechnik (Konditionieren), zweiflächig, gegebenenfalls einschließlich Mehrschichttechnik, einschließlich Polieren, gegebenenfalls einschließlich Verwendung von Inserts",
+    "points": 556
+  },
+  "2090": {
+    "description": "Präparieren einer Kavität und Restauration mit plastischem Füllungsmaterial einschließlich Unterfüllung, Anlegen einer Matrize oder Benutzen anderer Hilfsmittel zur Formung der Füllung, dreiflächig",
+    "points": 297
+  },
+  "2100": {
+    "description": "Präparieren einer Kavität und Restauration mit Kompositmaterialien, in Adhäsivtechnik (Konditionieren), dreiflächig, gegebenenfalls einschließlich Mehrschichttechnik, einschließlich Polieren, gegebenenfalls einschließlich Verwendung von Inserts",
+    "points": 642
+  },
+  "2110": {
+    "description": "Präparieren einer Kavität und Restauration mit plastischem Füllungsmaterial einschließlich Unterfüllung, Anlegen einer Matrize oder Benutzen anderer Hilfsmittel zur Formung der Füllung, mehr als dreiflächig",
+    "points": 319
+  },
+  "2120": {
+    "description": "Präparieren einer Kavität und Restauration mit Kompositmaterialien, in Adhäsivtechnik (Konditionieren), mehr als dreiflächig, gegebenenfalls einschließlich Mehrschichttechnik, einschließlich Polieren, gegebenenfalls einschließlich Verwendung von Inserts",
+    "points": 770
+  },
+  "2130": {
+    "description": "Kontrolle, Finieren/Polieren einer Restauration in separater Sitzung, auch Nachpolieren einer vorhandenen Restauration",
+    "points": 104
+  },
+  "2150": {
+    "description": "Einlagefüllung, einflächig",
+    "points": 1141
+  },
+  "2160": {
+    "description": "Einlagefüllung, zweiflächig",
+    "points": 1356
+  },
+  "2170": {
+    "description": "Einlagefüllung, mehr als zweiflächig",
+    "points": 1709
+  },
+  "2180": {
+    "description": "Vorbereitung eines zerstörten Zahnes mit plastischem Aufbaumaterial zur Aufnahme einer Krone",
+    "points": 150
+  },
+  "2190": {
+    "description": "Vorbereitung eines zerstörten Zahnes durch gegossenen Aufbau mit Stiftverankerung zur Aufnahme einer Krone",
+    "points": 450
+  },
+  "2195": {
+    "description": "Vorbereitung eines zerstörten Zahnes durch einen Schraubenaufbau oder Glasfaserstift o. Ä. zur Aufnahme einer Krone",
+    "points": 300
+  },
+  "2197": {
+    "description": "Adhäsive Befestigung (plastischer Aufbau, Stift, Inlay, Krone, Teilkrone, Veneer etc.)",
+    "points": 130
+  },
+  "2200": {
+    "description": "Versorgung eines Zahnes oder Implantats durch eine Vollkrone (Tangentialpräparation)",
+    "points": 1322
+  },
+  "2210": {
+    "description": "Versorgung eines Zahnes durch eine Vollkrone (Hohlkehl- oder Stufenpräparation)",
+    "points": 1678
+  },
+  "2220": {
+    "description": "Versorgung eines Zahnes durch eine Teilkrone mit Retentionsrillen oder -kästen oder mit Pinledges einschließlich Rekonstruktion der gesamten Kaufläche, auch Versorgung eines Zahnes durch ein Veneer",
+    "points": 2067
+  },
+  "2230": {
+    "description": "Enden die Leistungen mit der Präparation eines Zahnes oder der Abdrucknahme beim Implantat, so ist die Hälfte der jeweiligen Gebühr berechnungsfähig.",
+    "points": null
+  },
+  "2240": {
+    "description": "Sind darüber hinaus weitere Maßnahmen erfolgt, so sind drei Viertel der jeweiligen Gebühr berechnungsfähig.",
+    "points": null
+  },
+  "2250": {
+    "description": "Eingliederung einer konfektionierten Krone in der pädiatrischen Zahnheilkunde",
+    "points": 210
+  },
+  "2260": {
+    "description": "Provisorium im direkten Verfahren ohne Abformung, je Zahn oder Implantat, einschließlich Entfernung",
+    "points": 100
+  },
+  "2270": {
+    "description": "Provisorium im direkten Verfahren mit Abformung, je Zahn oder Implantat, einschließlich Entfernung",
+    "points": 270
+  },
+  "2290": {
+    "description": "Entfernung einer Einlagefüllung, einer Krone, eines Brückenankers, Abtrennen eines Brückengliedes oder Steges oder Ähnliches",
+    "points": 180
+  },
+  "2300": {
+    "description": "Entfernung eines Wurzelstiftes",
+    "points": 270
+  },
+  "2310": {
+    "description": "Wiedereingliederung einer Einlagefüllung, einer Teilkrone, eines Veneers oder einer Krone oder Wiederherstellung einer Verblendschale an herausnehmbarem Zahnersatz",
+    "points": 145
+  },
+  "2320": {
+    "description": "Wiederherstellung einer Krone, einer Teilkrone, eines Veneers, eines Brückenankers, einer Verblendschale oder einer Verblendung an festsitzendem Zahnersatz, gegebenenfalls einschließlich Wiedereingliederung und Abformung",
+    "points": 350
+  },
+  "2330": {
+    "description": "Maßnahmen zur Erhaltung der vitalen Pulpa bei Caries profunda (Exkavieren, indirekte Überkappung), je Kavität",
+    "points": 110
+  },
+  "2340": {
+    "description": "Maßnahmen zur Erhaltung der freiliegenden vitalen Pulpa (Exkavieren, direkte Überkappung), je Kavität",
+    "points": 200
+  },
+  "2350": {
+    "description": "Amputation und Versorgung der vitalen Pulpa einschließlich Exkavieren",
+    "points": 290
+  },
+  "2360": {
+    "description": "Exstirpation der vitalen Pulpa einschließlich Exkavieren, je Kanal",
+    "points": 110
+  },
+  "2380": {
+    "description": "Amputation und endgültige Versorgung der avitalen Milchzahnpulpa",
+    "points": 160
+  },
+  "2390": {
+    "description": "Trepanation eines Zahnes, als selbstständige Leistung",
+    "points": 65
+  },
+  "2400": {
+    "description": "Elektrometrische Längenbestimmung eines Wurzelkanals",
+    "points": 70
+  },
+  "2410": {
+    "description": "Aufbereitung eines Wurzelkanals auch retrograd, je Kanal, gegebenenfalls in mehreren Sitzungen",
+    "points": 392
+  },
+  "2420": {
+    "description": "Zusätzliche Anwendung elektrophysikalisch-chemischer Methoden, je Kanal",
+    "points": 70
+  },
+  "2430": {
+    "description": "Medikamentöse Einlage in Verbindung mit Maßnahmen nach den Nummern 2360, 2380 und 2410, je Zahn und Sitzung",
+    "points": 204
+  },
+  "2440": {
+    "description": "Füllung eines Wurzelkanals",
+    "points": 258
+  },
+  "3000": {
+    "description": "Entfernung eines einwurzeligen Zahnes oder eines enossalen Implantats",
+    "points": 70
+  },
+  "3010": {
+    "description": "Entfernung eines mehrwurzeligen Zahnes",
+    "points": 110
+  },
+  "3020": {
+    "description": "Entfernung eines tief frakturierten oder tief zerstörten Zahnes",
+    "points": 270
+  },
+  "3030": {
+    "description": "Entfernung eines Zahnes oder eines enossalen Implantats durch Osteotomie",
+    "points": 350
+  },
+  "3040": {
+    "description": "Entfernung eines retinierten, impaktierten oder verlagerten Zahnes durch Osteotomie",
+    "points": 540
+  },
+  "3045": {
+    "description": "Entfernen eines extrem verlagerten und/oder extrem retinierten Zahnes durch umfangreiche Osteotomie bei gefährdeten anatomischen Nachbarstrukturen",
+    "points": 767
+  },
+  "3050": {
+    "description": "Stillung einer übermäßigen Blutung im Mund- und/oder Kieferbereich, als selbstständige Leistung",
+    "points": 110
+  },
+  "3060": {
+    "description": "Stillung einer Blutung durch Abbinden oder Umstechen des Gefäßes oder durch Knochenbolzung",
+    "points": 140
+  },
+  "3070": {
+    "description": "Exzision von Schleimhaut oder Granulationsgewebe, als selbstständige Leistung",
+    "points": 45
+  },
+  "3080": {
+    "description": "Exzision einer Schleimhautwucherung größeren Umfangs (z. B. lappiges Fibrom, Epulis)",
+    "points": 150
+  },
+  "3090": {
+    "description": "Plastischer Verschluss einer eröffneten Kieferhöhle",
+    "points": 370
+  },
+  "3100": {
+    "description": "Plastische Deckung im Rahmen einer Wundversorgung einschließlich einer Periostschlitzung, je Operationsgebiet (Raum einer zusammenhängenden Schnittführung)",
+    "points": 270
+  },
+  "3110": {
+    "description": "Resektion einer Wurzelspitze an einem Frontzahn",
+    "points": 460
+  },
+  "3120": {
+    "description": "Resektion einer Wurzelspitze an einem Seitenzahn",
+    "points": 580
+  },
+  "3130": {
+    "description": "Hemisektion und Teilextraktion eines mehrwurzeligen Zahnes",
+    "points": 280
+  },
+  "3140": {
+    "description": "Reimplantation eines Zahnes einschließlich einfacher Fixation",
+    "points": 550
+  },
+  "3160": {
+    "description": "Transplantation eines Zahnes einschließlich operativer Schaffung des Knochenbettes",
+    "points": 650
+  },
+  "3190": {
+    "description": "Operation einer Zyste durch Zystektomie in Verbindung mit einer Osteotomie oder Wurzelspitzenresektion",
+    "points": 270
+  },
+  "3200": {
+    "description": "Operation einer Zyste durch Zystektomie, als selbstständige Leistung",
+    "points": 500
+  },
+  "3210": {
+    "description": "Beseitigung störender Schleimhautbänder, je Kieferhälfte oder Frontzahnbereich",
+    "points": 140
+  },
+  "3230": {
+    "description": "Knochenresektion am Alveolarfortsatz zur Formung des Prothesenlagers, als selbstständige Leistung, je Kiefer",
+    "points": 440
+  },
+  "3240": {
+    "description": "Vestibulumplastik oder Mundbodenplastik kleineren Umfangs auch Gingivaextensionsplastik, je Kieferhälfte oder Frontzahnbereich, für einen Bereich bis zu zwei nebeneinander liegenden Zähnen, gegebenenfalls auch am zahnlosen Kieferabschnitt",
+    "points": 550
+  },
+  "3250": {
+    "description": "Tuberplastik, einseitig",
+    "points": 270
+  },
+  "3260": {
+    "description": "Freilegen eines retinierten oder verlagerten Zahnes zur orthopädischen Einstellung",
+    "points": 550
+  },
+  "3270": {
+    "description": "Germektomie",
+    "points": 590
+  },
+  "3280": {
+    "description": "Lösen, Verlegen und Fixieren des Lippenbändchens und Durchtrennen des Septums bei echtem Diastema",
+    "points": 270
+  },
+  "3290": {
+    "description": "Kontrolle nach chirurgischem Eingriff, als selbstständige Leistung, je Kieferhälfte oder Frontzahnbereich",
+    "points": 55
+  },
+  "3300": {
+    "description": "Nachbehandlung nach chirurgischem Eingriff (z. B. Tamponieren), als selbstständige Leistung, je Operationsgebiet (Raum einer zusammenhängenden Schnittführung)",
+    "points": 65
+  },
+  "3310": {
+    "description": "Chirurgische Wundrevision (z. B. Glätten des Knochens, Auskratzen, Naht), je Operationsgebiet (Raum einer zusammenhängenden Schnittführung)",
+    "points": 100
+  },
+  "4000": {
+    "description": "Erstellen und Dokumentieren eines Parodontalstatus",
+    "points": 160
+  },
+  "4005": {
+    "description": "Erhebung mindestens eines Gingivalindex und/oder eines Parodontalindex (z. B. des Parodontalen Screening-Index PSI)",
+    "points": 80
+  },
+  "4020": {
+    "description": "Lokalbehandlung von Mundschleimhauterkrankungen, gegebenenfalls einschließlich Taschenspülungen, je Sitzung",
+    "points": 45
+  },
+  "4025": {
+    "description": "Subgingivale medikamentöse antibakterielle Lokalapplikation, je Zahn",
+    "points": 15
+  },
+  "4030": {
+    "description": "Beseitigung von scharfen Zahnkanten, störenden Prothesenrändern und Fremdreizen am Parodontium, je Kieferhälfte oder Frontzahnbereich",
+    "points": 35
+  },
+  "4040": {
+    "description": "Beseitigung grober Vorkontakte der Okklusion und Artikulation durch Einschleifen des natürlichen Gebisses oder bereits vorhandenen Zahnersatzes, je Sitzung",
+    "points": 45
+  },
+  "4050": {
+    "description": "Entfernung harter und weicher Zahnbeläge, gegebenenfalls einschließlich Polieren an einem einwurzeligen Zahn oder Implantat, auch Brückenglied",
+    "points": 10
+  },
+  "4055": {
+    "description": "Entfernung harter und weicher Zahnbeläge, gegebenenfalls einschließlich Polieren an einem mehrwurzeligen Zahn",
+    "points": 13
+  },
+  "4060": {
+    "description": "Kontrolle nach Entfernung harter und weicher Zahnbeläge oder professioneller Zahnreinigung nach der Nummer 1040 mit Nachreinigung einschließlich Polieren, je Zahn, oder Implantat, auch Brückenglied",
+    "points": 7
+  },
+  "4070": {
+    "description": "Parodontalchirurgische Therapie (insbesondere Entfernung subgingivaler Konkremente und Wurzelglättung) an einem einwurzeligen Zahn oder Implantat, geschlossenes Vorgehen",
+    "points": 100
+  },
+  "4075": {
+    "description": "Parodontalchirurgische Therapie (insbesondere Entfernung subgingivaler Konkremente und Wurzelglättung) an einem mehrwurzeligen Zahn, geschlossenes Vorgehen",
+    "points": 130
+  },
+  "4080": {
+    "description": "Gingivektomie, Gingivoplastik, je Parodontium",
+    "points": 45
+  },
+  "4090": {
+    "description": "Lappenoperation, offene Kürettage einschließlich Osteoplastik an einem Frontzahn, je Parodontium",
+    "points": 180
+  },
+  "4100": {
+    "description": "Lappenoperation, offene Kürettage einschließlich Osteoplastik an einem Seitenzahn, je Parodontium",
+    "points": 275
+  },
+  "4110": {
+    "description": "Auffüllen von parodontalen Knochendefekten mit Aufbaumaterial (Knochen- und/oder Knochenersatzmaterial), auch Einbringen von Proteinen, zur regenerativen Behandlung parodontaler Defekte, gegebenenfalls einschließlich Materialentnahme im Aufbaugebiet, je Zahn oder Parodontium oder Implantat",
+    "points": 180
+  },
+  "4120": {
+    "description": "Verlegen eines gestielten Schleimhautlappens, je Kieferhälfte oder Frontzahnbereich",
+    "points": 275
+  },
+  "4130": {
+    "description": "Gewinnung und Transplantation von Schleimhaut, gegebenenfalls einschließlich Versorgung der Entnahmestelle, je Transplantat",
+    "points": 180
+  },
+  "4133": {
+    "description": "Gewinnung und Transplantation von Bindegewebe einschließlich Versorgung der Entnahmestelle, je Zahnzwischenraum",
+    "points": 880
+  },
+  "4136": {
+    "description": "Osteoplastik auch Kronenverlängerung, Tunnelierung oder Ähnliches je Zahn oder Parodontium, auch Implantat, als selbstständige Leistung",
+    "points": 200
+  },
+  "4138": {
+    "description": "Verwendung einer Membran zur Behandlung eines Knochendefektes einschließlich Fixierung, je Zahn, je Implantat",
+    "points": 220
+  },
+  "4150": {
+    "description": "Kontrolle/Nachbehandlung nach parodontalchirurgischen Maßnahmen, je Zahn, Implantat oder Parodontium",
+    "points": 7
+  },
+  "5000": {
+    "description": "Versorgung eines Lückengebisses durch eine Brücke oder Prothese: je Pfeilerzahn oder Implantat als Brücken- oder Prothesenanker mit einer Vollkrone (Tangentialpräparation)",
+    "points": 1016
+  },
+  "5010": {
+    "description": "Versorgung eines Lückengebisses durch eine Brücke oder Prothese: je Pfeilerzahn als Brücken- oder Prothesenanker mit einer Vollkrone (Hohlkehl- und Stufenpräparation) oder Einlagefüllung",
+    "points": 1483
+  },
+  "5020": {
+    "description": "Versorgung eines Lückengebisses durch eine Brücke oder Prothese: je Pfeilerzahn als Brücken- oder Prothesenanker mit einer Teilkrone mit Retentionsrillen oder -kasten oder mit Pinledges einschließlich Rekonstruktion der Kaufläche",
+    "points": 1997
+  },
+  "5030": {
+    "description": "Versorgung eines Lückengebisses durch eine Brücke oder Prothese: je Pfeilerzahn oder Implantat als Brücken- oder Prothesenanker mit einer Wurzelkappe mit Stift, gegebenenfalls zur Aufnahme einer Verbindungsvorrichtung oder anderer Verbindungselemente",
+    "points": 1483
+  },
+  "5040": {
+    "description": "Versorgung eines Lückengebisses durch eine Brücke oder Prothese: je Pfeilerzahn oder Implantat als Brücken- oder Prothesenanker mit einer Teleskopkrone, auch Konuskrone",
+    "points": 2605
+  },
+  "5050": {
+    "description": "Enden die Leistungen mit der Präparation der Brückenpfeiler oder Prothesenanker mit Verbindungselementen oder der Abdrucknahme beim Implantat, so ist die Hälfte der jeweiligen Gebühr berechnungsfähig.",
+    "points": null
+  },
+  "5060": {
+    "description": "Sind darüber hinaus weitere Maßnahmen erfolgt, so sind drei Viertel der jeweiligen Gebühr berechnungsfähig.",
+    "points": null
+  },
+  "5070": {
+    "description": "Versorgung eines Lückengebisses durch eine Brücke oder Prothese: Verbindung von Kronen oder Einlagefüllungen durch Brückenglieder, Prothesenspannen oder Stege, je zu überbrückende Spanne oder Freiendsattel",
+    "points": 400
+  },
+  "5080": {
+    "description": "Versorgung eines Lückengebisses durch eine zusammengesetzte Brücke oder Prothese, je Verbindungselement",
+    "points": 230
+  },
+  "5090": {
+    "description": "Wiederherstellung der Funktion eines Verbindungselements nach der Nummer 5080",
+    "points": 110
+  },
+  "5100": {
+    "description": "Erneuern des Sekundärteils einer Teleskopkrone einschließlich Abformung",
+    "points": 450
+  },
+  "5110": {
+    "description": "Wiedereingliederung einer endgültigen Brücke nach Wiederherstellung der Funktion",
+    "points": 360
+  },
+  "5120": {
+    "description": "Provisorische Brücke im direkten Verfahren mit Abformung, je Zahn oder Implantat, einschließlich Entfernung",
+    "points": 240
+  },
+  "5140": {
+    "description": "Provisorische Brücke im direkten Verfahren mit Abformung, je Brückenspanne oder Freiendsattel, einschließlich Entfernung",
+    "points": 80
+  },
+  "5150": {
+    "description": "Versorgung eines Lückengebisses mit Hilfe einer durch Adhäsivtechnik befestigten Brücke, für die erste zu überbrückende Spanne",
+    "points": 730
+  },
+  "5160": {
+    "description": "Versorgung eines Lückengebisses nach der Nummer 5150, für jede weitere zu überbrückende Spanne",
+    "points": 360
+  },
+  "5170": {
+    "description": "Anatomische Abformung des Kiefers mit individuellem Löffel bei ungünstigen Zahnbogen- und Kieferformen und/oder tief ansetzenden Bändern oder spezielle Abformung zur Remontage, je Kiefer",
+    "points": 250
+  },
+  "5180": {
+    "description": "Funktionelle Abformung des Oberkiefers mit individuellem Löffel",
+    "points": 450
+  },
+  "5190": {
+    "description": "Funktionelle Abformung des Unterkiefers mit individuellem Löffel",
+    "points": 540
+  },
+  "5200": {
+    "description": "Versorgung eines teilbezahnten Kiefers durch eine Teilprothese mit einfachen, gebogenen Haftelementen einschließlich Einschleifen der Auflagen",
+    "points": 700
+  },
+  "5210": {
+    "description": "Versorgung eines teilbezahnten Kiefers durch eine Modellgussprothese mit gegossenen Halte- und Stützelementen einschließlich Einschleifen der Auflagen",
+    "points": 1400
+  },
+  "5220": {
+    "description": "Versorgung eines zahnlosen Kiefers durch eine totale Prothese oder Deckprothese bei Verwendung einer Kunststoff- oder Metallbasis, im Oberkiefer",
+    "points": 1850
+  },
+  "5230": {
+    "description": "Versorgung eines zahnlosen Kiefers durch eine totale Prothese oder Deckprothese bei Verwendung einer Kunststoff- oder Metallbasis, im Unterkiefer",
+    "points": 2200
+  },
+  "5240": {
+    "description": "Teilleistungen nach den Nummern 5200 und 5230:",
+    "points": null
+  },
+  "5250": {
+    "description": "Maßnahmen zur Wiederherstellung der Funktion oder zur Erweiterung einer abnehmbaren Prothese (ohne Abformung)",
+    "points": 140
+  },
+  "5260": {
+    "description": "Maßnahmen zur Wiederherstellung der Funktion oder zur Erweiterung einer abnehmbaren Prothese (mit Abformung) einschließlich Halte- und Stützvorrichtungen",
+    "points": 270
+  },
+  "5270": {
+    "description": "Teilunterfütterung einer Prothese",
+    "points": 180
+  },
+  "5280": {
+    "description": "Vollständige Unterfütterung einer Prothese",
+    "points": 270
+  },
+  "5290": {
+    "description": "Vollständige Unterfütterung einer Prothese einschließlich funktioneller Randgestaltung, im Oberkiefer",
+    "points": 450
+  },
+  "5300": {
+    "description": "Vollständige Unterfütterung einer Prothese einschließlich funktioneller Randgestaltung, im Unterkiefer",
+    "points": 540
+  },
+  "5310": {
+    "description": "Vollständige Unterfütterung bei einer Defektprothese einschließlich funktioneller Randgestaltung",
+    "points": 730
+  },
+  "5320": {
+    "description": "Eingliederung eines Obturators zum Verschluss von Defekten des Gaumens",
+    "points": 2200
+  },
+  "5330": {
+    "description": "Eingliederung einer Resektionsprothese zum Verschluss und zum Ausgleich von Defekten der Kiefer",
+    "points": 2800
+  },
+  "5340": {
+    "description": "Eingliederung einer Prothese oder Epithese zum Verschluss extraoraler Weichteildefekte oder zum Ersatz fehlender Gesichtsteile einschließlich Stütz-, Halte- oder Hilfsvorrichtungen",
+    "points": 7300
+  },
+  "6000": {
+    "description": "Profil- oder Enfacefotografie einschließlich kieferorthopädischer Auswertung",
+    "points": 80
+  },
+  "6010": {
+    "description": "Anwendung von Methoden zur Analyse von Kiefermodellen (dreidimensionale, graphische oder metrische Analysen, Diagramme), je Leistung nach der Nummer 0060",
+    "points": 180
+  },
+  "6020": {
+    "description": "Anwendung von Methoden zur Untersuchung des Gesichtsschädels (zeichnerische Auswertung von Röntgenaufnahmen des Schädels, Wachstumsanalysen)",
+    "points": 360
+  },
+  "6030": {
+    "description": "Maßnahmen zur Umformung eines Kiefers einschließlich Retention, geringer Umfang",
+    "points": 1350
+  },
+  "6040": {
+    "description": "Maßnahmen zur Umformung eines Kiefers einschließlich Retention, mittlerer Umfang",
+    "points": 2100
+  },
+  "6050": {
+    "description": "Maßnahmen zur Umformung eines Kiefers einschließlich Retention, hoher Umfang",
+    "points": 3600
+  },
+  "6060": {
+    "description": "Maßnahmen zur Einstellung der Kiefer in den Regelbiss während der Wachstumsphase einschließlich Retention, geringer Umfang",
+    "points": 1800
+  },
+  "6070": {
+    "description": "Maßnahmen zur Einstellung der Kiefer in den Regelbiss während der Wachstumsphase einschließlich Retention, mittlerer Umfang",
+    "points": 2600
+  },
+  "6080": {
+    "description": "Maßnahmen zur Einstellung der Kiefer in den Regelbiss während der Wachstumsphase einschließlich Retention, hoher Umfang",
+    "points": 3600
+  },
+  "6090": {
+    "description": "Maßnahmen zur Einstellung der Okklusion durch alveolären Ausgleich bei abgeschlossener Wachstumsphase einschließlich Retention, je Kiefer",
+    "points": 700
+  },
+  "6100": {
+    "description": "Eingliederung eines Klebebrackets zur Aufnahme orthodontischer Hilfsmittel",
+    "points": 165
+  },
+  "6110": {
+    "description": "Entfernung eines Klebebrackets einschließlich Polieren und gegebenenfalls Versiegelung des Zahnes",
+    "points": 70
+  },
+  "6120": {
+    "description": "Eingliederung eines Bandes zur Aufnahme orthodontischer Hilfsmittel",
+    "points": 230
+  },
+  "6130": {
+    "description": "Entfernung eines Bandes einschließlich Polieren und gegebenenfalls Versiegelung des Zahnes",
+    "points": 20
+  },
+  "6140": {
+    "description": "Eingliederung eines Teilbogens",
+    "points": 210
+  },
+  "6150": {
+    "description": "Eingliederung eines ungeteilten Bogens, alle Zahngruppen umfassend, je Kiefer",
+    "points": 500
+  },
+  "6160": {
+    "description": "Eingliederung einer intra-/extraoralen Verankerung (z. B. Headgear).",
+    "points": 370
+  },
+  "6170": {
+    "description": "Eingliederung einer Kopf-Kinn-Kappe.",
+    "points": 500
+  },
+  "6180": {
+    "description": "Maßnahmen zur Wiederherstellung der Funktionsfähigkeit und/oder Erweiterung von herausnehmbaren Behandlungsgeräten einschließlich Abformung und Wiedereinfügen, je Kiefer und je Sitzung einmal berechnungsfähig",
+    "points": 270
+  },
+  "6190": {
+    "description": "Beratendes und belehrendes Gespräch mit Anweisungen zur Beseitigung von schädlichen Gewohnheiten und Dysfunktionen",
+    "points": 140
+  },
+  "6200": {
+    "description": "Eingliedern von Hilfsmitteln zur Beseitigung von Funktionsstörungen (z. B. Mundvorhofplatte) einschließlich Anweisung zum Gebrauch und Kontrollen",
+    "points": 450
+  },
+  "6210": {
+    "description": "Kontrolle des Behandlungsverlaufs oder Weiterführung der Retention einschließlich kleiner Änderungen der Behandlungs- oder Retentionsgeräte, Therapiekontrolle der gesteuerten Extraktion, je Sitzung",
+    "points": 90
+  },
+  "6220": {
+    "description": "Vorbereitende Maßnahmen zur Herstellung von kieferorthopädischen Behandlungsmitteln (z. B. Abformung, Bissnahme), je Kiefer",
+    "points": 180
+  },
+  "6230": {
+    "description": "Eingliederung von kieferorthopädischen Behandlungsmitteln, je Kiefer",
+    "points": 180
+  },
+  "6240": {
+    "description": "Maßnahmen zur Verhütung von Folgen vorzeitigen Zahnverlustes (Offenhalten einer Lücke)",
+    "points": 270
+  },
+  "6250": {
+    "description": "Beseitigung des Diastemas, als selbstständige Leistung",
+    "points": 450
+  },
+  "6260": {
+    "description": "Maßnahmen zur Einordnung eines verlagerten Zahnes in den Zahnbogen, als selbstständige Leistung",
+    "points": 1100
+  },
+  "7000": {
+    "description": "Eingliederung eines Aufbissbehelfs ohne adjustierte Oberfläche",
+    "points": 270
+  },
+  "7010": {
+    "description": "Eingliederung eines Aufbissbehelfs mit adjustierter Oberfläche",
+    "points": 800
+  },
+  "7020": {
+    "description": "Umarbeitung einer vorhandenen Prothese zum Aufbissbehelf",
+    "points": 450
+  },
+  "7030": {
+    "description": "Wiederherstellung der Funktion eines Aufbissbehelfs, z. B. durch Unterfütterung",
+    "points": 370
+  },
+  "7040": {
+    "description": "Kontrolle eines Aufbissbehelfs",
+    "points": 65
+  },
+  "7050": {
+    "description": "Kontrolle eines Aufbissbehelfs mit adjustierter Oberfläche: subtraktive Maßnahmen, je Sitzung",
+    "points": 180
+  },
+  "7060": {
+    "description": "Kontrolle eines Aufbissbehelfs mit adjustierter Oberfläche: additive Maßnahmen, je Sitzung",
+    "points": 410
+  },
+  "7070": {
+    "description": "Semipermanente Schiene unter Anwendung der Ätztechnik, je Interdentalraum",
+    "points": 90
+  },
+  "7080": {
+    "description": "Versorgung eines Kiefers mit einem festsitzenden laborgefertigten Provisorium (einschließlich Vorpräparation) im indirekten Verfahren, je Zahn oder je Implantat, einschließlich Entfernung",
+    "points": 600
+  },
+  "7090": {
+    "description": "Versorgung eines Kiefers mit einem laborgefertigten Provisorium im indirekten Verfahren, je Brückenglied, einschließlich Entfernung",
+    "points": 270
+  },
+  "7100": {
+    "description": "Maßnahmen zur Wiederherstellung der Funktion eines Langzeitprovisoriums, je Krone, Spanne oder Freiendbrückenglied",
+    "points": 200
+  },
+  "8000": {
+    "description": "Klinische Funktionsanalyse einschließlich Dokumentation",
+    "points": 500
+  },
+  "8010": {
+    "description": "Registrieren der gelenkbezüglichen Zentrallage des Unterkiefers, auch Stützstiftregistrierung, je Registrat",
+    "points": 180
+  },
+  "8020": {
+    "description": "Arbiträre Scharnierachsenbestimmung (eingeschlossen sind die arbiträre Scharnierachsenbestimmung, das Anlegen eines Übertragungsbogens, das Koordinieren eines Übertragungsbogens mit einem Artikulator)",
+    "points": 300
+  },
+  "8030": {
+    "description": "Kinematische Scharnierachsenbestimmung (eingeschlossen sind die kinematische Scharnierachsenbestimmung, das definitive Markieren der Referenzpunkte, das Anlegen eines Übertragungsbogens, das Koordinieren eines Übertragungsbogens mit einem Artikulator)",
+    "points": 550
+  },
+  "8035": {
+    "description": "Kinematische Scharnierachsenbestimmung mittels elektronischer Aufzeichnung (eingeschlossen sind die kinematische Scharnierachsenbestimmung, das definitive Markieren der Referenzpunkte, gegebenenfalls das Anlegen eines Übertragungsbogens, gegebenenfalls das Koordinieren eines Übertragungsbogens mit einem Artikulator)",
+    "points": 550
+  },
+  "8050": {
+    "description": "Registrieren von Unterkieferbewegungen zur Einstellung halbindividueller Artikulatoren und Einstellung nach den gemessenen Werten, je Sitzung",
+    "points": 500
+  },
+  "8060": {
+    "description": "Registrieren von Unterkieferbewegungen zur Einstellung voll adjustierbarer Artikulatoren und Einstellung nach den gemessenen Werten, je Sitzung",
+    "points": 750
+  },
+  "8065": {
+    "description": "Registrieren von Unterkieferbewegungen mittels elektronischer Aufzeichnung zur Einstellung voll adjustierbarer Artikulatoren und Einstellung nach den gemessenen Werten, je Sitzung",
+    "points": 850
+  },
+  "8080": {
+    "description": "Diagnostische Maßnahmen an Modellen im Artikulator einschließlich subtraktiver oder additiver Korrekturen, Befundauswertung und Behandlungsplanung, je Sitzung",
+    "points": 250
+  },
+  "8090": {
+    "description": "Diagnostischer Aufbau von Funktionsflächen am natürlichen Gebiss, am festsitzenden und/oder herausnehmbaren Zahnersatz, je Sitzung",
+    "points": 250
+  },
+  "8100": {
+    "description": "Systematische subtraktive Maßnahmen am natürlichen Gebiss, am festsitzenden und/oder herausnehmbaren Zahnersatz, je Zahnpaar",
+    "points": 20
+  },
+  "9000": {
+    "description": "Implantatbezogene Analyse und Vermessung des Alveolarfortsatzes, des Kieferkörpers und der angrenzenden knöchernen Strukturen sowie der Schleimhaut, einschließlich metrischer Auswertung von radiologischen Befundunterlagen, Modellen und Fotos zur Feststellung der Implantatposition, gegebenenfalls mit Hilfe einer individuellen Schablone zur Diagnostik, einschließlich Implantatauswahl, je Kiefer.",
+    "points": 884
+  },
+  "9003": {
+    "description": "Verwenden einer Orientierungsschablone/Positionierungsschablone zur Implantation, je Kiefer",
+    "points": 100
+  },
+  "9005": {
+    "description": "Verwenden einer auf dreidimensionale Daten gestützten Navigationsschablone/chirurgischen Führungsschablone zur Implantation, gegebenenfalls einschließlich Fixierung, je Kiefer",
+    "points": 300
+  },
+  "9010": {
+    "description": "Implantatinsertion, je Implantat",
+    "points": 1545
+  },
+  "9020": {
+    "description": "Insertion eines Implantats zum temporären Verbleib, auch orthodontisches Implantat",
+    "points": 515
+  },
+  "9040": {
+    "description": "Freilegen eines Implantats, und Einfügen eines oder mehrerer Aufbauelemente (z. B. eines Gingivaformers) bei einem zweiphasigen Implantatsystem",
+    "points": 626
+  },
+  "9050": {
+    "description": "Entfernen und Wiedereinsetzen sowie Auswechseln eines oder mehrerer Aufbauelemente bei einem zweiphasigen Implantatsystem während der rekonstruktiven Phase",
+    "points": 313
+  },
+  "9060": {
+    "description": "Auswechseln von Aufbauelementen (Sekundärteilen) im Reparaturfall",
+    "points": 313
+  },
+  "9090": {
+    "description": "Knochengewinnung (z. B. Knochenkollektor oder Knochenschaber), Knochenaufbereitung und -implantation, auch zur Weichteilunterfütterung",
+    "points": 400
+  },
+  "9100": {
+    "description": "Aufbau des Alveolarfortsatzes durch Augmentation ohne zusätzliche Stabilisierungsmaßnahmen, je Kieferhälfte oder Frontzahnbereich",
+    "points": 2694
+  },
+  "9110": {
+    "description": "Geschlossene Sinusbodenelevation vom Kieferkamm aus (interner Sinuslift)",
+    "points": 1500
+  },
+  "9120": {
+    "description": "Sinusbodenelevation durch externe Knochenfensterung (externer Sinuslift), je Kieferhälfte",
+    "points": 3000
+  },
+  "9130": {
+    "description": "Spaltung und Spreizung von Knochensegmenten (Bone Splitting), gegebenenfalls mit Auffüllung der Spalträume mittels Knochen oder Knochenersatzmaterial, gegebenenfalls einschließlich zusätzlicher Osteosynthesemaßnahmen, gegebenenfalls einschließlich Einbringung resorbierbarer oder nicht resorbierbarer Barrieren und deren Fixierung je Kieferhälfte oder Frontzahnbereich, oder vertikale Distraktion des Alveolarfortsatzes einschließlich Fixierung, je Kieferhälfte oder Frontzahnbereich",
+    "points": 1540
+  },
+  "9140": {
+    "description": "Intraorale Entnahme von Knochen außerhalb des Aufbaugebietes gegebenenfalls einschließlich Aufbereitung des Knochenmaterials und/oder der Aufnahmeregion, einschließlich der notwendigen Versorgung der Entnahmestelle, je Kieferhälfte oder Frontzahnbereich",
+    "points": 650
+  },
+  "9150": {
+    "description": "Fixation oder Stabilisierung des Augmentates durch Osteosynthesemaßnahmen (z. B. Schrauben- oder Plattenosteosynthese oder Titannetze), zusätzlich zu der Leistung nach der Nummer 9100, je Kieferhälfte oder Frontzahnbereich",
+    "points": 675
+  },
+  "9160": {
+    "description": "Entfernung unter der Schleimhaut liegender Materialien (z. B. Barrieren – einschließlich Fixierung –, Osteosynthesematerial), je Kieferhälfte oder Frontzahnbereich",
+    "points": 330
+  },
+  "9170": {
+    "description": "Entfernung im Knochen liegender Materialien durch Osteotomie (z. B. Osteosynthesematerial, Knochenschrauben) oder Entfernung eines subperiostalen Gerüstimplantats, je Kieferhälfte oder Frontzahnbereich",
+    "points": 500
+  },
+  "0500": {
+    "description": "Zuschlag bei nichtstationärer Durchführung von zahnärztlich-chirurgischen Leistungen, die mit Punktzahlen von 250 bis 499 Punkten bewertet sind, oder zu den Leistungen nach den Nummern 4090 oder 4130",
+    "points": 400
+  },
+  "0510": {
+    "description": "Zuschlag bei nichtstationärer Durchführung von zahnärztlich-chirurgischen Leistungen, die mit Punktzahlen von 500 bis 799 Punkten bewertet sind",
+    "points": 750
+  },
+  "0520": {
+    "description": "Zuschlag bei nichtstationärer Durchführung von zahnärztlich-chirurgischen Leistungen, die mit Punktzahlen von 800 bis 1199 Punkten bewertet sind",
+    "points": 1300
+  },
+  "0530": {
+    "description": "Zuschlag bei nichtstationärer Durchführung von zahnärztlich-chirurgischen Leistungen, die mit Punktzahlen von 1200 und mehr Punkten bewertet sind",
+    "points": 2200
+  }
+}

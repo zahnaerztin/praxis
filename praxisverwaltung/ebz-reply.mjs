@@ -1,0 +1,254 @@
+import { SaxesParser } from './vendor/xml/saxes.cjs';
+import { Problem,check,day,decimal,one } from './domain.mjs';
+
+export const ebzUploadLimit = 256 * 1024;
+export function ebzMessageId(value) {
+  check(typeof value === 'string' && value.trim().length <= 998,'Die KIM-Message-ID ist ungültig oder zu lang.');
+  const trimmed = value.trim();
+  const key = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1,-1) : trimmed;
+  check(/^[\x21-\x7e]+$/.test(key) && /^[^@<>]+@[^@<>]+$/.test(key),'Geben Sie die KIM-Message-ID im Format Kennung@Server ein.');
+  return key;
+}
+const rootNamespace = 'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0';
+const xmlns = 'http://www.w3.org/2000/xmlns/';
+const xsi = 'http://www.w3.org/2001/XMLSchema-instance';
+const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP)[A-Za-z0-9]{15}$/;
+const amountPattern = /^(?:0|[1-9]\d{0,4}),\d{2}$/;
+const reasons = ['01','02','03','04','05','06','07','10','11','12','13','14','15'];
+const failureCodes = [
+  '01000','01001','01004','01007','01008','01009','01201','01202','01307','01309','01310','01311','01313',
+  '1Z001','1Z003','1Z004','1Z005','20001','2Z001','2Z002','2Z003','3Z004','3Z011','99998','99999',
+];
+
+function parseXml(bytes,elementLimit=700) {
+  check(bytes.length && bytes.length <= ebzUploadLimit,'Die EBZ-Datei muss XML-Daten enthalten und darf höchstens 256 KiB groß sein.');
+  check(!(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf),'EBZ-Dateien benötigen UTF-8 ohne BOM.');
+  let document;
+  try { document = new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
+  catch { throw new Problem(400,'Die EBZ-Datei ist kein gültiges UTF-8.'); }
+
+  let root = null;
+  let elements = 0;
+  const stack = [];
+  const parser = new SaxesParser({ xmlns:true });
+  parser.on('error',() => { throw new Problem(400,'Die EBZ-Datei enthält ungültiges XML.'); });
+  parser.on('doctype',() => { throw new Problem(400,'Dokumenttypdeklarationen sind in EBZ-Dateien unzulässig.'); });
+  parser.on('processinginstruction',() => { throw new Problem(400,'Die EBZ-Datei enthält eine unzulässige XML-Verarbeitungsanweisung.'); });
+  parser.on('xmldecl',declaration => {
+    check(declaration.version === '1.0' && (!declaration.encoding || declaration.encoding.toUpperCase() === 'UTF-8'),
+      'Für EBZ ist XML 1.0 mit UTF-8 erforderlich.');
+  });
+  parser.on('opentag',tag => {
+    elements++;
+    check(elements <= elementLimit && stack.length < 10,'Die EBZ-Datei überschreitet die zulässige XML-Struktur.');
+    const node = { local:tag.local, uri:tag.uri, attributes:Object.values(tag.attributes).filter(a => a.uri !== xmlns), children:[], text:'' };
+    if (stack.length) stack.at(-1).children.push(node);
+    else root = node;
+    stack.push(node);
+  });
+  const addText = text => { if (stack.length) stack.at(-1).text += text; };
+  parser.on('text',addText);
+  parser.on('cdata',addText);
+  parser.on('closetag',() => stack.pop());
+  parser.write(document).close();
+  check(root?.local === 'Nutzdaten' && root.uri === rootNamespace,'Der XML-Wurzelknoten gehört nicht zu einem EBZ-Datensatz.');
+  check(!root.text.trim() && root.children.length === 1,'Die EBZ-Datei muss genau eine Nachricht enthalten.');
+  return root;
+}
+
+function heading(root) {
+  const values = {};
+  const recognized = ['ik_krankenkasse','erstellungsdatum','erstellungszeit','verfahrenskennzeichen','logische_version','nachrichtentyp',
+    'aktenzeichen_softwarehersteller','softwarename_und_version'];
+  for (const attr of root.attributes) {
+    if (attr.uri === xsi && attr.local === 'schemaLocation') continue;
+    check(attr.uri === '' && recognized.includes(attr.local),'Der EBZ-Dateikopf enthält ein unbekanntes Attribut.');
+    values[attr.local] = attr.value;
+  }
+  check(values.verfahrenskennzeichen === 'TEBZ0','Es lassen sich ausschließlich gekennzeichnete EBZ-Testdaten einlesen.');
+  if (values.aktenzeichen_softwarehersteller !== undefined) {
+    check(values.aktenzeichen_softwarehersteller.length === 3,'Das Herstelleraktenzeichen muss drei Zeichen lang sein.');
+  }
+  if (values.softwarename_und_version !== undefined) text(values.softwarename_und_version,600,'Softwarename und Version');
+  const schema = one(values.logische_version,['2.1.0','3.0.0'],'Logische EBZ-Version');
+  const payerId = pattern(values.ik_krankenkasse,schema === '3.0.0' ? /^(?:10|95)\d{7}$/ : /^10\d{7}$/,'Institutionskennzeichen');
+  return {
+    schema,payerId,type:values.nachrichtentyp,date:date(values.erstellungsdatum,'Erstellungsdatum'),
+    time:pattern(values.erstellungszeit,/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/,'Erstellungszeit'),
+  };
+}
+
+function pattern(value,expression,description) {
+  check(typeof value === 'string' && expression.test(value),description + ' hat ein ungültiges Format.');
+  return value;
+}
+function date(value,label) {
+  pattern(value,/^(?:19|2\d)\d{6}$/,label);
+  return day(value.slice(0,4) + '-' + value.slice(4,6) + '-' + value.slice(6),label);
+}
+function text(value,limit,description) {
+  check(value.length >= 1 && value.length <= limit,description + ' hat eine ungültige Länge.');
+  return value;
+}
+function amount(value,label) {
+  return decimal(pattern(value,amountPattern,label),label,1,9999999);
+}
+function identity(node,name,namespace) {
+  check(node?.local === name && node.uri === namespace,'Die EBZ-Struktur enthält ein unerwartetes Element. Erwartet: ' + name + '.');
+}
+function elementText(node) {
+  check(!node.children.length && !node.attributes.length,'Ein einfacher EBZ-Wert enthält unerwartete Elemente oder Attribute.');
+  return node.text;
+}
+
+function fields(node,namespace,rules) {
+  check(!node.attributes.length && !node.text.trim(),'Eine EBZ-Feldgruppe enthält unerwarteten Text oder Attribute.');
+  let index = 0;
+  const result = {};
+  for (const [name,min,max,parse] of rules) {
+    const values = [];
+    while (index < node.children.length && node.children[index].local === name && values.length < max) {
+      const current = node.children[index++];
+      identity(current,name,namespace);
+      values.push(parse(current));
+    }
+    check(values.length >= min,'In der EBZ-Datei fehlt das Feld „' + name + '“.');
+    result[name] = max === 1 ? values[0] : values;
+  }
+  check(index === node.children.length,'Unerwartetes oder wiederholtes EBZ-Element: ' + node.children[index]?.local + '.');
+  return result;
+}
+const scalar = (name,parse,min = 1) => [name,min,1,node => parse(elementText(node))];
+
+function answer(node,metadata) {
+  const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0';
+  const dateRule = name => scalar(name,v => date(v,name),name === 'Endedatum' ? 0 : 1);
+  const processing = ['10','22','23','24','26'];
+  const data = fields(node,namespace,[
+    scalar('Verarbeitungskennzeichen',v => one(v,processing,'Verarbeitungskennzeichen des Antrags')),
+    scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antragsnummer für PAR, UPT oder Zahnersatz')),
+    scalar('Antwortkennzeichen',v => one(v,['0','1','2'],'Antwortkennzeichen')),
+    ['Begruendungen',0,1,group => fields(group,namespace,[
+      ['Begruendung',1,5,item => one(elementText(item),reasons,'Begründungsschlüssel')],
+      scalar('Erlaeuterung',v => text(v,600,'Erläuterung'),0),
+    ])],
+    dateRule('Datum_der_Entscheidung'),dateRule('Endedatum'),
+    ['Angaben_zur_Bewilligung_von_Zahnersatz',0,1,group => fields(group,namespace,[
+      scalar('Zuschusshoehe',v => pattern(v,metadata.schema === '3.0.0' ? /^[0-6]$/ : /^[0-3]$/,'Zuschussschlüssel')),
+      scalar('Haertefall',v => one(v,['1'],'Härtefallkennzeichen'),0),
+      ['Festzuschuesse',1,1,subsidies => fields(subsidies,namespace,[
+        ['Befund_fuer_Festzuschuss',1,99,item => fields(item,namespace,[
+          scalar('Befundnummer',v => pattern(v,/^[1-7]\.(?:[0-9]|1[0-9])(?:\.1)?$/,'Befundnummer')),
+          scalar('Anzahl',v => Number(pattern(v,/^[1-9]\d?$/,'Anzahl'))),
+          scalar('Festzuschussbetrag',v => amount(v,'Festzuschussbetrag')),
+        ])],
+        scalar('Summe_Festzuschussbetraege',v => amount(v,'Summe der Festzuschussbeträge')),
+      ])],
+    ])],
+  ]);
+  const code = data.Verarbeitungskennzeichen;
+  const decision = data.Antwortkennzeichen;
+  const details = data.Begruendungen;
+  const grant = data.Angaben_zur_Bewilligung_von_Zahnersatz;
+  const isZer = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'ZE';
+  check(isZer || (!grant && code !== '24'),'Die Rückmeldung enthält für diesen Antrag unzulässige Angaben zur Zahnersatzbewilligung.');
+  const limited = ['22','23','26'].includes(code);
+  const ended = data.Endedatum || '';
+  const decided = data.Datum_der_Entscheidung;
+  check(decided <= metadata.date,'Das Datum der Entscheidung liegt nach dem Erstellungsdatum der Testdatei.');
+  check(decision !== '2' || code === '10','Die Meldung fehlender Versicherung passt nicht zum Verarbeitungskennzeichen.');
+  check(code !== '24' || decision === '1','Eine Änderung der Genehmigung benötigt das Antwortkennzeichen „genehmigt“.');
+  check(!(ended && grant) && (!ended || limited),'Endedatum und Bewilligungsdaten passen nicht zum Verarbeitungskennzeichen.');
+  check(!grant || (['10','24'].includes(code) && decision === '1'),'Bewilligungsdaten passen nicht zur Testentscheidung.');
+  if (code === '10' && decision === '0') check(details,'Für die Ablehnung fehlt die Begründung.');
+  if (details) check(new Set(details.Begruendung).size === details.Begruendung.length,'Ein Begründungsschlüssel darf nur einmal übermittelt werden.');
+  if (details?.Begruendung.some(reason => ['01','13','15'].includes(reason))) check(details.Erlaeuterung,'Zu diesem Begründungsschlüssel fehlt die Erläuterung.');
+  let subsidy = null;
+  if (grant) {
+    const items = grant.Festzuschuesse.Befund_fuer_Festzuschuss.map(item => ({
+      number:item.Befundnummer,count:item.Anzahl,amount:item.Festzuschussbetrag,
+    }));
+    const total = grant.Festzuschuesse.Summe_Festzuschussbetraege;
+    check(items.reduce((sum,item) => sum + item.amount,0) === total,'Die Summe der Festzuschussbeträge stimmt nicht mit den Einzelbeträgen überein.');
+    check((grant.Zuschusshoehe === '3') === (grant.Haertefall === '1'),'Zuschussschlüssel und Härtefallkennzeichen widersprechen einander.');
+    subsidy = { key:grant.Zuschusshoehe,hardship:grant.Haertefall === '1',items,total };
+  }
+  return {
+    orderNumber:data.Antragsnummer_Mitteilungsnummer,code,decision,decided,ended,subsidy,
+    reasons:details?.Begruendung || [], explanation:details?.Erlaeuterung || '',
+    outcome:limited ? 'Genehmigung beendet' : code === '24' ? 'Genehmigung geändert' : decision === '2' ? 'Fehlende Versicherung' : decision === '1' ? 'Genehmigt' : 'Abgelehnt',
+  };
+}
+
+function failure(node) {
+  const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-FEH/2.0';
+  const data = fields(node,namespace,[
+    scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antragsnummer für PAR, UPT oder Zahnersatz'),0),
+    scalar('MessageID',v => text(v,998,'KIM-Message-ID')),
+    ['Fehler',1,1,group => fields(group,namespace,[
+      ['Fehlerinformation',1,99,item => fields(item,namespace,[
+        scalar('Fehlernummer',v => one(v,failureCodes,'EBZ-Fehlernummer')),
+        scalar('Fehlertext',v => text(v,600,'Fehlertext'),0),
+        scalar('XPath',v => text(v,600,'XPath'),0),
+      ])],
+    ])],
+  ]);
+  const errors = data.Fehler.Fehlerinformation.map(item => {
+    check(item.Fehlernummer !== '99998' || item.Fehlertext,'Für den Fehler 99998 fehlt der Fehlertext.');
+    return {code:item.Fehlernummer,text:item.Fehlertext || '',path:item.XPath || ''};
+  });
+  return {orderNumber:data.Antragsnummer_Mitteilungsnummer || null,messageId:data.MessageID,errors,outcome:'Technischer Fehler'};
+}
+
+export function readEbzTestReply(bytes) {
+  const root = parseXml(bytes);
+  const metadata = heading(root);
+  const type = one(metadata.type,['ANW','FEH'],'Nachrichtentyp der EBZ-Rückmeldung');
+  const node = root.children[0];
+  identity(node,type === 'ANW' ? 'Antwort' : 'Fehlernachricht',rootNamespace);
+  const reply = type === 'ANW' ? answer(node,metadata) : failure(node);
+  return {...metadata,...reply};
+}
+
+export function readEbzTestExportHeader(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(['ZER','PAR','UPT','MIT'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
+  if (header.type === 'MIT') {
+    const notice = root.children[0];
+    identity(notice,'Mitteilung',rootNamespace);
+    const issue = notice.children.find(node => node.local === 'Ausstellungsdatum');
+    identity(issue,'Ausstellungsdatum','http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-MIT/3.0');
+    return {...header,issued:date(elementText(issue),'Ausstellungsdatum')};
+  }
+  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
+  const application = root.children[0];
+  identity(application,'Antrag',rootNamespace);
+  const group = application.children.find(node => node.local === 'Leistung');
+  identity(group,'Leistung',antNamespace);
+  const payload = group.children[0];
+  identity(payload,header.type,antNamespace);
+  const issue = payload.children.find(node => node.local === 'Ausstellungsdatum');
+  const version = header.type === 'PAR' ? (header.schema === '3.0.0' ? '4.0' : '3.0') : '2.0';
+  identity(issue,'Ausstellungsdatum','http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + header.type + '/' + version);
+  return {...header,issued:date(elementText(issue),'Ausstellungsdatum')};
+}
+
+export function readEbzHkpParties(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'ZER','Die Verlängerung benötigt einen ursprünglichen Zahnersatz-Testantrag.');
+  const [application] = root.children;
+  identity(application,'Antrag',rootNamespace);
+  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
+  const baseNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-basis/' + (header.schema === '3.0.0' ? '3.0' : '2.1');
+  const party = name => {
+    const node = application.children.find(child => child.local === name);
+    identity(node,name,antNamespace);
+    return Object.fromEntries(node.children.map(child => {
+      check(child.uri === baseNamespace,'Eine Stammangabe im ursprünglichen Testantrag hat den falschen Namensraum.');
+      return [child.local,elementText(child)];
+    }));
+  };
+  return {payerId:header.payerId,insured:party('Versicherter'),provider:party('Zahnarzt')};
+}

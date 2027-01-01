@@ -1,0 +1,45 @@
+services:
+  praxiszimmer:
+    environment:
+      PRAXIS_BACKUP_STATUS_FILE: /var/lib/praxis-backup-status/status.json
+    volumes:
+      - backup_status:/var/lib/praxis-backup-status:ro
+  backup:
+    build:
+      context: .
+      dockerfile: backup.Dockerfile
+    depends_on:
+      praxiszimmer:
+        condition: service_healthy
+    network_mode: none
+    environment:
+      PRAXIS_DB: /app/data/test.sqlite
+      PRAXIS_BACKUP_DESTINATION: /archives
+      PRAXIS_BACKUP_RECIPIENTS_FILE: /run/praxis-backup/recipients.txt
+      PRAXIS_BACKUP_STATUS_FILE: /var/lib/praxis-backup-status/status.json
+      PRAXIS_BACKUP_AT: "${PRAXIS_BACKUP_AT:-03:30}"
+    volumes:
+      - praxis_data:/app/data:ro
+      - backup_status:/var/lib/praxis-backup-status
+      - type: bind
+        source: "${PRAXIS_BACKUP_DESTINATION:?Absoluten Pfad zum Sicherungsmedium setzen}"
+        target: /archives
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${PRAXIS_BACKUP_RECIPIENTS_FILE:?Absoluten Pfad zur oeffentlichen Empfaengerdatei setzen}"
+        target: /run/praxis-backup/recipients.txt
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - "/tmp:size=${PRAXIS_BACKUP_TEMP_SIZE:-1073741824},mode=1777,noexec,nosuid,nodev"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  backup_status:

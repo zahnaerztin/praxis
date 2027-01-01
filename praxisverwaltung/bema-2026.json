@@ -1,0 +1,1671 @@
+{
+  "source": "https://www.kzbv.de/wp-content/uploads/KZBV_BEMA_Kurzfassung_2026-01-01.pdf",
+  "edition": "2026-01-01",
+  "sha256": "f4c2b35ffcb06678b9b1e76e1f57afb25964afe2e2a8895b1b7ffb2b625bfa24",
+  "entries": [
+    {
+      "part": 1,
+      "code": "Ä1",
+      "points": 9,
+      "short": "Ber",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "01",
+      "points": 18,
+      "short": "U",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "01k",
+      "points": 28,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "02",
+      "points": 20,
+      "short": "Ohn",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "03",
+      "points": 15,
+      "short": "Zu",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "04",
+      "points": 12,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "05",
+      "points": 20,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä161",
+      "points": 15,
+      "short": "Inz1",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä925a",
+      "points": 12,
+      "short": "Rö2",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä925b",
+      "points": 19,
+      "short": "Rö5",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä925c",
+      "points": 27,
+      "short": "Rö8",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä925d",
+      "points": 34,
+      "short": "Stat",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä928",
+      "points": 30,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä934a",
+      "points": 19,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä934b",
+      "points": 30,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä934c",
+      "points": 36,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä935a",
+      "points": 21,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä935b",
+      "points": 25,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä935c",
+      "points": 31,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "Ä935d",
+      "points": 36,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "8",
+      "points": 6,
+      "short": "ViPr",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "10",
+      "points": 6,
+      "short": "üZ",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "11",
+      "points": 19,
+      "short": "pV",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "12",
+      "points": 10,
+      "short": "bMF",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "13a",
+      "points": 33,
+      "short": "F1",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "13b",
+      "points": 41,
+      "short": "F2",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "13c",
+      "points": 53,
+      "short": "F3",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "13d",
+      "points": 63,
+      "short": "F4",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "14",
+      "points": 50,
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "16",
+      "points": 20,
+      "short": "St",
+      "page": 1
+    },
+    {
+      "part": 1,
+      "code": "23",
+      "points": 17,
+      "short": "Ekr",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "25",
+      "points": 6,
+      "short": "Cp",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "26",
+      "points": 6,
+      "short": "P",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "27",
+      "points": 29,
+      "short": "Pulp",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "28",
+      "points": 18,
+      "short": "VitE",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "29",
+      "points": 11,
+      "short": "Dev",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "31",
+      "points": 11,
+      "short": "Trep1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "32",
+      "points": 29,
+      "short": "WK",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "34",
+      "points": 15,
+      "short": "Med",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "35",
+      "points": 17,
+      "short": "WF",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "36",
+      "points": 15,
+      "short": "Nbl1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "37",
+      "points": 29,
+      "short": "Nbl2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "38",
+      "points": 10,
+      "short": "N",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "40",
+      "points": 8,
+      "short": "I",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "41a",
+      "points": 12,
+      "short": "L1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "41b",
+      "points": 16,
+      "short": "L2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "43",
+      "points": 10,
+      "short": "X1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "44",
+      "points": 15,
+      "short": "X2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "45",
+      "points": 40,
+      "short": "X3",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "46",
+      "points": 21,
+      "short": "XN",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "47a",
+      "points": 58,
+      "short": "Ost1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "47b",
+      "points": 72,
+      "short": "Hem",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "48",
+      "points": 78,
+      "short": "Ost2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "49",
+      "points": 10,
+      "short": "Exz1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "50",
+      "points": 37,
+      "short": "Exz2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "51a",
+      "points": 80,
+      "short": "Pla1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "51b",
+      "points": 40,
+      "short": "Pla0",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "52",
+      "points": 24,
+      "short": "Trep2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "53",
+      "points": 72,
+      "short": "Ost3",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "54a",
+      "points": 72,
+      "short": "WR1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "54b",
+      "points": 96,
+      "short": "WR2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "54c",
+      "points": 48,
+      "short": "WR3",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "55",
+      "points": 72,
+      "short": "RI",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "56a",
+      "points": 120,
+      "short": "Zy1",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "56b",
+      "points": 72,
+      "short": "Zy2",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "56c",
+      "points": 48,
+      "short": "Zy3",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "56d",
+      "points": 48,
+      "short": "Zy4",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "57",
+      "points": 48,
+      "short": "SMS",
+      "page": 2
+    },
+    {
+      "part": 1,
+      "code": "58",
+      "points": 48,
+      "short": "KnR",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "59",
+      "points": 120,
+      "short": "Pla2",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "60",
+      "points": 80,
+      "short": "Pla3",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "61",
+      "points": 72,
+      "short": "Dia",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "62",
+      "points": 36,
+      "short": "Alv",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "63",
+      "points": 80,
+      "short": "FI",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "105",
+      "points": 8,
+      "short": "Mu",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "106",
+      "points": 10,
+      "short": "sK",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "107",
+      "points": 16,
+      "short": "Zst",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "107a",
+      "points": 16,
+      "short": "PBZst",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "151",
+      "points": 38,
+      "short": "Bs1",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "152a",
+      "points": 34,
+      "short": "Bs2a",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "152b",
+      "points": 26,
+      "short": "Bs2b",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "153a",
+      "points": 30,
+      "short": "Bs3a",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "153b",
+      "points": 26,
+      "short": "Bs3b",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "154",
+      "points": 30,
+      "short": "Bs4",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "155",
+      "points": 26,
+      "short": "Bs5",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "161a",
+      "points": 18,
+      "short": "ZBs1a",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "161b",
+      "points": 29,
+      "short": "ZBs1b",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "161c",
+      "points": 50,
+      "short": "ZBs1c",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "161d",
+      "points": 38,
+      "short": "ZBs1d",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "161e",
+      "points": 67,
+      "short": "ZBs1e",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "161f",
+      "points": 88,
+      "short": "ZBs1f",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "162a",
+      "points": 9,
+      "short": "ZBs2a",
+      "page": 3
+    },
+    {
+      "part": 1,
+      "code": "162b",
+      "points": 15,
+      "short": "ZBs2b",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "162c",
+      "points": 25,
+      "short": "ZBs2c",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "162d",
+      "points": 19,
+      "short": "ZBs2d",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "162e",
+      "points": 34,
+      "short": "ZBs2e",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "162f",
+      "points": 44,
+      "short": "ZBs2f",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "165",
+      "points": 14,
+      "short": "ZKi",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "171a",
+      "points": 37,
+      "short": "PBA1a",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "171b",
+      "points": 30,
+      "short": "PBA1b",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "172a",
+      "points": 40,
+      "short": "SP1a",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "172b",
+      "points": 32,
+      "short": "SP1b",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "173a",
+      "points": 32,
+      "short": "ZBs3a",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "173b",
+      "points": 24,
+      "short": "ZBs3b",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "174a",
+      "points": 20,
+      "short": "PBa",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "174b",
+      "points": 26,
+      "short": "PBb",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "181a",
+      "points": 14,
+      "short": "Ksla",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "181b",
+      "points": 16,
+      "short": "Kslb",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "182a",
+      "points": 14,
+      "short": "KslKa",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "182b",
+      "points": 16,
+      "short": "KslKb",
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "VS",
+      "points": 16,
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "VFKa",
+      "points": 12,
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "VFKb",
+      "points": 6,
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "TZ",
+      "points": 16,
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "eMP",
+      "points": 3,
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "NFD",
+      "points": 6,
+      "page": 4
+    },
+    {
+      "part": 1,
+      "code": "ePA1",
+      "points": 4,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "ePA2",
+      "points": 2,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "IP1",
+      "points": 20,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "IP2",
+      "points": 17,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "IP4",
+      "points": 12,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "IP5",
+      "points": 16,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "FU1",
+      "points": 28,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "FUPr",
+      "points": 10,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "FU2",
+      "points": 26,
+      "page": 5
+    },
+    {
+      "part": 1,
+      "code": "FLA",
+      "points": 14,
+      "page": 5
+    },
+    {
+      "part": 2,
+      "code": "2",
+      "points": 20,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "7a",
+      "points": 19,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "7b",
+      "points": 19,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K1",
+      "points": 106,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K2",
+      "points": 45,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K3",
+      "points": 61,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K4",
+      "points": 11,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K6",
+      "points": 30,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K7",
+      "points": 6,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K8",
+      "points": 12,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "K9",
+      "points": 35,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP1",
+      "points": 27,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP2",
+      "points": 49,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP3",
+      "points": 223,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP4",
+      "points": 10,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP5a",
+      "points": 8,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP5b",
+      "points": 12,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP5c",
+      "points": 35,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP6a",
+      "points": 25,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP6b",
+      "points": 42,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP6c",
+      "points": 37,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP6d",
+      "points": 19,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "UP6e",
+      "points": 19,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "101a",
+      "points": 80,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "101b",
+      "points": 120,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "102",
+      "points": 240,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "103a",
+      "points": 160,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "103b",
+      "points": 80,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "103c",
+      "points": 300,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "104a",
+      "points": 300,
+      "page": 6
+    },
+    {
+      "part": 2,
+      "code": "104b",
+      "points": 500,
+      "page": 6
+    },
+    {
+      "part": 3,
+      "code": "5",
+      "points": 95,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "116",
+      "points": 15,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "117",
+      "points": 35,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "118",
+      "points": 29,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "119a",
+      "points": 132,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "119b",
+      "points": 204,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "119c",
+      "points": 276,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "119d",
+      "points": 336,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "120a",
+      "points": 204,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "120b",
+      "points": 228,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "120c",
+      "points": 276,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "120d",
+      "points": 336,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "121",
+      "points": 17,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "122a",
+      "points": 21,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "122b",
+      "points": 43,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "122c",
+      "points": 27,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "123a",
+      "points": 40,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "123b",
+      "points": 14,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "124",
+      "points": 16,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "125",
+      "points": 30,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "126a",
+      "points": 18,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "126b",
+      "points": 42,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "126c",
+      "points": 30,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "126d",
+      "points": 6,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "127a",
+      "points": 25,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "127b",
+      "points": 7,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "128a",
+      "points": 32,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "128b",
+      "points": 40,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "128c",
+      "points": 9,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "129",
+      "points": 24,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "130",
+      "points": 72,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "131a",
+      "points": 50,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "131b",
+      "points": 50,
+      "page": 7
+    },
+    {
+      "part": 3,
+      "code": "131c",
+      "points": 50,
+      "page": 7
+    },
+    {
+      "part": 4,
+      "code": "4",
+      "points": 44,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "ATG",
+      "points": 28,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "MHU",
+      "points": 45,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "AITa",
+      "points": 14,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "AITb",
+      "points": 26,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "BEVa",
+      "points": 32,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "BEVb",
+      "points": 32,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "CPTa",
+      "points": 22,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "CPTb",
+      "points": 34,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "UPTa",
+      "points": 18,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "UPTb",
+      "points": 24,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "UPTc",
+      "points": 3,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "UPTd",
+      "points": 15,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "UPTe",
+      "points": 5,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "UPTf",
+      "points": 12,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "UPTg",
+      "points": 32,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "108",
+      "points": 6,
+      "page": 8
+    },
+    {
+      "part": 4,
+      "code": "111",
+      "points": 10,
+      "page": 8
+    },
+    {
+      "part": 5,
+      "code": "18a",
+      "points": 50,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "18b",
+      "points": 80,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "19",
+      "points": 19,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "20a",
+      "points": 148,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "20b",
+      "points": 158,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "20c",
+      "points": 187,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "21",
+      "points": 28,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "22",
+      "points": null,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "24a",
+      "points": 25,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "24b",
+      "points": 43,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "24c",
+      "points": 7,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "89",
+      "points": 16,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "90",
+      "points": 154,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "91a",
+      "points": 118,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "91b",
+      "points": 128,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "91c",
+      "points": 136,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "91d",
+      "points": 190,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "91e",
+      "points": 43,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "92",
+      "points": 62,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "93a",
+      "points": 240,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "93b",
+      "points": 335,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "94a",
+      "points": null,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "94b",
+      "points": null,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "95a",
+      "points": 34,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "95b",
+      "points": 50,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "95c",
+      "points": 36,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "95d",
+      "points": 18,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "95e",
+      "points": 61,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "95f",
+      "points": 85,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "96a",
+      "points": 57,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "96b",
+      "points": 83,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "96c",
+      "points": 115,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "97a",
+      "points": 250,
+      "page": 9
+    },
+    {
+      "part": 5,
+      "code": "97b",
+      "points": 290,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98a",
+      "points": 29,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98b",
+      "points": 57,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98c",
+      "points": 76,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98d",
+      "points": 23,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98e",
+      "points": 16,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98f",
+      "points": 22,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98g",
+      "points": 44,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98h/1",
+      "points": 29,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "98h/2",
+      "points": 50,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "99a",
+      "points": 19,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "99b",
+      "points": null,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "99c",
+      "points": null,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "100a",
+      "points": 30,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "100b",
+      "points": 50,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "100c",
+      "points": 44,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "100d",
+      "points": 55,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "100e",
+      "points": 81,
+      "page": 10
+    },
+    {
+      "part": 5,
+      "code": "100f",
+      "points": 81,
+      "page": 10
+    }
+  ]
+}

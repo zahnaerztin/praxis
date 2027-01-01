@@ -1,0 +1,112 @@
+import { check } from './domain.mjs';
+import { ebzMessageId } from './ebz-reply.mjs';
+
+export const ebzDsnLimit = 2 * 1024 * 1024;
+const actions = ['delivered','failed','delayed','relayed','expanded'];
+
+function messagePart(value) {
+  if (value.startsWith('\n')) return {headers:new Map(),body:value.slice(1)};
+  const end = value.indexOf('\n\n');
+  check(end > 0 && end <= 32 * 1024,'Der Zustellbericht enthält einen ungültigen E-Mail-Kopf.');
+  return {headers:headerFields(value.slice(0,end)),body:value.slice(end+2)};
+}
+
+function headerFields(block) {
+  const fields = new Map();
+  for (const line of block.replace(/\n[ \t]+/g,' ').split('\n')) {
+    const field = /^([!-9;-~]+):[ \t]*(.*)$/.exec(line);
+    check(field && field[2].length <= 4096 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(field[2]),
+      'Der Zustellbericht enthält ein ungültiges Kopf- oder Statusfeld.');
+    const name = field[1].toLowerCase();
+    const values = fields.get(name) || [];
+    values.push(field[2].trim());
+    fields.set(name,values);
+  }
+  return fields;
+}
+
+function single(fields,name,required=true) {
+  const values = fields.get(name) || [];
+  check(values.length <= 1 && (!required || Boolean(values[0])),'Im Zustellbericht fehlt ein eindeutiges Feld „' + name + '“.');
+  return values[0] || '';
+}
+
+function contentType(value) {
+  const type = /^\s*([^;\s]+)\s*/.exec(value);
+  check(type,'Der MIME-Typ des Zustellberichts ist ungültig.');
+  const parameters = new Map();
+  let rest = value.slice(type[0].length);
+  while (rest) {
+    const parameter = /^;\s*([\w-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s"]+))\s*/.exec(rest);
+    check(parameter,'Die MIME-Parameter des Zustellberichts sind ungültig.');
+    const name = parameter[1].toLowerCase();
+    check(!parameters.has(name),'Ein MIME-Parameter des Zustellberichts ist mehrdeutig.');
+    parameters.set(name,parameter[2]?.replace(/\\(.)/g,'$1') ?? parameter[3]);
+    rest = rest.slice(parameter[0].length);
+  }
+  return {type:type[1].toLowerCase(),parameters};
+}
+
+function deliveryPart(body,boundary) {
+  check(/^[A-Za-z0-9'()+_,.\/:=? -]{1,70}$/.test(boundary || '') && !boundary.endsWith(' '),
+    'Die MIME-Abschnitte des Zustellberichts haben keine gültige Trennzeile.');
+  const marker = '--' + boundary;
+  const parts = [];
+  let current = null;
+  let closed = false;
+  for (const line of body.split('\n')) {
+    const delimiter = line.startsWith(marker) ? line.trimEnd() : '';
+    if (delimiter === marker || delimiter === marker + '--') {
+      if (current) parts.push(current.join('\n'));
+      check(parts.length <= 3,'Der Zustellbericht enthält zu viele MIME-Abschnitte.');
+      if (delimiter === marker + '--') {
+        closed = true;
+        break;
+      }
+      current = [];
+    } else if (current) current.push(line);
+  }
+  check(closed && parts.length >= 2,'Der Zustellbericht enthält keinen vollständigen MIME-Bericht.');
+  const candidates = parts.map(messagePart).filter(part => contentType(single(part.headers,'content-type',false) || 'text/plain').type === 'message/delivery-status');
+  check(candidates.length === 1,'Die Datei muss genau einen maschinenlesbaren Zustellstatus enthalten.');
+  const [delivery] = candidates;
+  const transfer = single(delivery.headers,'content-transfer-encoding',false).toLowerCase();
+  check(!transfer || transfer === '7bit','Der maschinenlesbare Zustellstatus muss als 7-Bit-Klartext vorliegen.');
+  return delivery.body;
+}
+
+function typedField(fields,name,required=true) {
+  const raw = single(fields,name,required);
+  if (!raw && !required) return '';
+  check(/^[A-Za-z0-9-]+;[ \t]*\S[^\x00-\x1f\x7f]*$/.test(raw),'Ein Zustellstatusfeld hat ein ungültiges Format.');
+  return raw;
+}
+
+export function readEbzTestDsn(bytes) {
+  check(bytes.length && bytes.length <= ebzDsnLimit,'Wählen Sie einen EML-Zustellbericht bis 2 MiB.');
+  const {headers,body} = messagePart(bytes.toString('latin1').replace(/\r\n/g,'\n'));
+  const {type,parameters} = contentType(single(headers,'content-type'));
+  check(type === 'multipart/report' && parameters.get('report-type')?.toLowerCase() === 'delivery-status',
+    'Die EML-Datei ist kein technischer Zustellbericht (DSN).');
+  const inReplyTo = ebzMessageId(single(headers,'in-reply-to'));
+  const noticeId = single(headers,'message-id',false);
+  const rawDate = single(headers,'date');
+  const reported = Date.parse(rawDate);
+  check(/^(?:[A-Za-z]{3}, )?\d{1,2} [A-Za-z]{3} \d{4} \d\d:\d\d(?::\d\d)? (?:[+-]\d{4}|GMT|UT)(?: \([^()]*\))?$/.test(rawDate) && Number.isFinite(reported),
+    'Der Zustellbericht enthält kein eindeutiges Berichtsdatum mit Zeitzone.');
+  const machine = deliveryPart(body,parameters.get('boundary')).trim();
+  check(!/[^\x09\x0a\x20-\x7e]/.test(machine),'Der maschinenlesbare Zustellstatus enthält ungültige Zeichen.');
+  const [report,...blocks] = machine.split(/\n[ \t]*\n/);
+  check(blocks.length >= 1 && blocks.length <= 25,'Der Zustellbericht muss einen bis 25 Empfängerstatus enthalten.');
+  const reportingMta = typedField(headerFields(report),'reporting-mta');
+  const recipients = blocks.map(block => {
+    const fields = headerFields(block);
+    const recipient = typedField(fields,'final-recipient');
+    const action = single(fields,'action').toLowerCase();
+    const status = /^([245]\.\d{1,3}\.\d{1,3})(?:[ \t]*\([^()]*\))*$/.exec(single(fields,'status'))?.[1];
+    check(actions.includes(action) && status,'Ein Empfängerstatus enthält einen ungültigen Statuscode oder Aktionstyp.');
+    return {recipient,action,status,diagnostic:typedField(fields,'diagnostic-code',false)};
+  });
+  return {inReplyTo,messageId:noticeId ? ebzMessageId(noticeId) : null,reportedAt:new Date(reported).toISOString(),
+    reportingMta,recipients};
+}

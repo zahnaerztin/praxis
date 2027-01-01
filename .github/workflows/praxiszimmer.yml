@@ -1,0 +1,93 @@
+name: Praxiszimmer checks
+
+on:
+  pull_request:
+    paths:
+      - 'praxisverwaltung/**'
+      - '.github/workflows/praxiszimmer.yml'
+  push:
+    paths:
+      - 'praxisverwaltung/**'
+      - '.github/workflows/praxiszimmer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PRAXIS_SETUP_TOKEN: ci-praxiszimmer-local-only
+    defaults:
+      run:
+        working-directory: praxisverwaltung
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node lab-schema.mjs
+      - name: Install invoice PDF renderer
+        run: |
+          python3 -m venv "$RUNNER_TEMP/praxis-pdf"
+          "$RUNNER_TEMP/praxis-pdf/bin/python" -m pip install -r requirements-pdf.txt
+          printf 'PRAXIS_PDF_PYTHON=%s/praxis-pdf/bin/python\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install verified age release
+        run: |
+          mkdir -p "$RUNNER_TEMP/praxiszimmer-age"
+          curl --fail --silent --show-error --location https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz --output "$RUNNER_TEMP/praxiszimmer-age.tar.gz"
+          printf '%s  %s\n' '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd' "$RUNNER_TEMP/praxiszimmer-age.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/praxiszimmer-age.tar.gz" -C "$RUNNER_TEMP/praxiszimmer-age"
+          printf 'PRAXIS_AGE_BIN=%s/praxiszimmer-age/age/age\nPRAXIS_AGE_KEYGEN_BIN=%s/praxiszimmer-age/age/age-keygen\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: node --check public/app.js
+      - run: pwsh -NoProfile -File test/check-ebz.ps1
+      - name: Check PDF scanning through the Compose socket
+        run: |
+          docker compose up --build --wait --wait-timeout 240
+          docker compose exec -T praxiszimmer node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {execFileSync} from 'node:child_process';
+          import {scanPortalPdf} from './clamav.mjs';
+          import {pdfPython} from './invoice-pdf.mjs';
+          const pdf = execFileSync(pdfPython(),['-I','-B','-c',
+            'import sys; from reportlab.pdfgen import canvas; pdf=canvas.Canvas(sys.stdout.buffer); pdf.drawString(72, 700, "Synthetic CI document"); pdf.save()']);
+          const scan = await scanPortalPdf({path:process.env.PRAXIS_CLAMD_SOCKET},pdf);
+          assert.match(scan.engine,/^ClamAV /);
+          JS
+      - name: Verify the scheduled Compose backup with a separate recovery key
+        run: |
+          export PRAXIS_BACKUP_DESTINATION="$RUNNER_TEMP/praxiszimmer-archives"
+          export PRAXIS_BACKUP_RECIPIENTS_FILE="$RUNNER_TEMP/praxiszimmer-recipients.txt"
+          trap 'docker compose -f compose.yaml -f compose.backups.yaml logs --no-color backup' ERR
+          identity="$RUNNER_TEMP/praxiszimmer-recovery.key"
+          mkdir -p "$PRAXIS_BACKUP_DESTINATION"
+          sudo chown 1000:1000 "$PRAXIS_BACKUP_DESTINATION"
+          "$PRAXIS_AGE_KEYGEN_BIN" -o "$identity"
+          "$PRAXIS_AGE_KEYGEN_BIN" -y "$identity" > "$PRAXIS_BACKUP_RECIPIENTS_FILE"
+          docker compose -f compose.yaml -f compose.backups.yaml up --build --wait --wait-timeout 240
+          for attempt in $(seq 1 30); do
+            archive=$(find "$PRAXIS_BACKUP_DESTINATION" -maxdepth 1 -type f -name '*.sqlite.age' -print -quit)
+            if [ -n "$archive" ]; then break; fi
+            sleep 2
+          done
+          test -n "$archive"
+          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$archive" "$RUNNER_TEMP/verify.sqlite.age"
+          node backup.mjs verify "$RUNNER_TEMP/verify.sqlite.age" "$identity"
+          docker compose -f compose.yaml -f compose.backups.yaml exec -T praxiszimmer node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {backupMonitor} from './backup-scheduler.mjs';
+          let status;
+          for (let attempt=0;attempt<30;attempt++) {
+            status = await backupMonitor(process.env.PRAXIS_BACKUP_STATUS_FILE);
+            if (status.state === 'success') break;
+            await new Promise(resolve => setTimeout(resolve,2000));
+          }
+          assert.equal(status.state,'success');
+          assert.equal(status.validArchive,true);
+          JS
+      - if: failure()
+        run: docker compose logs --no-color

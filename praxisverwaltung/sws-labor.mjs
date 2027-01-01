@@ -1,4 +1,4 @@
-import {readLabInvoice,readLabInvoiceIdentity} from './lab-invoice.mjs';
+import {readLabInvoiceIdentity,verifyLabInvoiceIdentity} from './lab-invoice.mjs';
 
 export function swsLabReference(supplement) {
   const raw = supplement?.recordType === 'L003' ? supplement.fields?.[3] : '';
@@ -15,5 +15,5 @@ export function readSwsLabIdentity(bytes) {
 }
 
 export async function verifySwsLabInvoice(bytes) {
-  return archiveIdentity(await readLabInvoice(bytes));
+  return archiveIdentity(await verifyLabInvoiceIdentity(bytes));
 }

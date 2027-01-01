@@ -1,6 +1,6 @@
 import { SaxesParser } from './vendor/xml/saxes.cjs';
 import { Problem,check,day,field } from './domain.mjs';
-import { loadLabSchema } from './lab-schema.mjs';
+import { labSchemaVersions,loadLabSchemaVersion } from './lab-schema.mjs';
 
 export const labInvoiceLimit = 256 * 1024;
 const xmlns = 'http://www.w3.org/2000/xmlns/';
@@ -18,7 +18,7 @@ export function digitalLabOrderNumber(location,pseudonym,sector,plan,sequence) {
   return number + sum%10;
 }
 
-function parse(bytes) {
+function parse(bytes,versions) {
   check(bytes.length && bytes.length <= labInvoiceLimit,'Wählen Sie eine Labor-XML-Datei bis 256 KiB.');
   let xml;
   try { xml = new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
@@ -48,22 +48,23 @@ function parse(bytes) {
   parser.on('text',text);
   parser.on('cdata',text);
   parser.write(xml).close();
-  check(root?.name === 'Laborabrechnung' && root.attrs.Version === '4.5','Erwartet wird eine Laborabrechnung in Version 4.5.',422);
+  check(root?.name === 'Laborabrechnung' && versions.includes(root.attrs.Version),
+    'Erwartet wird eine Laborabrechnung in Version ' + versions.join(', ') + '.',422);
   return {xml,root};
 }
 
 let validationCount = 0;
-async function validate(xml) {
+async function validate(xml,version) {
   check(validationCount < 2,'Es laufen bereits Labor-XML-Prüfungen. Versuchen Sie es gleich erneut.',429);
   validationCount++;
   try {
-    const schema = await loadLabSchema();
+    const schema = await loadLabSchemaVersion(version);
     const {validateXML} = await import('xmllint-wasm');
     let result;
     try {
       result = await validateXML({xml,schema,modifyArguments:args => ['--nonet',...args]});
     } catch { throw new Problem(503,'Die lokale XML-Schema-Prüfung konnte nicht abgeschlossen werden.'); }
-    check(result.valid,'Die Labor-XML-Datei entspricht nicht dem offiziellen Schema 4.5.',422);
+    check(result.valid,'Die Labor-XML-Datei entspricht nicht dem offiziellen Schema ' + version + '.',422);
   } finally { validationCount--; }
 }
 
@@ -77,12 +78,18 @@ function labInvoiceIdentity(root) {
 }
 
 export function readLabInvoiceIdentity(bytes) {
-  return labInvoiceIdentity(parse(bytes).root);
+  return labInvoiceIdentity(parse(bytes,labSchemaVersions).root);
+}
+
+export async function verifyLabInvoiceIdentity(bytes) {
+  const {root,xml} = parse(bytes,labSchemaVersions);
+  await validate(xml,root.attrs.Version);
+  return labInvoiceIdentity(root);
 }
 
 export async function readLabInvoice(bytes) {
-  const {root,xml} = parse(bytes);
-  await validate(xml);
+  const {root,xml} = parse(bytes,['4.5']);
+  await validate(xml,root.attrs.Version);
   const [{attrs,children}] = root.children;
   const warnings = [];
   const groups = children.map(({attrs,children},index) => {

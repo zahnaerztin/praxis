@@ -6523,15 +6523,16 @@ function ebzRow(kind,row={}) {
   const [label,fields] = ebzRows[kind];
   return '<fieldset class="line-item"><legend>' + esc(label) + '</legend>' + grid(fields(row)) + button('Zeile entfernen','ebz-remove') + '</fieldset>';
 }
-function ebzSection(kind,rows,subsidyBasis) {
+function ebzSection(kind,rows,subsidyBasis,fixedFindings = false) {
   const entries = rows || (['teeth','findings'].includes(kind) ? [{}] : []);
+  const fixed = kind === 'findings' && fixedFindings;
   const guidance = {
     teeth:['Zahnbefunde','Für einen Erstantrag mindestens einen Zahn mit Befund oder Versorgung angeben. Bei einer Wiederherstellung kann das Zahnschema leer bleiben.'],
     findings:['Festzuschussbefunde','Mindestens einen Befund erfassen. Zähne als FDI-Nummern, Kiefer als OK oder UK angeben.'],
     bema:['BEMA-Leistungen','Bei einem BEMA-Honorar die zugehörigen Leistungen ergänzen.'],
     goz:['GOZ-Leistungen','Bei einem GOZ-Honorar die zugehörigen Leistungen ergänzen. Für die Formularvorschau wird der Betrag jeder Zeile benötigt.'],
   };
-  const estimate = kind === 'findings' ? '<details class="qm-review"><summary>Festzuschuss aus der Tabelle schätzen</summary>' +
+  const estimate = kind === 'findings' && !fixed ? '<details class="qm-review"><summary>Festzuschuss aus der Tabelle schätzen</summary>' +
     '<p>Die Rechenhilfe verwendet die erfassten Befundnummern, Mengen und die Bonus- oder Härtefallangabe. ' +
       'Die Auswahl und Kombination der Befunde prüft das Behandlungsteam. Die Krankenkasse bewilligt den Zuschuss.</p>' +
     grid(input('subsidyApprovalDate','Voraussichtliches Bewilligungsdatum',subsidyBasis?.approvalDate,'date')) +
@@ -6539,8 +6540,9 @@ function ebzSection(kind,rows,subsidyBasis) {
     '<button type="button" class="btn" data-hkp-estimate-apply disabled>Betrag übernehmen</button></div>' +
     '<p data-hkp-estimate-result role="status"></p></details>' : '';
   return '<section class="plan-part" aria-labelledby="hkp-section-' + kind + '"><h3 id="hkp-section-' + kind + '">' +
-    esc(guidance[kind][0]) + '</h3><p>' + esc(guidance[kind][1]) + '</p><div data-ebz-rows="' + kind + '">' + entries.map(row => ebzRow(kind,row)).join('') +
-    '</div>' + button(ebzRows[kind][0] + ' hinzufügen','ebz-add:' + kind,'plus') + estimate + '</section>';
+    esc(guidance[kind][0]) + '</h3><p>' + esc(fixed ? 'Befunde, Regionen und Mengen stammen aus dem Abbruch-Prüfstand.' : guidance[kind][1]) +
+    '</p><div data-ebz-rows="' + kind + '">' + entries.map(row => ebzRow(kind,row)).join('') + '</div>' +
+    (fixed ? '' : button(ebzRows[kind][0] + ' hinzufügen','ebz-add:' + kind,'plus')) + estimate + '</section>';
 }
 const boolField = (name,label,checked=false) => '<label class="check-field"><input type="checkbox" name="' + name + '"' +
   (checked ? ' checked' : '') + '>' + esc(label) + '</label>';
@@ -6567,10 +6569,13 @@ async function hkpForm(id,patient,continuation = null) {
   const [row,people] = await Promise.all([id ? api('/records/' + id) : null,id || patient ? [] : patients()]);
   const d = row?.data || {};
   const h = d.hkp || {};
+  const restLines = continuation?.review.lines;
+  const isContinuation = Boolean(restLines || h.continuation);
+  const findings = restLines ? restLines.map(line => ({number:line.baseFinding,regions:line.regions,count:String(line.quantity)})) : h.findings;
   let selectedEstimate;
   modal(continuation ? 'Folge-HKP nach Teilabrechnung' : row ? 'Heil- und Kostenplan bearbeiten' : 'Heil- und Kostenplan anlegen',
-    (continuation ? '<p>Erfassen Sie nur die zugeordneten Teilbefunde mit denselben Regionen und Mengen. Geben Sie die fachlich geprüften Restzuschüsse je Teilbefund ein; ihre Summe muss dem geschätzten Festzuschuss entsprechen. Eine neue Kassenbewilligung ist erforderlich.</p>' +
-      continuation.review.lines.map((line,index) => '<fieldset class="line-item"><legend>Teilbefund ' + esc(line.baseFinding) + ' · ' +
+    (restLines ? '<p>Prüfen Sie die übernommenen Teilbefunde und tragen Sie den Restzuschuss je Befund ein. Die Summe wird als geschätzter Festzuschuss übernommen. Eine neue Kassenbewilligung ist erforderlich.</p>' +
+      restLines.map((line,index) => '<fieldset class="line-item"><legend>Teilbefund ' + esc(line.baseFinding) + ' · ' +
         esc(line.regions.join(', ') || 'Gesamtbefund') + '</legend><p>Bisheriger Zuschuss ' + esc(money(line.confirmedAmount)) +
         ' · geprüfte Obergrenze des Restes ' + esc(money(line.baseAmount * line.quantity - line.confirmedAmount)) + '</p>' +
         input('continuationAmount' + index,'Geprüfter Restzuschuss (€)','','text',true) + '</fieldset>').join('') : '') +
@@ -6606,14 +6611,13 @@ async function hkpForm(id,patient,continuation = null) {
         area('repairWaiverReference','Prüfvermerk zu Akutbedarf, Gewährleistung und Versichertenstatus',h.approvalWaiver?.reference) +
         boolField('repairWaiverConfirmed','Die Reparatur ist unaufschiebbar und außerhalb der Gewährleistungsfrist. Es liegt kein Härtefall und keine besondere Personengruppe vor.',Boolean(h.approvalWaiver)) +
       '</div></section>' +
-    Object.keys(ebzRows).map(kind => ebzSection(kind,h[kind],h.subsidyBasis)).join(''),'Entwurf speichern',async form => {
+    Object.keys(ebzRows).map(kind => ebzSection(kind,kind === 'findings' ? findings : h[kind],h.subsidyBasis,isContinuation)).join(''),'Entwurf speichern',async form => {
     const {patient:chosen,...values} = positionValues(form.querySelector('[data-hkp-main]'));
     for (const kind of Object.keys(ebzRows)) values[kind] = [...form.querySelectorAll('[data-ebz-rows="' + kind + '"] fieldset')].map(positionValues);
     values.teeth = values.teeth.filter(tooth => Object.values(tooth).some(value => value.trim()));
     if (selectedEstimate && selectedEstimate !== estimateKey()) {
       throw new Error('Die Eingaben zur übernommenen Schätzung haben sich geändert. Berechnen Sie den Festzuschuss erneut oder tragen Sie ihn selbst ein.');
     }
-    if (continuation && selectedEstimate) throw new Error('Für den Folge-HKP müssen die Restzuschüsse einzeln manuell geprüft werden.');
     const planValues = {
       ...values,mixedDifferentFee:values.care === 'Mischversorgung' ? values.mixedDifferentFee : '',
       subsidyEstimateDate:selectedEstimate ? form.elements.subsidyApprovalDate.value : '',
@@ -6631,7 +6635,7 @@ async function hkpForm(id,patient,continuation = null) {
       plan:planValues,invoice:continuation.invoice.id,invoiceVersion:continuation.invoice.version,
       evidence:continuation.evidence,externalDate:continuation.externalDate,externalKind:continuation.externalKind,
       externalReference:continuation.externalReference,confirmed:true,
-      allocations:continuation.review.lines.map((_,index) => form.elements['continuationAmount' + index].value),
+      allocations:restLines.map((_,index) => form.elements['continuationAmount' + index].value.trim()),
     }) : await api('/records/' + (row?.id || 'plan'),row ? 'PUT' : 'POST',planValues);
     success('Heil- und Kostenplan gespeichert.');
     if (row) await render();
@@ -6640,7 +6644,7 @@ async function hkpForm(id,patient,continuation = null) {
   dialog.querySelector('[name="hardship"]').checked = h.hardship === true;
   const form = dialog.querySelector('form');
   const cents = value => {
-    const text = value.replace(',','.');
+    const text = value.trim().replace(',','.');
     if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(text)) return null;
     const [whole,fraction=''] = text.split('.');
     return Number(whole) * 100 + Number(fraction.padEnd(2,'0'));
@@ -6674,7 +6678,7 @@ async function hkpForm(id,patient,continuation = null) {
   }
   const estimateButton = form.querySelector('[data-hkp-estimate]');
   const syncWaiver = () => {
-    const repair = form.elements.planType.value === '08';
+    const repair = !isContinuation && form.elements.planType.value === '08';
     const active = repair && form.elements.repairWaiver.checked;
     setFormGroup(form.querySelector('[data-hkp-waiver]'),repair);
     setFormGroup(form.querySelector('[data-hkp-waiver-proof]'),active);
@@ -6683,6 +6687,29 @@ async function hkpForm(id,patient,continuation = null) {
   form.elements.planType.addEventListener('change',syncWaiver);
   form.elements.repairWaiver.addEventListener('change',syncWaiver);
   syncWaiver();
+  if (isContinuation) {
+    form.elements.subsidy.readOnly = true;
+    const findingFields = form.querySelector('[data-ebz-rows="findings"]');
+    findingFields.querySelectorAll('input').forEach(input => { input.readOnly = true; });
+    findingFields.querySelectorAll('[data-action="ebz-remove"]').forEach(button => button.remove());
+    if (restLines) {
+      const inputs = restLines.map((_,index) => form.elements['continuationAmount' + index]);
+      const syncRest = () => {
+        const amounts = inputs.map((input,index) => {
+          const amount = cents(input.value);
+          const line = restLines[index];
+          const ceiling = line.baseAmount * line.quantity - line.confirmedAmount;
+          input.setCustomValidity(!input.value.trim() ? '' : amount === null ? 'Geben Sie einen Betrag in Euro und Cent ein.' :
+            amount > ceiling ? 'Der Restzuschuss darf höchstens ' + money(ceiling) + ' betragen.' : '');
+          return input.validity.valid ? amount : null;
+        });
+        form.elements.subsidy.value = amounts.includes(null) ? '' : decimal(amounts.reduce((sum,amount) => sum + amount,0)).replace('.',',');
+      };
+      inputs.forEach(input => input.addEventListener('input',syncRest));
+      syncRest();
+    }
+    return;
+  }
   const applyEstimate = form.querySelector('[data-hkp-estimate-apply]');
   const estimateResult = form.querySelector('[data-hkp-estimate-result]');
   const estimateInput = () => ({

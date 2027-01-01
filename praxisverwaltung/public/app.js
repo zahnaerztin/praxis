@@ -8,7 +8,7 @@ import { reprocessingChecks,reprocessingMethods,reprocessingResults,reprocessing
 import { dicomMaxBytes,dicomSeriesMaxBytes,dicomSeriesMaxFiles,radiographTypes,radiographOrigins,radiographRegions } from './dicom-format.js';
 import { dicomSeriesIssue } from './dicom-series.js';
 import { psiBefore,psiCodes,psiMethod,psiPrevious,psiSextants } from './psi-fields.js';
-import { treatmentPlanStates } from './treatment-targets.js';
+import { treatmentPlanEffectiveDate } from './treatment-targets.js';
 import { conversationFields } from './conversation-fields.js';
 import { bemaCodeKey,bemaEditionForDay,bemaEntryForDay,bemaEntrySource,bemaWithdrawal,isFuGroup } from './bema-reference.js';
 import { ipContacts,ipHalfYear,ipInquiryRequired,ipInquiryStart,ipResults } from './ip-inquiry.js';
@@ -5431,7 +5431,8 @@ function treatmentNoteDetails(row) {
 }
 async function treatmentPlanPanel(row) {
   const notes = await api('/plans/' + row.id + '/treatments');
-  const canRecord = treatmentPlanStates[row.data.type]?.includes(row.data.status) && !state.recovery;
+  const effective = treatmentPlanEffectiveDate(row.data);
+  const canRecord = effective && effective <= state.today && !state.recovery;
   if (!notes.length && !canRecord) return '';
   return panel('Dokumentierte Behandlungen',table(['Behandlungstag','FDI','Verwendeter Planstand','Akteneintrag'],
     notes.map(note => [esc(displayDate(note.date)),esc(note.targets.map(target => target.tooth).join(', ') || '—'),
@@ -7347,12 +7348,19 @@ function setupNoteTeeth(form,row,patient,context) {
   }
   function planChoices(preferred) {
     const key = planBox.querySelector('select')?.value ?? keyOf(preferred);
-    const options = plans.filter(plan => treatmentPlanStates[plan.data.type]?.includes(plan.data.status) &&
-      plan.data.date <= form.elements.date.value).map(plan => [keyOf(plan),
-      plan.data.type + ' · ' + plan.data.title + ' · Fassung ' + plan.version]);
+    const datedPlans = plans.map(plan => ({plan,effective:treatmentPlanEffectiveDate(plan.data)}));
+    const options = datedPlans.filter(({effective}) => effective && effective <= form.elements.date.value)
+      .map(({plan}) => [keyOf(plan),plan.data.type + ' · ' + plan.data.title + ' · Fassung ' + plan.version]);
+    const outside = datedPlans.find(({plan,effective}) => keyOf(plan) === key && (!effective || effective > form.elements.date.value));
     if (key && !options.some(([value]) => value === key)) options.unshift([key,
-      (pickedPlan?.title || 'Zugeordneter Behandlungsplan') + ' · Fassung ' + parseKey(key).version]);
+      (outside?.plan.data.title || pickedPlan?.title || 'Zugeordneter Behandlungsplan') + ' · Fassung ' + parseKey(key).version +
+      (outside?.effective ? ' · ab ' + displayDate(outside.effective) : '')]);
     planBox.innerHTML = select('notePlanChoice','Behandlungsplan und Fassung',[['','Ohne Planbezug'],...options],key,false);
+    const field = planBox.querySelector('select');
+    if (outside) {
+      field.setCustomValidity('Wählen Sie eine Planfassung, die am Behandlungstag bereits vorlag.');
+      field.addEventListener('change',() => field.setCustomValidity(''),{once:true});
+    }
   }
   function appendTarget(target) {
     const {tooth} = target;

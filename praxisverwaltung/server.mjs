@@ -59,7 +59,7 @@ import { validateScan } from './scan-validation.mjs';
 import { archiveDocuments,archiveStream,caseCopyOverview } from './patient-archive.mjs';
 import { anamnesisOptions,anamnesisQuestions } from './public/anamnesis-fields.js';
 import { toothPositions } from './public/tooth-findings.js';
-import { treatmentPlanStates } from './public/treatment-targets.js';
+import { treatmentPlanEffectiveDate } from './public/treatment-targets.js';
 import { invoiceReferences,practiceIban,readBankStatement,statementLimit } from './bank-statement.mjs';
 import { reprocessingChecks,reprocessingMethods,reprocessingResults,reprocessingRisks,reprocessingScopes,steamSterilization } from './public/reprocessing-fields.js';
 import { dicomMaxBytes,radiographTypes,radiographOrigins,radiographRegions } from './public/dicom-format.js';
@@ -1114,11 +1114,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     if (choice) {
       const {id,version,data:plan} = treatmentReference(patient,'plan',choice);
-      check(treatmentPlanStates[plan.type]?.includes(plan.status) && plan.date <= data.date,
+      const effective = treatmentPlanEffectiveDate(plan);
+      check(effective && effective <= data.date,
         'Wählen Sie eine besprochene, ausgestellte oder unterschriebene Planfassung bis zum Behandlungstag.',409);
       if (plan.type === 'KVA' && (current?.data.treatmentPlan?.id !== id || current.data.treatmentPlan.version !== version)) {
         check(readRecord(id)?.data.status === 'Ausgestellt','Wählen Sie einen ausgestellten Kostenvoranschlag.',409);
-        check(plan.kva?.issued && plan.kva.issued.date <= data.date,'Der Behandlungstag liegt vor Ausstellung des Kostenvoranschlags.',409);
       }
       data.treatmentPlan = {id,version,title:plan.title,type:plan.type,date:plan.date};
     }

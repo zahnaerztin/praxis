@@ -1,0 +1,160 @@
+import { check } from './domain.mjs';
+
+// SWS 2.0, sections 0.3, 0.6 and 2.1. DOS code pages are kept local so the
+// result does not depend on the operating system's installed encodings.
+const cp850 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u00ad±‗¾¶§÷¸°¨·¹³²■ ';
+const cp437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
+const ansiDecoder = new TextDecoder('windows-1252');
+
+function decode(raw, encoding) {
+  const german = {35:'§',64:'Ä',91:'Ö',92:'Ü',93:'ä',123:'ö',124:'ü',125:'ß'};
+  let text = '';
+  if (encoding === 'ANSI') text = ansiDecoder.decode(raw);
+  else for (const b of raw) {
+    check(encoding !== 'ASCII' || b < 128, 'Die Datei enthält für den angegebenen Zeichensatz ungültige Zeichen.');
+    text += encoding === 'ASCII' ? (german[b] ?? String.fromCharCode(b)) : b < 128 ? String.fromCharCode(b) : (encoding === 'C850' ? cp850 : cp437)[b-128];
+  }
+  check(!/[\u0000-\u001f\u007f-\u009f\ufffd]/u.test(text), 'Die Datei enthält unzulässige Steuerzeichen.');
+  return text;
+}
+function split(payload, separator, escape) {
+  const fields = [''];
+  for (let i=0; i<payload.length; i++) {
+    const c = payload[i];
+    if (c === escape) {
+      check(payload[i+1] === separator || payload[i+1] === escape, 'Die Datei enthält eine ungültige Escape-Sequenz.');
+      fields[fields.length-1] += payload[++i];
+    } else if (c === separator) fields.push('');
+    else fields[fields.length-1] += c;
+  }
+  return fields.map(x => x.trim());
+}
+function date(value) {
+  if (!/^\d{8}$/.test(value)) return '';
+  const iso = `${value.slice(4)}-${value.slice(2,4)}-${value.slice(0,2)}`;
+  const parsed = new Date(iso + 'T00:00:00Z');
+  return value.slice(4) !== '0000' && Number.isFinite(+parsed) && parsed.toISOString().slice(0,10) === iso ? iso : '';
+}
+function patientKeyFormat([kind,min,max,length]) {
+  if (kind === 'n' && /^\d+$/.test(min) && /^\d+$/.test(max) && BigInt(min) <= BigInt(max)) {
+    return {min:BigInt(min),max:BigInt(max)};
+  }
+  if (kind === 'a' && /^\d{1,4}$/.test(length) && Number(length) > 0) return {length:Number(length)};
+  check(false,'Die Angaben zum Nummernkreis der Patienten sind ungültig.');
+}
+function sourcePatientKey(value,format) {
+  if (format.length !== undefined) {
+    check(value && value.length <= format.length,'Eine Patientenkennung passt nicht zum Nummernkreis der Datei.');
+    return value;
+  }
+  check(/^\d+$/.test(value),'Eine Patientenkennung passt nicht zum Nummernkreis der Datei.');
+  const number = BigInt(value);
+  check(number >= format.min && number <= format.max,'Eine Patientenkennung liegt außerhalb des Nummernkreises der Datei.');
+  return String(number);
+}
+
+export function parseSwsPatients(bytes, name, billingNumber) {
+  check(bytes instanceof Uint8Array, 'Die SWS-Datei muss als Bytefolge vorliegen.');
+  check(bytes.length>0 && bytes.length<=16*1024*1024, 'Die SWS-Datei ist leer oder größer als 16 MiB.');
+  check(typeof billingNumber === 'string' && /^\d+$/.test(billingNumber), 'Die Abrechnungsnummer der Praxis fehlt oder ist ungültig.');
+  let separator='^', escape='\\', encoding='', stamp=null, current=null, started=false, ended=false, offset=0, line=0;
+  let patientCount=0, declaredPatientCount=null, keyFormat=null;
+  const seen=new Set(), ids=new Set(), rows=[];
+  const unique=new Set(['X000','X001','X002','X003','X004','X005','X006','X015']);
+  while (offset<bytes.length) {
+    let end=offset;
+    while (end<bytes.length && bytes[end]!==10) end++;
+    let stop=end;
+    if (end<bytes.length && stop>offset && bytes[stop-1]===13) stop--;
+    line++;
+    check(stop-offset>=4 && stop-offset<=1024, 'Ein SWS-Satz ist ungültig oder überschreitet 1024 Bytes.');
+    const raw=bytes.subarray(offset,stop);
+    for (const b of raw) check(b>=32 && b!==127, 'Die Datei enthält unzulässige Steuerzeichen.');
+    const code=String.fromCharCode(...raw.subarray(0,4));
+    check(/^[A-Z]\d{3}$/.test(code), 'Die SWS-Datei enthält eine ungültige Satzkennung.');
+    check(!ended, 'Nach dem SWS-Abschlusssatz folgen weitere Daten.');
+    if (unique.has(code)) { check(!seen.has(code), 'Ein SWS-Parameterdatensatz ist mehrfach vorhanden.'); seen.add(code); }
+    if (code[0]!=='X') started=true;
+    else check(!started || code==='X006', 'SWS-Parameter stehen hinter den Daten.');
+    check(encoding || code==='X000', 'Der SWS-Zeichensatz muss am Dateianfang stehen.');
+    const parameter=code==='X001' || code==='X002';
+    // Split on byte values before decoding: in DIN 66003, for example,
+    // the default escape byte also represents the letter Ü in data.
+    if (encoding) decode(raw.subarray(4),encoding);
+    if (code[0]!=='S' && !unique.has(code)) {
+      if (code[0]!=='X') current=null;
+      offset=end+1;
+      continue;
+    }
+    let payload=Array.from(raw.subarray(4),b=>String.fromCharCode(b)).join('');
+    if (payload.startsWith(separator) && !(parameter && payload.length===1)) payload=payload.slice(1);
+    else if (payload.startsWith(' ')) payload=payload.slice(1);
+    const fields=() => split(payload,separator,escape).map(value => decode(Uint8Array.from(value, c=>c.charCodeAt(0)), encoding));
+    if (parameter) {
+      check(payload.length===1 && /^[!-~]$/.test(payload), 'Das SWS-Trenn- oder Escape-Zeichen ist ungültig.');
+      if (code==='X001') separator=payload; else escape=payload;
+      check(separator!==escape, 'Trenn- und Escape-Zeichen dürfen nicht übereinstimmen.');
+    } else if (code==='X000') {
+      const f=split(payload,separator,escape);
+      check(f.length===1 && ['ANSI','ASCII','C850','C437'].includes(f[0]), 'Der SWS-Zeichensatz wird nicht unterstützt.'); encoding=f[0];
+    } else if (code==='X003') {
+      const f=fields();
+      check(f.length===4 && f[0] && date(f[1]) && /^([01]\d|2[0-3])[0-5]\d$/.test(f[2]) && f[3]==='2.0', 'Die SWS-Version oder Exportangaben sind ungültig.');
+    } else if (code==='X004') {
+      const f=fields();
+      check(f.length===1 && /^\d{1,15}$/.test(f[0]) && Number.isSafeInteger(Number(f[0])), 'Die SWS-Stempelnummer ist ungültig.'); stamp=Number(f[0]);
+    } else if (code==='X005') {
+      const f=fields();
+      check(/^\d+$/.test(f[0] || '') && f[0]===billingNumber, 'Die Abrechnungsnummer der SWS-Datei stimmt nicht mit der Praxis überein.');
+    } else if (code==='X015') {
+      keyFormat = patientKeyFormat(fields());
+    } else if (code==='X006') {
+      const f=fields();
+      check(/^\d{1,15}$/.test(f[4] || '') && Number.isSafeInteger(Number(f[4])), 'Der Patientenzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+      declaredPatientCount=Number(f[4]);
+      ended=true; current=null;
+    } else if (code==='S000') {
+      check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Patientendaten.');
+      const f=fields();
+      check(f.length===1 && f[0], 'Eine Patientenidentifikation fehlt oder ist mehrdeutig.');
+      const sourceId = sourcePatientKey(f[0],keyFormat);
+      check(!ids.has(sourceId), 'Eine Patientenidentifikation ist mehrfach vorhanden.');
+      ids.add(sourceId);
+      check(rows.length<750, 'Die SWS-Datei enthält mehr als 750 Patienten.');
+      current={line,sourceId,input:{first:'',last:'',birth:'',street:'',city:'',email:'',phone:''},omitted:[],_seen:new Set()}; rows.push(current);
+    } else if (code[0]==='S') {
+      check(current, 'Ein Patientenstammsatz lässt sich keiner Patientenidentifikation zuordnen.');
+      const f=fields();
+      const omit=label=>{ if (!current.omitted.includes(label)) current.omitted.push(label); };
+      if (['S001','S002','S003','S010'].includes(code)) { check(!current._seen.has(code), 'Ein Patientenstammsatz ist mehrfach vorhanden.'); current._seen.add(code); }
+      if (code==='S001') {
+        patientCount++;
+        current.input.last=f[0] || ''; current.input.first=f[1] || ''; if (f.slice(2).some(Boolean)) omit('Weitere Namens- und Personenangaben');
+      } else if (code==='S002') {
+        current.input.birth=date(f[0] || '');
+        if (f.slice(1,4).some(Boolean)) current.issue='Für diese Person ist ein Verstorbenen-, Lösch- oder Sperrdatum hinterlegt.';
+        if (f.slice(4).some(Boolean)) omit('Weitere Angaben zum Patientenstatus');
+      } else if (code==='S003') {
+        if ((f[1] && f[1].toUpperCase()!=='D') || f.slice(4).some(Boolean)) {
+          omit('Auslandsadresse oder Adresse mit Anschriftenzusatz');
+        } else {
+          current.input.street=f[0] || ''; current.input.city=[f[2],f[3]].filter(Boolean).join(' ');
+        }
+      } else if (code==='S010') {
+        current.input.phone=f[0] || f[2] || ''; current.input.email=f[3] || '';
+        if (f.some((v,i)=>v && i!==0 && i!==3 && !(i===2 && !f[0]))) omit('Weitere Kontaktdaten');
+      } else if (f.some(Boolean)) omit('Weitere nicht übertragene Stammdaten');
+    }
+    offset=end+1;
+  }
+  check(['X000','X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen.');
+  check(declaredPatientCount===null || declaredPatientCount===patientCount, 'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');
+  const filename=typeof name==='string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
+  check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
+  check(Number(filename[1])===stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');
+  for (const row of rows) {
+    if (!row.issue && (!row._seen.has('S001') || !row._seen.has('S002') || !row.input.first || !row.input.last || !row.input.birth)) row.issue='Name oder gültiges Geburtsdatum fehlen in den Patientenstammdaten.';
+    delete row._seen;
+  }
+  return {stamp,rows};
+}

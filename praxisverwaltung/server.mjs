@@ -60,6 +60,7 @@ import { draftLabOrder,applyLabOrderAction } from './lab-order.mjs';
 import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invoice.mjs';
 import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
+import { parseSwsPatients } from './sws-patient-import.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -165,9 +166,9 @@ async function requestBytes(req,limit) {
   }
   return Buffer.concat(chunks,length);
 }
-async function requestBody(req) {
+async function requestBody(req,limit = 8 * 1024 * 1024) {
   check(req.headers['content-type']?.split(';')[0] === 'application/json', 'JSON-Anfrage erforderlich.',415);
-  const bytes = await requestBytes(req,8 * 1024 * 1024);
+  const bytes = await requestBytes(req,limit);
   let value;
   try { value = JSON.parse(bytes.toString('utf8')); }
   catch { throw new Problem(400,'Ungültige JSON-Anfrage.'); }
@@ -2141,12 +2142,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return {files,documents:[caseCopyOverview(current,files)],exported:current.recorded,action:'case.copy.archive',target:row.id + ':' + current.version,
         filename:'Behandlungsakte-' + row.number + '-F' + current.version + '.zip',format:'praxiszimmer.case.copy.v1'};
     }));
-  function patientFields(input) {
+  const patientInsuranceKinds = ['Gesetzlich','Privat','Selbstzahler','Sonstige'];
+  function patientFields(input,requireInsurance = true) {
     const birth = day(input.birth,'Geburtsdatum');
     check(birth <= localDay(),'Das Geburtsdatum liegt in der Zukunft.');
     return {
       first:field(input.first,'Vorname',100,true),last:field(input.last,'Nachname',100,true),birth,
-      insurance:one(input.insurance,['Gesetzlich','Privat','Selbstzahler','Sonstige'],'Versicherungsart'),
+      insurance:requireInsurance ? one(input.insurance,patientInsuranceKinds,'Versicherungsart') : '',
       payer:field(input.payer,'Kostenträger',150),member:field(input.member,'Versichertennummer',60),
       email:field(input.email,'E-Mail-Adresse',160),phone:field(input.phone,'Telefon',80),
       street:field(input.street,'Straße und Hausnummer',160),city:field(input.city,'PLZ und Ort',160),
@@ -2160,18 +2162,18 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return [first && last && details.birth ? JSON.stringify([first,last,details.birth]) : '',
       details.insurance === 'Gesetzlich' && /^[A-Z][0-9]{9}$/.test(member) ? member : ''].filter(Boolean);
   }
-  function preparePatientImport(csv,account) {
+  function reviewPatientImport(entries,{requireInsurance = true, imported = new Map()} = {}) {
     const occurrences = new Map();
-    const parsed = parsePatientImport(csv).map(({line,input}) => {
+    const parsed = entries.map(({line,input,issue,omitted,source}) => {
       try {
-        const details = patientFields(input);
+        const details = patientFields(input,requireInsurance);
         check(!details.email || mailAddress(details.email),'Prüfen Sie die E-Mail-Adresse.');
         const keys = patientIdentityKeys(details);
         for (const key of keys) occurrences.set(key,(occurrences.get(key) || 0) + 1);
-        return {line,details,keys};
+        return issue ? {line,issue,input,omitted,source} : {line,details,keys,omitted,source};
       } catch (error) {
         if (!(error instanceof Problem)) throw error;
-        return {line,issue:error.message,input};
+        return {line,issue:issue || error.message,input,omitted,source};
       }
     });
     const existing = new Map();
@@ -2185,16 +2187,25 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         existing.get(key).push({id,number});
       }
     }
-    const rows = parsed.map(({line,details,keys,issue,input}) => {
-      if (!details) return {line,state:'invalid',first:input.first.slice(0,100),last:input.last.slice(0,100),birth:input.birth.slice(0,30),issue};
+    const rows = parsed.map(({line,details,keys,issue,input,omitted}) => {
+      const notice = omitted?.length ? {omitted} : {};
+      if (!details) return {line,state:'invalid',first:input.first.slice(0,100),last:input.last.slice(0,100),birth:input.birth.slice(0,30),issue,...notice};
       const {first,last,birth,...otherDetails} = details;
       const matches = [...new Map(keys.flatMap(key => existing.get(key) || []).map(match => [match.id,match])).values()];
+      const prior = imported.get(line);
+      if (prior) return {line,state:'duplicate',first,last,birth,matches:[prior],
+        issue:'Diese Patientenkennung ist bereits aus dem Altsystem übernommen worden.',...notice};
       const repeated = keys.some(key => occurrences.get(key) > 1);
       if (matches.length || repeated) return {line,state:'duplicate',first,last,birth,
         issue:matches.length ? 'Möglicher Treffer in einer bestehenden Patientenakte.' : 'Mögliche Dublette in der Datei.',
-        ...(matches.length ? {matches:matches.slice(0,5)} : {})};
-      return {line,state:'ready',first,last,birth,details:otherDetails};
+        ...(matches.length ? {matches:matches.slice(0,5)} : {}),...notice};
+      if (!requireInsurance) delete otherDetails.insurance;
+      return {line,state:'ready',first,last,birth,details:otherDetails,...notice};
     });
+    return {parsed,rows};
+  }
+  function preparePatientImport(csv,account) {
+    const {parsed,rows} = reviewPatientImport(parsePatientImport(csv));
     const token = createHmac('sha256',patientImportKey).update(JSON.stringify([account.id,csv,rows])).digest('hex');
     return {parsed,rows,token};
   }
@@ -2224,6 +2235,85 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const id = savePatient(details);
         const {number,name} = get('SELECT number,name FROM patients WHERE id=?',id);
         audit(account.id,'patient.import',id);
+        return {line,id,number,name};
+      });
+      return {created};
+    });
+  });
+  const swsSourceLimit = 16 * 1024 * 1024;
+  const swsBase64Limit = Math.ceil(swsSourceLimit / 3) * 4;
+  const swsSettings = () => {
+    const stored = get("SELECT data FROM settings WHERE key='sws-patient-import'");
+    return stored ? JSON.parse(stored.data) : {billingNumber:'',sourceLabel:''};
+  };
+  route('GET', /^\/api\/migration\/sws-settings$/, ['admin'],swsSettings);
+  route('PUT', /^\/api\/migration\/sws-settings$/, ['admin'], async ({req,account}) => {
+    const input = await requestBody(req);
+    const billingNumber = field(input.billingNumber,'KZV-Abrechnungsnummer',20,true);
+    check(/^\d{1,20}$/.test(billingNumber),'Die KZV-Abrechnungsnummer darf nur Ziffern enthalten.');
+    const sourceLabel = field(input.sourceLabel,'Bezeichnung des Altsystems',120,true);
+    check(!/[\p{Cc}]/u.test(sourceLabel),'Die Bezeichnung des Altsystems enthält unzulässige Zeichen.');
+    const settings = {billingNumber,sourceLabel};
+    return transaction(db,() => {
+      const current = swsSettings();
+      if (current.billingNumber !== billingNumber || current.sourceLabel !== sourceLabel) {
+        run('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data',
+          'sws-patient-import',JSON.stringify(settings));
+        audit(account.id,'sws.patient.settings');
+      }
+      return settings;
+    });
+  });
+  function prepareSwsPatientImport(bytes,name,account) {
+    const settings = swsSettings();
+    check(settings.billingNumber && settings.sourceLabel,'Hinterlegen Sie zuerst die Daten für den Praxiswechsel.',409);
+    const {stamp,rows:sourceRows} = parseSwsPatients(bytes,name,settings.billingNumber);
+    const label = settings.sourceLabel.normalize('NFKC').toLocaleLowerCase('de-DE');
+    const imported = new Map();
+    const entries = sourceRows.map(entry => {
+      if (!entry.sourceId) return entry;
+      const source = sha(JSON.stringify([settings.billingNumber,label,stamp,entry.sourceId]));
+      const prior = get(`SELECT p.id,p.number FROM sws_patient_imports s
+        JOIN patients p ON p.id=s.patient WHERE s.source=?`,source);
+      if (prior) imported.set(entry.line,prior);
+      return {...entry,source};
+    });
+    const {parsed,rows} = reviewPatientImport(entries,{requireInsurance:false,imported});
+    const fileDigest = sha(bytes);
+    const token = createHmac('sha256',patientImportKey)
+      .update(JSON.stringify(['sws',account.id,settings,name,fileDigest,rows])).digest('hex');
+    return {parsed,rows,token,fileDigest};
+  }
+  route('POST', /^\/api\/migration\/sws-patients\/preview$/, ['admin'], async ({req,account,url}) => {
+    check(req.headers['content-type']?.split(';')[0] === 'application/octet-stream','Wählen Sie eine Systemwechseldatei.',415);
+    const bytes = await requestBytes(req,swsSourceLimit);
+    const {rows,token} = prepareSwsPatientImport(bytes,url.searchParams.get('name'),account);
+    audit(account.id,'sws.patient.preview');
+    return {rows,token};
+  });
+  route('POST', /^\/api\/migration\/sws-patients$/, ['admin'], async ({req,account}) => {
+    const {data,name,token,selections,confirmed} = await requestBody(req,swsBase64Limit + 128 * 1024);
+    check(confirmed === true,'Bestätigen Sie den Umfang und die geprüfte Auswahl.');
+    check(Array.isArray(selections) && selections.length > 0 && selections.length <= 750 &&
+      selections.every(entry => entry && Number.isSafeInteger(entry.line)) &&
+      new Set(selections.map(entry => entry.line)).size === selections.length,'Wählen Sie mindestens eine gültige Zeile genau einmal.');
+    const selected = new Map(selections.map(({line,insurance}) => [line,one(insurance,patientInsuranceKinds,'Versicherungsart')]));
+    check(typeof data === 'string' && data.length > 0 && data.length <= swsBase64Limit,'Wählen Sie die geprüfte Systemwechseldatei.');
+    const bytes = Buffer.from(data,'base64');
+    check(bytes.length <= swsSourceLimit && bytes.toString('base64') === data,'Die Systemwechseldatei ist ungültig oder zu groß.');
+    return transaction(db,() => {
+      const current = prepareSwsPatientImport(bytes,name,account);
+      check(typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) &&
+        timingSafeEqual(Buffer.from(token,'hex'),Buffer.from(current.token,'hex')),
+      'Die Vorschau ist nicht mehr aktuell. Prüfen Sie die Datei erneut.',409);
+      check(current.rows.filter(row => row.state === 'ready' && selected.has(row.line)).length === selected.size,
+        'Wählen Sie nur Zeilen aus, die zur Übernahme bereit sind.');
+      const created = current.parsed.filter(row => selected.has(row.line)).map(({line,details,source}) => {
+        const id = savePatient({...details,insurance:selected.get(line)});
+        const {number,name} = get('SELECT number,name FROM patients WHERE id=?',id);
+        const entry = audit(account.id,'patient.import',id);
+        run('INSERT INTO sws_patient_imports(source,patient,audit,file_digest) VALUES (?,?,?,?)',
+          source,id,entry.lastInsertRowid,current.fileDigest);
         return {line,id,number,name};
       });
       return {created};

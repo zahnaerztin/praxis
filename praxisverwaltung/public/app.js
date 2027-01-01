@@ -9613,6 +9613,8 @@ function swsPreviewPanel() {
     '<form><label>Systemwechseldatei<input type="file" required></label>' +
     '<div class="actions"><button class="btn" type="submit">Datei vorprüfen</button></div></form>' +
     '<p role="alert" data-sws-error hidden></p><div data-sws-result aria-live="polite"></div>' +
+    '<p>Für die Übernahme ausgewählter Patientenstammdaten ist eine separate Prüfung auf dem Praxisserver erforderlich.</p>' +
+    link('SWS-Stammdaten übernehmen','migration-review/sws','file') +
     '<p>Für die vollständige Übernahme müssen die Inhalte und die zugehörigen EBZ- und Fremdlabordateien separat geprüft werden. ' +
     '<a class="text-link" href="https://www.ina.gematik.de/detailansicht/standard/spezifikation-der-systemwechselschnittstelle-10199" ' +
     'target="_blank" rel="noopener noreferrer">SWS-Spezifikation öffnen</a></p></div>');
@@ -9663,6 +9665,145 @@ function setupSwsPreview(screen) {
       fileInput.disabled = false;
       submit.disabled = false;
     }
+  });
+}
+async function swsPatientsPage() {
+  const settings = await api('/migration/sws-settings');
+  return '<a class="text-link back" href="#migration-review">‹ Datenübernahme</a>' +
+    pageHead('SWS-Patientenstammdaten übernehmen','Prüfen Sie die Stammdaten und wählen Sie jede zu übernehmende Person einzeln aus.') +
+    panel('Einstellungen der Praxisleitung','<div class="panel-copy" id="sws-settings">' +
+      '<p>Geben Sie die KZV-Abrechnungsnummer Ihrer Praxis ein. Verwenden Sie für jede Nachlieferung aus demselben Altsystem dieselbe Herkunftsbezeichnung.</p>' +
+      '<form>' + grid(input('billingNumber','Ziel-Abrechnungsnummer',settings.billingNumber || '', 'text',true) +
+        input('sourceLabel','Herkunftsbezeichnung',settings.sourceLabel || '', 'text',true)) +
+      '<div class="actions"><button class="btn" type="submit">Einstellungen speichern</button></div></form>' +
+      '<p role="alert" data-settings-error hidden></p><p data-settings-status aria-live="polite"></p></div>') +
+    panel('Patientenstammdaten prüfen und übernehmen','<div class="panel-copy" id="sws-patients">' +
+      '<p>Wählen Sie die Datei SWS-KART.nnn aus dem Exportordner SWSEXP. Für die Prüfung und die spätere Übernahme wird sie jeweils an den Praxisserver übertragen. Die Datei darf höchstens 16 MiB und 750 Stammdatensätze enthalten.</p>' +
+      '<p>Übernommen werden nur ausgewählte Patientenstammdaten. Versicherungsdaten aus der Datei, Behandlungen, Abrechnungen, Dokumente und weitere Altdaten werden nicht übernommen. Die Versicherungsart müssen Sie für jede ausgewählte Person selbst festlegen.</p>' +
+      '<form data-sws-patients-file><label>Systemwechseldatei<input name="file" type="file" required></label>' +
+      '<div class="actions"><button class="btn primary" type="submit">Stammdaten prüfen</button></div></form>' +
+      '<p role="alert" data-patients-error hidden></p><div data-patients-result aria-live="polite"></div></div>');
+}
+function setupSwsSettings(screen) {
+  const form = screen.querySelector('form');
+  const error = screen.querySelector('[data-settings-error]');
+  const status = screen.querySelector('[data-settings-status]');
+  const [billingNumber,sourceLabel] = [form.elements.billingNumber,form.elements.sourceLabel];
+  billingNumber.inputMode = 'numeric';
+  billingNumber.maxLength = 20;
+  sourceLabel.maxLength = 120;
+  form.addEventListener('submit',async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    button.disabled = true;
+    billingNumber.disabled = sourceLabel.disabled = true;
+    error.hidden = true;
+    status.textContent = '';
+    const importer = document.querySelector('#sws-patients');
+    if (importer) importer.dispatchEvent(new CustomEvent('sws-settings-busy',{detail:true}));
+    try {
+      const saved = await api('/migration/sws-settings','PUT',{billingNumber:billingNumber.value.trim(),sourceLabel:sourceLabel.value.trim()});
+      if (screen.isConnected) {
+        billingNumber.value = saved.billingNumber;
+        sourceLabel.value = saved.sourceLabel;
+        status.textContent = 'Einstellungen gespeichert. Prüfen Sie eine bereits ausgewählte Datei erneut.';
+      }
+    } catch (problem) {
+      if (screen.isConnected) { error.textContent = problem.message || 'Die Einstellungen konnten nicht gespeichert werden.'; error.hidden = false; }
+    } finally {
+      button.disabled = false;
+      billingNumber.disabled = sourceLabel.disabled = false;
+      if (importer) importer.dispatchEvent(new CustomEvent('sws-settings-busy',{detail:false}));
+    }
+  });
+}
+function setupSwsPatients(screen) {
+  const fileForm = screen.querySelector('[data-sws-patients-file]');
+  const fileInput = fileForm.elements.file;
+  const error = screen.querySelector('[data-patients-error]');
+  const result = screen.querySelector('[data-patients-result]');
+  const settingsControls = root.querySelectorAll('#sws-settings input,#sws-settings button');
+  let file = null, token = '', busy = false, generation = 0;
+  const showError = message => { error.textContent = message; error.hidden = !message; };
+  function reset() { generation++; file = null; token = ''; result.replaceChildren(); showError(''); }
+  fileInput.addEventListener('change',reset);
+  screen.addEventListener('sws-settings-busy',event => {
+    if (event.detail) reset();
+    fileInput.disabled = event.detail;
+    fileForm.querySelector('button').disabled = event.detail;
+  });
+  function setBusy(value) {
+    busy = value;
+    fileInput.disabled = value;
+    fileForm.querySelector('button').disabled = value;
+    result.querySelectorAll('input,select,button').forEach(control => { control.disabled = value; });
+    settingsControls.forEach(control => { control.disabled = value; });
+  }
+  fileForm.addEventListener('submit',async event => {
+    event.preventDefault(); event.stopPropagation();
+    if (busy) return;
+    reset();
+    const selected = fileInput.files[0];
+    if (!selected) return showError('Wählen Sie eine Systemwechseldatei aus.');
+    if (selected.size > 16 * 1024 * 1024) return showError('Die Datei darf höchstens 16 MiB groß sein.');
+    const current = generation;
+    setBusy(true);
+    result.textContent = 'Stammdaten werden geprüft …';
+    try {
+      const preview = await api('/migration/sws-patients/preview?' + new URLSearchParams({name:selected.name}),'POST',selected,{'Content-Type':'application/octet-stream'});
+      if (!screen.isConnected || current !== generation) return;
+      file = selected; token = preview.token;
+      const labels = {ready:'Bereit',invalid:'Fehlerhaft',duplicate:'Mögliche Dublette'};
+      const detailLabels = {email:'E-Mail',phone:'Telefon',street:'Straße und Hausnummer',city:'PLZ und Ort'};
+      const rows = preview.rows.map(row => {
+        const name = [row.first,row.last].filter(Boolean).join(' ');
+        const label = (name || 'Datensatz') + ', Zeile ' + row.line;
+        const selection = row.state === 'ready' ? '<input type="checkbox" name="line" value="' + esc(row.line) + '" aria-label="' + esc(label + ' auswählen') + '">' : '–';
+        const insurance = row.state === 'ready' ? '<select name="insurance-' + esc(row.line) + '" aria-label="' + esc('Versicherungsart für ' + label) + '"><option value="">Bitte wählen</option>' +
+          ['Gesetzlich','Privat','Selbstzahler','Sonstige'].map(value => '<option value="' + esc(value) + '">' + esc(value) + '</option>').join('') + '</select>' : '–';
+        const matches = (row.matches || []).map(match => '<a class="text-link" href="#patient/' + esc(match.id) + '/data" target="_blank" rel="noopener">Akte #' + esc(match.number) + '</a>').join(', ');
+        const details = row.details ? '<details><summary>Kontakt und Adresse prüfen</summary>' +
+          detailList(Object.entries(detailLabels).map(([key,label]) => [label,row.details[key]])) + '</details>' : '';
+        const omitted = row.omitted?.length ? '<p>Im Altbestand verbleiben folgende Angaben. ' + esc(row.omitted.join(', ')) + '.</p>' : '';
+        const birth = /^\d{4}-\d{2}-\d{2}$/.test(row.birth || '') ? displayDate(row.birth) : row.birth;
+        return [selection,esc(row.line),esc(name),esc(birth || ''),esc(labels[row.state] || row.state),insurance,esc(row.issue || '') + (matches ? '<div>' + matches + '</div>' : '') + details + omitted];
+      });
+      const ready = preview.rows.filter(row => row.state === 'ready').length;
+      result.innerHTML = '<h3>Ergebnis der Prüfung</h3><p>' + esc(preview.rows.length) + ' Zeilen geprüft · ' + esc(ready) + ' zur Auswahl bereit. Fehlerhafte Datensätze und mögliche Dubletten können nicht ausgewählt werden.</p>' +
+        '<form data-sws-patients-confirm>' + table(['Auswahl','Zeile','Name','Geburtsdatum','Prüfung','Versicherungsart','Hinweise'],rows,'Die Datei enthält keine Datensätze.','Prüfergebnis') +
+        (ready ? '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe die ausgewählten Stammdaten geprüft und stimme ihrer Übernahme zu.</label>' +
+          '<div class="actions"><button type="submit" class="btn primary">Ausgewählte Akten anlegen</button></div>' : '') + '</form>';
+    } catch (problem) {
+      if (screen.isConnected && current === generation) { result.replaceChildren(); showError(problem.message || 'Die Datei konnte nicht geprüft werden.'); }
+    } finally { setBusy(false); }
+  });
+  result.addEventListener('submit',async event => {
+    if (!event.target.matches('[data-sws-patients-confirm]')) return;
+    event.preventDefault(); event.stopPropagation();
+    if (busy) return;
+    const form = event.target;
+    const selections = [...form.querySelectorAll('input[name="line"]:checked')].map(item => ({line:Number(item.value),insurance:form.elements['insurance-' + item.value].value}));
+    if (!selections.length) return showError('Wählen Sie mindestens eine Person aus.');
+    if (selections.some(item => !item.insurance)) return showError('Wählen Sie für jede ausgewählte Person eine Versicherungsart.');
+    if (!form.elements.confirmed.checked) return showError('Bestätigen Sie die Prüfung und Übernahme der ausgewählten Stammdaten.');
+    if (!file || !token) return showError('Prüfen Sie die Datei erneut.');
+    const current = generation, selected = file, selectedToken = token;
+    setBusy(true); showError('');
+    try {
+      const bytes = new Uint8Array(await selected.arrayBuffer());
+      let data = '';
+      for (let i = 0; i < bytes.length; i += 0x6000) data += btoa(String.fromCharCode(...bytes.subarray(i,i + 0x6000)));
+      if (!screen.isConnected || current !== generation) return;
+      const imported = await api('/migration/sws-patients','POST',{data,name:selected.name,token:selectedToken,selections,confirmed:true});
+      if (!screen.isConnected || current !== generation) return;
+      file = null; token = ''; fileInput.value = '';
+      result.innerHTML = '<h3>Patientenakten angelegt</h3>' + table(['Zeile','Name','Aktennummer',''],(imported.created || []).map(row => [esc(row.line),esc(row.name),'#' + esc(row.number),
+        '<a class="text-link" href="#patient/' + esc(row.id) + '/data">Akte öffnen</a>']),'Es wurden keine Patientenakten angelegt.');
+    } catch (problem) {
+      if (screen.isConnected && current === generation) { reset(); showError((problem.message || 'Die Übernahme konnte nicht abgeschlossen werden.') + ' Prüfen Sie die Datei erneut, bevor Sie eine weitere Übernahme starten.'); }
+    } finally { setBusy(false); }
   });
 }
 async function migrationReviewPage(from,to,page) {
@@ -10674,7 +10815,7 @@ async function render() {
     const views = {
       overview,patients:() => patientList(decodeURIComponent(a || '')),patient:() => patientView(a,b,c),
       'patient-import':patientImportPage,
-      'migration-review':() => migrationReviewPage(a,b,c),
+      'migration-review':() => a === 'sws' ? swsPatientsPage() : migrationReviewPage(a,b,c),
       delegate:() => delegateView(a),'delegation-management':() => delegationManagement(a),
       'ip-inquiries':() => ipInquiryView(a,b),
       'ip-questionnaire-inbox':ipQuestionnaireInbox,
@@ -10719,6 +10860,10 @@ async function render() {
       if (migration) setupMigrationReview(migration);
       const swsPreview = root.querySelector('#sws-preview');
       if (swsPreview) setupSwsPreview(swsPreview);
+      const swsSettings = root.querySelector('#sws-settings');
+      if (swsSettings) setupSwsSettings(swsSettings);
+      const swsPatients = root.querySelector('#sws-patients');
+      if (swsPatients) setupSwsPatients(swsPatients);
       const chart = root.querySelector('[data-workspace-tooth]');
       if (chart) refreshToothWorkspace(chart);
     }

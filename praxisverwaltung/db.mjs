@@ -169,6 +169,14 @@ export function openDatabase(path) {
       BEGIN SELECT RAISE(ABORT,'migration review is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS migration_review_no_delete BEFORE DELETE ON migration_reviews
       BEGIN SELECT RAISE(ABORT,'migration review is append-only'); END;
+    CREATE TABLE IF NOT EXISTS sws_patient_imports (
+      source TEXT PRIMARY KEY, patient TEXT NOT NULL UNIQUE REFERENCES patients(id),
+      audit INTEGER NOT NULL UNIQUE REFERENCES audits(id), file_digest TEXT NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS sws_patient_import_no_update BEFORE UPDATE ON sws_patient_imports
+      BEGIN SELECT RAISE(ABORT,'SWS patient import is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS sws_patient_import_no_delete BEFORE DELETE ON sws_patient_imports
+      BEGIN SELECT RAISE(ABORT,'SWS patient import is append-only'); END;
     CREATE TABLE IF NOT EXISTS attachments (
       record TEXT PRIMARY KEY REFERENCES records(id), content BLOB NOT NULL
     ) STRICT;

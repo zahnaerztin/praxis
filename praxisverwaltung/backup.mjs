@@ -82,6 +82,13 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
     }
   }
+  if (tables.has('sws_patient_imports')) {
+    for (const {source,file_digest,patient,target,action,actor} of db.prepare(`SELECT s.source,s.file_digest,
+      s.patient,a.target,a.action,a.actor FROM sws_patient_imports s JOIN audits a ON a.id=s.audit`).iterate()) {
+      assert(/^[a-f0-9]{64}$/.test(source) && /^[a-f0-9]{64}$/.test(file_digest) && patient === target &&
+        action === 'patient.import' && actor,'Ein SWS-Stammdatenimport hat keinen passenden Importnachweis.');
+    }
+  }
   const mode = db.prepare("SELECT data FROM settings WHERE key='mode'").get()?.data;
   assert(['demo','test'].includes(mode),'Die Datenbank enthält keinen gültigen Praxiszimmer-Betriebsmodus.');
   const missing = db.prepare(`SELECT r.id FROM records r LEFT JOIN revisions v ON v.record=r.id

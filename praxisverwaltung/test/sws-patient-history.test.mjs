@@ -399,6 +399,11 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     `P015 ${measurementValues}`,
     `P013 xxxx${measurementValues.slice(4)}^03012020^1^1`,
     'P044 Fiktive Anmerkung',
+    `P010 0123${' '.repeat(27)}3^03012020^1`,
+    `P011 jn123${' '.repeat(26)}3^03012020^1`,
+    `P012 jn${' '.repeat(29)}j^03012020^1`,
+    `P011 0${' '.repeat(31)}^03012020^1`,
+    `P012 x${' '.repeat(31)}^03012020^1`,
   ];
   const parHeader = 'P001 PLAN-PAR^02012020^1^2^5';
   const parFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
@@ -410,7 +415,8 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(parEvent.recordType,'P001');
   assert.equal(parEvent.date,'2020-01-02');
   assert.equal(parEvent.planReference,'PLAN-PAR');
-  assert.deepEqual(parEvent.parRecords.map(item => item.recordType),['P013','P013','P014','P014','P015','P016','P017','P015','P013','P044']);
+  assert.deepEqual(parEvent.parRecords.map(item => item.recordType),['P013','P013','P014','P014','P015','P016','P017','P015','P013','P044',
+    'P010','P011','P012','P011','P012']);
   assert.deepEqual(parEvent.parRecords.map(item => item.line),parChildren.map((_,index) => parEvent.line + index + 1));
   const sites = ['Mesial-vestibulär','Mesial-lingual','Distal-vestibulär','Distal-lingual','Vestibulär','Lingual',''];
   for (const [index,item] of parEvent.parRecords.slice(0,7).entries()) {
@@ -429,6 +435,21 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(Object.hasOwn(parEvent.parRecords[8],'measurement'),false);
   assert.equal(parEvent.parRecords[8].fields[0],`xxxx${measurementValues.slice(4)}`);
   assert.deepEqual(parEvent.parRecords[9].fields,['Fiktive Anmerkung']);
+  const clinicalSeries = [
+    {label:'Lockerungsgrad',values:[{tooth:'18',value:'0',meaning:'Grad 0'},{tooth:'17',value:'1',meaning:'Grad 1'},
+      {tooth:'16',value:'2',meaning:'Grad 2'},{tooth:'15',value:'3',meaning:'Grad 3'},{tooth:'48',value:'3',meaning:'Grad 3'}]},
+    {label:'Furkation',values:[{tooth:'18',value:'j',meaning:'Ja'},{tooth:'17',value:'n',meaning:'Nein'},
+      {tooth:'16',value:'1',meaning:'Grad 1'},{tooth:'15',value:'2',meaning:'Grad 2'},
+      {tooth:'14',value:'3',meaning:'Grad 3'},{tooth:'48',value:'3',meaning:'Grad 3'}]},
+    {label:'Vitalität',values:[{tooth:'18',value:'j',meaning:'Ja'},{tooth:'17',value:'n',meaning:'Nein'},
+      {tooth:'48',value:'j',meaning:'Ja'}]},
+  ];
+  for (const [index,expected] of clinicalSeries.entries()) {
+    assert.deepEqual(parEvent.parRecords[10+index].measurement,{...expected,date:'2020-01-03',method:'1',site:'',unit:''});
+  }
+  for (const index of [13,14]) assert.equal(Object.hasOwn(parEvent.parRecords[index],'measurement'),false);
+  assert.equal(parEvent.parRecords[13].fields[0],`0${' '.repeat(31)}`);
+  assert.equal(parEvent.parRecords[14].fields[0],`x${' '.repeat(31)}`);
   const parBatch = (await request(base,{cookie:admin,body:{draft:parPreview.id,token:parPreview.token,confirmed:true}})).result;
   assert.equal(parBatch.created,1);
   assert.deepEqual((await request(`${base}/${parBatch.id}`,{cookie:clinical})).result.events,[parEvent]);
@@ -441,7 +462,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(parList.total,1);
   assert.equal(parList.page,1);
   assert.equal(parList.pages,1);
-  assert.deepEqual(parList.events,[{id:parBatch.id,line:parEvent.line,date:'2020-01-02',planReference:'PLAN-PAR',recordCount:10}]);
+  assert.deepEqual(parList.events,[{id:parBatch.id,line:parEvent.line,date:'2020-01-02',planReference:'PLAN-PAR',recordCount:15}]);
   for (const cookie of [office,portal]) await request(parPath,{cookie,status:403});
   assert.equal((await request(`patients/${otherPatient}/sws-par?page=1`,{cookie:clinical})).result.total,0);
   await request(`patients/${patient}/sws-par?page=0`,{cookie:clinical,status:400});
@@ -454,6 +475,8 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const parZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
   assert.equal(parZip.status,200);
   const parFiles = unzipSync(new Uint8Array(await parZip.arrayBuffer()));
+  const parHtml = new TextDecoder().decode(parFiles['Akte.html']);
+  for (const label of ['Lockerungsgrad','Furkation','Vitalität','Grad 0','Grad 3']) assert.ok(parHtml.includes(label));
   const parArchive = JSON.parse(new TextDecoder().decode(parFiles['Akte.json']));
   const storedPar = parArchive.entries.find(entry => entry.id === parBatch.id).versions[0].data.events[0];
   assert.equal(Buffer.from(storedPar.raw,'base64').toString('latin1'),parHeader);

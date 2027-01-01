@@ -594,7 +594,12 @@ function swsHistoryPsiEvent(event) {
 function swsParMillimeters(value) {
   return /^\d{4}$/.test(value) ? String(Number(value.slice(0,2))) + ',' + value.slice(2) + ' mm' : '–';
 }
+function swsParValue(item) {
+  return Object.hasOwn(item,'meaning') ? item.meaning || '–' : swsParMillimeters(item.value);
+}
 function swsHistoryParEvent(event) {
+  const examLabels = ['','Erstbefund (P4)','Befundevaluation (BEVa)','Befundevaluation (BEVb)',
+    '1. UPT d','2. UPT d','3. UPT d','4. UPT d','UPT g','Kontrollbefund'];
   const planLabels = ['Planidentifikation','Aufnahme- oder Anlagedatum','Planstatus (Code)','Währung (Code)',
     'Kassen- oder Privatkennzeichen','Planbezug bei Therapieergänzung','Datum des zugehörigen Plans','Fallkennzeichen',
     'Behandlerkennung','PA-Punktwert (Hunderttausendstel)','Gutachterliche Befürwortung (Code)','Datum der Begutachtung',
@@ -608,10 +613,11 @@ function swsHistoryParEvent(event) {
     const values = measurement?.values || [];
     const measurementDetails = measurement ? detailList([
       ['Messreihe',measurement.label],['Befunddatum',measurement.date ? displayDate(measurement.date) : 'Ohne Angabe'],
-      ['Befundart im Export',measurement.method || 'Ohne Angabe'],['Messpunktlage',measurement.site || 'Ohne Angabe'],
+      ['Befundart im Export',measurement.method ? measurement.method + ' · ' + examLabels[Number(measurement.method)] : 'Ohne Angabe'],
+      ['Messpunktlage',measurement.site || 'Ohne Angabe'],
     ]) + (values.length ? '<div data-history-par-chart-host data-values="' + esc(JSON.stringify(values)) + '"></div>' +
       '<p data-history-par-chart-detail>Wählen Sie einen markierten Zahn, um seinen Originalwert zu sehen.</p>' : '') +
-      table(['Zahn','Originalwert','Messwert'],values.map(item => [esc(item.tooth),esc(item.value),esc(swsParMillimeters(item.value))]),
+      table(['Zahn','Originalwert','Messwert / Bedeutung'],values.map(item => [esc(item.tooth),esc(item.value),esc(swsParValue(item))]),
         'In dieser Messreihe sind keine Einzelwerte angegeben.','Messwerte dieser Originalzeile') : '';
     return '<details class="qm-review" data-history-entry="' + esc(record.line) + '" data-history-par-record><summary>' +
       esc(record.recordType + (measurement?.label ? ' · ' + measurement.label : '') + ' · Zeile ' + record.line) + '</summary>' +
@@ -12526,7 +12532,7 @@ root.addEventListener('tooth-pick',event => {
     historyParChart.setState(historyParChart.states,tooth);
     const value = JSON.parse(historyParChart.dataset.values).find(item => item.tooth === tooth);
     historyParChart.closest('[data-history-par-record]').querySelector('[data-history-par-chart-detail]').textContent = value ?
-      'Zahn ' + tooth + ' · Originalwert ' + value.value + ' · ' + swsParMillimeters(value.value) :
+      'Zahn ' + tooth + ' · Originalwert ' + value.value + ' · ' + swsParValue(value) :
       'Für Zahn ' + tooth + ' ist in dieser Zeile kein Messwert angegeben.';
     return;
   }

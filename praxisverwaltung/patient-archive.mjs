@@ -210,8 +210,8 @@ function swsArchiveParRecord({recordType,line,fields}) {
   if (!measurement) return {'Quellzeile':line,'Satzart':recordType,'Originalfelder':fields};
   const {label,date,method,site,unit,values} = measurement;
   return {'Quellzeile':line,'Satzart':recordType,'Messgröße':label,'Befunddatum':date,'Untersuchungsart (Code)':method,
-    'Messstelle':site,'Messwerte nach Zahn':values.map(({tooth,value}) =>
-      tooth + ' · ' + swsParMillimetres.format(Number(value) / 100) + ' ' + unit + ' (Original ' + value + ')'),
+    'Messstelle':site,'Messwerte nach Zahn':values.map(({tooth,value,meaning}) =>
+      tooth + ' · ' + (meaning || swsParMillimetres.format(Number(value) / 100) + ' ' + unit) + ' (Original ' + value + ')'),
     'Originalfelder':fields};
 }
 

@@ -4,6 +4,9 @@ import {readSwsDate} from './sws-patient-import.mjs';
 // SWS 2.0 § 4.1 lists the lower arch from 38 to 48.
 const swsToothOrder = [...permanentArches[0],...permanentArches[1].slice().reverse()];
 const readingTypes = {
+  P010:{label:'Lockerungsgrad',sites:[''],meanings:{0:'Grad 0',1:'Grad 1',2:'Grad 2',3:'Grad 3'}},
+  P011:{label:'Furkation',sites:[''],meanings:{j:'Ja',n:'Nein',1:'Grad 1',2:'Grad 2',3:'Grad 3'}},
+  P012:{label:'Vitalität',sites:[''],meanings:{j:'Ja',n:'Nein'}},
   P013:{label:'Sondierungstiefe',sites:['Mesial','Mesial-vestibulär','Mesial-lingual']},
   P014:{label:'Sondierungstiefe',sites:['Distal','Distal-vestibulär','Distal-lingual']},
   P015:{label:'Sondierungstiefe',sites:['Vestibulär']},
@@ -12,14 +15,22 @@ const readingTypes = {
 };
 
 export function swsParMeasurement(recordType,fields) {
-  const definition = readingTypes[recordType];
-  if (!definition) return undefined;
+  if (!Object.hasOwn(readingTypes,recordType)) return undefined;
+  const {label,sites,meanings} = readingTypes[recordType];
   const [values='',sourceDate='',method='',siteIndex=''] = fields;
   const date = readSwsDate(sourceDate);
   if (siteIndex && !/^[12]$/.test(siteIndex)) return undefined;
-  const site = definition.sites[siteIndex || '0'];
+  const site = sites[siteIndex || '0'];
+  const width = meanings ? 1 : 4;
   if (site === undefined || (sourceDate && !date) || (method && !/^[1-9]$/.test(method)) ||
-    fields.slice(4).some(Boolean) || !/^(?:[0-9]{4}| {4}){32}$/.test(values)) return undefined;
-  const readings = swsToothOrder.map((tooth,index) => ({tooth,value:values.slice(index * 4,index * 4 + 4)}));
-  return {label:definition.label,date,method,site,unit:'mm',values:readings.filter(({value}) => value !== '    ')};
+    fields.slice(4).some(Boolean) || values.length !== width * swsToothOrder.length) return undefined;
+  const blank = ' '.repeat(width);
+  const readings = swsToothOrder.map((tooth,index) => ({tooth,value:values.slice(index * width,(index + 1) * width)}))
+    .filter(({value}) => value !== blank);
+  if (meanings) {
+    if (!readings.every(({value}) => Object.hasOwn(meanings,value))) return undefined;
+    return {label,date,method,site,unit:'',values:readings.map(reading => ({...reading,meaning:meanings[reading.value]}))};
+  }
+  if (!readings.every(({value}) => /^\d{4}$/.test(value))) return undefined;
+  return {label,date,method,site,unit:'mm',values:readings};
 }

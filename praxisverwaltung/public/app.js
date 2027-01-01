@@ -3907,6 +3907,18 @@ async function correspondencePage(drafts) {
     panel(drafts ? 'Offene Entwürfe' : 'Alle Praxisbriefe',letterListing(drafts ? rows.filter(row => row.data.status === 'Entwurf') : rows,true),
       drafts ? link('Alle Praxisbriefe','correspondence','file') : link('Offene Entwürfe','correspondence/drafts','file'));
 }
+async function letterRadiographIssues(sources) {
+  const radiographs = [...new Map(sources.filter(source => source.kind === 'radiograph').map(source => [source.id,source])).values()];
+  const checks = await Promise.all(radiographs.map(async source => {
+    try {
+      const header = await api('/radiographs/' + source.id + '/header');
+      return header.birthReviewRequired ? {source,unavailable:false} : null;
+    } catch {
+      return {source,unavailable:true};
+    }
+  }));
+  return checks.filter(Boolean);
+}
 async function letterDetail(id) {
   const [row,catalog] = await Promise.all([api('/correspondence/' + id),isPortal() ? null : api('/correspondence/templates')]);
   const d = row.data;
@@ -3918,13 +3930,16 @@ async function letterDetail(id) {
       panel('Bereitstellung',detailList([['Ausgestellt am',displayDate(d.date)],['Bereitgestellt am',timestamp(d.sharedAt)],
         ['Erhalt bestätigt am',d.receivedAt ? timestamp(d.receivedAt) : '']]));
   }
+  const identityIssues = !state.recovery && (d.status === 'Entwurf' || d.status === 'Ausgestellt' && !d.sharedAt) ?
+    await letterRadiographIssues(d.sources) : [];
   if (!state.recovery && d.status === 'Entwurf') {
-    actions.push(button('Bearbeiten','letter-edit:' + id,'edit'),button('Brief ausstellen','letter-action:' + id + ':release','check','primary'),
+    actions.push(button('Bearbeiten','letter-edit:' + id,'edit'),
+      ...(identityIssues.length ? [] : [button('Brief ausstellen','letter-action:' + id + ':release','check','primary')]),
       button('Entwurf verwerfen','letter-action:' + id + ':discard','close'));
   }
   if (!state.recovery && d.status === 'Ausgestellt') {
     actions.push(button('Versand dokumentieren','letter-action:' + id + ':delivery','file'),
-      button(d.sharedAt ? 'Portalzugriff entziehen' : 'Im Portal bereitstellen','letter-action:' + id + ':' + (d.sharedAt ? 'revoke' : 'publish'),'arrow'),
+      ...(!d.sharedAt && identityIssues.length ? [] : [button(d.sharedAt ? 'Portalzugriff entziehen' : 'Im Portal bereitstellen','letter-action:' + id + ':' + (d.sharedAt ? 'revoke' : 'publish'),'arrow')]),
       button('Berichtigung anlegen','letter-action:' + id + ':correct','edit'));
   }
   const template = catalog.templates.find(option => option.id === d.template);
@@ -3938,7 +3953,11 @@ async function letterDetail(id) {
       '<div class="panel-copy actions">' + link('Patientenakte öffnen','patient/' + row.patient + '/files','people') +
       (d.replaces ? link('Ursprünglichen Brief öffnen','letter/' + d.replaces,'file') : '') +
       (d.replacement ? link('Berichtigten Brief öffnen','letter/' + d.replacement,'file') : '') + '</div>') +
-    panel('Aktenbezüge',table(['Akteneintrag','Fassung',''],d.sources.map(source =>
+    panel('Aktenbezüge',(identityIssues.length ? '<p class="panel-copy form-error">' +
+      (d.status === 'Entwurf' ? 'Vor dem Ausstellen' : 'Vor der Portalbereitstellung') +
+      ' muss der Identitätsabgleich für diese Röntgenaufnahmen bestätigt sein. ' +
+      esc(identityIssues.map(({source,unavailable}) => source.title + (unavailable ? ' (Prüfung derzeit nicht möglich)' : ' (Abgleich offen)')).join(' · ')) + '.</p>' : '') +
+      table(['Akteneintrag','Fassung',''],d.sources.map(source =>
       [esc(source.title),esc(source.version),button('Fassung ansehen','letter-source:' + source.id + ':' + source.version,'file','quiet') +
         link('Akteneintrag öffnen','record/' + source.id,'arrow','quiet')]),'Es sind keine Aktenbezüge hinterlegt.')) +
     panel('Verlauf',table(['Erfasst am','Durch','Vorgang','Angaben'],row.events.map(event => [
@@ -3963,6 +3982,7 @@ async function letterForm(id,patient,templateId,sourceId) {
   const permitted = ['note','tooth','parstatus','radiograph','scan','attachment','healthprofile'];
   const sources = (await list(null,patientId)).filter(record => permitted.includes(record.kind));
   const connected = new Map((d.sources || []).map(source => [source.id,source]));
+  const retained = new Set((d.sources || []).map(source => source.id + ':' + source.version));
   const initialSource = sources.find(source => source.id === sourceId);
   if (initialSource) connected.set(initialSource.id,{version:initialSource.version,title:initialSource.data.title});
   const fields = grid(input('title','Betreff',d.title || template.subject,'text',true) +
@@ -3975,7 +3995,7 @@ async function letterForm(id,patient,templateId,sourceId) {
       const saved = connected.get(source.id);
       return '<label class="check-field"><input type="checkbox" name="source" value="' + esc(source.id + ':' + (saved?.version || source.version)) +
         '"' + (saved ? ' checked' : '') + '>' + esc((saved?.title || source.data.title) + ' · Fassung ' + (saved?.version || source.version)) + '</label>';
-    }).join('') + '</details>' : '';
+    }).join('') + '<p data-letter-source-status role="status" aria-live="polite"></p></details>' : '';
   modal(template.title,'<details class="qm-review"><summary>Hinweise zur Vorlage</summary><ul>' + template.guidance.map(item =>
     '<li>' + esc(item) + '</li>').join('') + '</ul></details>' + fields + references,'Entwurf speichern',async form => {
     const values = serialize(form);
@@ -3990,6 +4010,38 @@ async function letterForm(id,patient,templateId,sourceId) {
     success('Entwurf gespeichert.');
     return () => id ? render() : go('letter/' + result.id);
   });
+  const form = dialog.querySelector('form');
+  const sourceStatus = form.querySelector('[data-letter-source-status]');
+  if (sourceStatus) {
+    const controls = [...form.querySelectorAll('input[name="source"]')];
+    const radiographs = new Map(sources.filter(source => source.kind === 'radiograph').map(source => [source.id,source]));
+    let generation = 0;
+    async function checkLetterSources() {
+      const token = ++generation;
+      for (const control of controls) control.setCustomValidity('');
+      const selected = controls.filter(control => control.checked && !retained.has(control.value) && radiographs.has(control.value.split(':')[0]));
+      if (!selected.length) { sourceStatus.textContent = ''; return; }
+      const message = 'Der Identitätsabgleich der ausgewählten Röntgenaufnahmen wird geprüft.';
+      selected[0].setCustomValidity(message);
+      sourceStatus.textContent = message;
+      const issues = await letterRadiographIssues(selected.map(control => {
+        const source = radiographs.get(control.value.split(':')[0]);
+        return {id:source.id,kind:source.kind,title:source.data.title};
+      }));
+      if (token !== generation || !form.isConnected) return;
+      if (issues.length) {
+        const error = 'Vor dem Speichern muss der Identitätsabgleich für diese Röntgenaufnahmen bestätigt sein. ' +
+          issues.map(({source,unavailable}) => source.title + (unavailable ? ' (Prüfung derzeit nicht möglich)' : ' (Abgleich offen)')).join(' · ') + '.';
+        selected[0].setCustomValidity(error);
+        sourceStatus.textContent = error;
+      } else {
+        selected[0].setCustomValidity('');
+        sourceStatus.textContent = 'Für die neu ausgewählten Röntgenbezüge ist kein Identitätsabgleich offen.';
+      }
+    }
+    for (const control of controls) control.addEventListener('change',checkLetterSources);
+    checkLetterSources();
+  }
 }
 async function letterAction(id,action) {
   const path = '/correspondence/' + id;

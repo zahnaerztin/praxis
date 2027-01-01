@@ -6409,3 +6409,71 @@ test('scheduled backups use Berlin wall time, preserve existing archives and rec
   const dashboard = await fetch(app.origin + '/api/dashboard',{headers:{cookie:admin}});
   assert.deepEqual((await dashboard.json()).backup,repaired);
 });
+
+test('practice letters require renewed DICOM identity review while retaining historical source revisions',async t => {
+  const directory = await mkdtemp(join(tmpdir(),'praxis-letter-dicom-'));
+  const database = join(directory,'test.sqlite');
+  const {origin,server} = await putOnPort({database,adminPassword:'Test-Dicom-Letters-123'});
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory,{recursive:true,force:true});
+  });
+  async function req(path,{cookie='',body,form,method=body || form ? 'POST' : 'GET',status=200} = {}) {
+    const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,
+      ...(body ? {'content-type':'application/json'} : {})},body:form || (body && JSON.stringify(body))});
+    const type = response.headers.get('content-type');
+    const data = type?.includes('application/json') ? await response.json() : Buffer.from(await response.arrayBuffer());
+    assert.equal(response.status,status,Buffer.isBuffer(data) ? path : JSON.stringify({path,data}));
+    return {data,cookie:response.headers.get('set-cookie')?.split(';')[0]};
+  }
+  const admin = (await req('login',{body:{login:'admin',password:'Test-Dicom-Letters-123'}})).cookie;
+  const api = async (path,body,status=200,method=body ? 'POST' : 'GET') => (await req(path,{cookie:admin,body,status,method})).data;
+  await api('profile',profile,200,'PUT');
+  const person = await api('patients',patient);
+  await api('accounts',{login:'letter.patient',role:'patient',patient:person.id,name:'Fiktives Portal',password:'Test-Portal-Letters-123'});
+  const image = fixtureDicom();
+  const form = new FormData();
+  const meta = {title:'Fiktive Röntgenaufnahme',date:'2025-01-03',origin:'In der Praxis aufgenommen',
+    region:'Einzelzahn oder Teilbereich',type:'Einzelzahnaufnahme',indication:'Fiktive Indikation',
+    expectedUid:dicomFixtureUid,expectedDigest:createHash('sha256').update(image).digest('hex'),confirmed:'on'};
+  for (const [key,value] of Object.entries(meta)) form.set(key,value);
+  form.set('file',new Blob([image]),'aufnahme.dcm');
+  const imageRow = (await req('patients/' + person.id + '/radiographs',{cookie:admin,form})).data.row;
+  const letter = {patient:person.id,template:'findings',title:'Fiktiver Befundbericht',recipient:{name:'Fiktive Praxis'},
+    sections:{reason:'Fiktiver Anlass',findings:'Fiktiver Befund'},sources:[{id:imageRow.id,version:imageRow.version}]};
+  const draft = await api('correspondence',letter);
+  const withoutSource = await api('correspondence',{...letter,sources:[]});
+  const original = await api('correspondence',letter);
+  const path = 'correspondence/' + original.id + '/action';
+  const issued = await api(path,{action:'release',version:original.version,confirmed:true});
+  const published = await api(path,{action:'publish',version:issued.version,confirmed:true});
+  const revoked = await api(path,{action:'revoke',version:published.version});
+  const imagePath = 'radiographs/' + imageRow.id;
+  const finding = {action:'finding',finding:'Fiktiver ergänzter Bildbefund',correction:'Fiktiver Nachtrag'};
+  const updatedImage = await api(imagePath,{...finding,version:imageRow.version},200,'PUT');
+  const birth = '1991-01-05';
+  await api('patients/' + person.id,{...person.details,birth,version:person.version},200,'PUT');
+  assert.equal((await api(imagePath + '/header')).birthReviewRequired,true);
+  await api('correspondence',letter,409);
+  await api('correspondence/' + withoutSource.id,{...letter,version:withoutSource.version},409,'PUT');
+  const retained = await api('correspondence/' + draft.id,{...letter,title:'Ergänzter fiktiver Entwurf',version:draft.version},200,'PUT');
+  assert.deepEqual(retained.data.sources[0],draft.data.sources[0]);
+  await api('correspondence/' + draft.id,{...letter,version:retained.version,
+    sources:[{id:imageRow.id,version:updatedImage.version}]},409,'PUT');
+  const replacement = await api(path,{action:'correct',version:revoked.version,reason:'Fiktiver Korrekturentwurf'});
+  assert.deepEqual(replacement.data.sources,original.data.sources);
+  const legacyDb = new DatabaseSync(database);
+  try {
+    legacyDb.prepare('DELETE FROM dicom_series_identity WHERE series=?').run(imageRow.data.dicom.series);
+  } finally { legacyDb.close(); }
+  await api('correspondence/' + draft.id + '/action',{action:'release',version:retained.version,confirmed:true},409);
+  await api(path,{action:'publish',version:revoked.version,confirmed:true},409);
+  const reviewed = await api(imagePath,{...finding,version:updatedImage.version,identityConfirmedBirth:birth,
+    identityReason:'Zuordnung anhand fiktiver Unterlagen erneut geprüft'},200,'PUT');
+  assert.equal((await api(imagePath + '/header')).birthReviewRequired,false);
+  const released = await api('correspondence/' + draft.id + '/action',{action:'release',version:retained.version,confirmed:true});
+  assert.equal(released.data.sources[0].version,imageRow.version);
+  assert.notEqual(reviewed.version,imageRow.version);
+  const reshared = await api(path,{action:'publish',version:revoked.version,confirmed:true});
+  assert.equal(reshared.data.sources[0].version,imageRow.version);
+});

@@ -3948,7 +3948,40 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const {title,number,date,template,receivedAt,sharedAt} = row.data;
     return {id:row.id,version:row.version,kind:row.kind,data:{title,number,date,template,receivedAt,sharedAt}};
   }
-  function normalizeLetter(input,patient) {
+  async function prepareLetterRadiographs(patient,sources,previous=[]) {
+    check(Array.isArray(sources),'Die Aktenbezüge sind ungültig.');
+    const reviews = new Map();
+    const series = new Map();
+    for (const source of sources) {
+      const retained = previous.some(item => item.id === source?.id && item.version === source?.version);
+      if (retained) continue;
+      const id = field(source?.id,'Aktenbezug',36,true);
+      const row = readRecord(id);
+      check(row?.patient === patient && letterSourceKinds.includes(row.kind),
+        'Ein Aktenbezug gehört zu einer anderen Akte oder wurde nicht gefunden.');
+      if (row.kind !== 'radiograph') continue;
+      const key = row.data.dicom.series || row.id;
+      if (!series.has(key)) series.set(key,await radiographReview(row));
+      reviews.set(id,{series:row.data.dicom.series,review:series.get(key)});
+    }
+    return reviews;
+  }
+  function checkLetterRadiograph(row,patient,reviews) {
+    const prepared = reviews.get(row.id);
+    check(prepared && prepared.series === row.data.dicom.series,
+      'Die Röntgenaufnahme wurde während der Prüfung geändert. Öffnen Sie den Praxisbrief erneut.',409);
+    check(!radiographBirthReviewRequired(row,patient,prepared.review),
+      'Dokumentieren Sie den erneuten Identitätsabgleich der Röntgenaufnahme, bevor Sie diese im Praxisbrief verwenden.',409);
+  }
+  function checkLetterRadiographs(patient,sources,reviews) {
+    for (const source of sources) {
+      const row = readRecord(source.id);
+      check(row?.patient === patient.id && letterSourceKinds.includes(row.kind),
+        'Ein Aktenbezug gehört zu einer anderen Akte oder wurde nicht gefunden.',409);
+      if (row.kind === 'radiograph') checkLetterRadiograph(row,patient,reviews);
+    }
+  }
+  function normalizeLetter(input,patient,previousSources=[],reviews=new Map()) {
     const draft = letterDraft(input);
     check(Array.isArray(input.sources || []),'Die Aktenbezüge sind ungültig.');
     const keys = new Set();
@@ -3957,11 +3990,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(!keys.has(id),'Ein Eintrag wurde mehrfach ausgewählt.');
       keys.add(id);
       const row = readRecord(id);
-      check(row?.patient === patient && letterSourceKinds.includes(row.kind),'Ein Aktenbezug gehört zu einer anderen Akte oder wurde nicht gefunden.');
+      check(row?.patient === patient.id && letterSourceKinds.includes(row.kind),'Ein Aktenbezug gehört zu einer anderen Akte oder wurde nicht gefunden.');
       check(Number.isSafeInteger(source.version) && source.version >= 1,'Die Fassung des Aktenbezugs ist ungültig.');
-      const previous = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',id,source.version));
-      check(previous,'Die Fassung des Aktenbezugs wurde nicht gefunden.',409);
-      return {id,version:source.version,title:previous.data.title,kind:row.kind};
+      const revision = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',id,source.version));
+      check(revision,'Die Fassung des Aktenbezugs wurde nicht gefunden.',409);
+      if (row.kind === 'radiograph' && !previousSources.some(item => item.id === id && item.version === source.version))
+        checkLetterRadiograph(row,patient,reviews);
+      return {id,version:source.version,title:revision.data.title,kind:row.kind};
     });
     return draft;
   }
@@ -3993,25 +4028,41 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'letter.pdf.read',row.id);
     sendPdfDownload(res,row.data.number + '.pdf',document.pdf);
   });
-  route('POST', /^\/api\/correspondence$/, clinicalRoles, async ({req,account}) => {
+  route('POST', /^\/api\/correspondence$/, clinicalRoles, async ({req,account,token}) => {
     const input = await requestBody(req);
     const patient = readPatient(field(input.patient,'Patientenakte',36,true)).id;
-    return transaction(db,() => saveRecord('letter',patient,{...normalizeLetter(input,patient),status:'Entwurf',
-      date:localDay(),event:{type:'Entwurf angelegt'}},account.id));
-  });
-  route('PUT', /^\/api\/correspondence\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
-    const input = await requestBody(req);
+    const reviews = await prepareLetterRadiographs(patient,input.sources || []);
     return transaction(db,() => {
-      const row = letterRecord(account,match[1]);
-      check(row.version === input.version && row.data.status === 'Entwurf','Der Entwurf ist inzwischen geändert oder abgeschlossen.',409);
-      return saveRecord(row.kind,row.patient,{...row.data,...normalizeLetter(input,row.patient),event:{type:'Entwurf geändert'}},account.id,row);
+      check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
+      const person = readPatient(patient);
+      return saveRecord('letter',patient,{...normalizeLetter(input,person,[],reviews),status:'Entwurf',
+        date:localDay(),event:{type:'Entwurf angelegt'}},account.id);
     });
   });
-  route('POST', /^\/api\/correspondence\/([0-9a-f-]+)\/action$/, [...clinicalRoles,'patient'], async ({req,account,match}) => {
+  route('PUT', /^\/api\/correspondence\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match,token}) => {
+    const input = await requestBody(req);
+    const initial = letterRecord(account,match[1]);
+    check(initial.version === input.version && initial.data.status === 'Entwurf','Der Entwurf ist inzwischen geändert oder abgeschlossen.',409);
+    const reviews = await prepareLetterRadiographs(initial.patient,input.sources || [],initial.data.sources);
+    return transaction(db,() => {
+      check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
+      const row = letterRecord(account,match[1]);
+      check(row.version === input.version && row.data.status === 'Entwurf','Der Entwurf ist inzwischen geändert oder abgeschlossen.',409);
+      return saveRecord(row.kind,row.patient,{...row.data,...normalizeLetter(input,readPatient(row.patient),row.data.sources,reviews),event:{type:'Entwurf geändert'}},account.id,row);
+    });
+  });
+  route('POST', /^\/api\/correspondence\/([0-9a-f-]+)\/action$/, [...clinicalRoles,'patient'], async ({req,account,match,token}) => {
     const input = await requestBody(req);
     const action = one(input.action,['release','discard','correct','publish','revoke','delivery','receipt'],'Aktion zum Praxisbrief');
     check((account.role === 'patient') === (action === 'receipt'),'Keine Berechtigung.',403);
+    let reviews;
+    if (action === 'release' || action === 'publish') {
+      const initial = letterRecord(account,match[1]);
+      check(initial.version === input.version,'Der Praxisbrief wurde zwischenzeitlich geändert.',409);
+      reviews = await prepareLetterRadiographs(initial.patient,initial.data.sources);
+    }
     return transaction(db,() => {
+      if (reviews) check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const row = letterRecord(account,match[1]);
       const data = {...row.data};
       if (action === 'receipt' && data.receivedAt && data.number === input.number) return letterView(account,row);
@@ -4025,6 +4076,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const {name,street,city,email} = profile();
         check(name && street && city,'Hinterlegen Sie die vollständige Praxisanschrift.');
         const patient = readPatient(row.patient);
+        checkLetterRadiographs(patient,data.sources,reviews);
         const original = data.replaces && letterRecord(account,data.replaces);
         check(!original || original.patient === patient.id && original.data.status === 'Ausgestellt',
           'Der ursprüngliche Praxisbrief ist inzwischen ersetzt oder nicht verfügbar.',409);
@@ -4063,6 +4115,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         if (action === 'publish') {
           check(input.confirmed === true,'Bestätigen Sie, dass die PDF-Kopie für diese Person bestimmt ist.');
           check(get('SELECT id FROM accounts WHERE patient=? AND active=1',row.patient),'Für diese Akte fehlt ein aktives Portalkonto.',409);
+          checkLetterRadiographs(readPatient(row.patient),data.sources,reviews);
         }
         data.sharedAt = action === 'publish' ? now() : null;
         data.event = {type:action === 'publish' ? 'Im Portal bereitgestellt' : 'Portalzugriff entzogen'};

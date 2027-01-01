@@ -20,7 +20,7 @@ const failureCodes = [
   '1Z001','1Z003','1Z004','1Z005','20001','2Z001','2Z002','2Z003','3Z004','3Z011','99998','99999',
 ];
 
-function parseXml(bytes,elementLimit=700) {
+function parseXml(bytes,elementLimit=700,rootNamespaces=[rootNamespace]) {
   check(bytes.length && bytes.length <= ebzUploadLimit,'Die EBZ-Datei muss XML-Daten enthalten und darf höchstens 256 KiB groß sein.');
   check(!(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf),'EBZ-Dateien benötigen UTF-8 ohne BOM.');
   let document;
@@ -51,12 +51,12 @@ function parseXml(bytes,elementLimit=700) {
   parser.on('cdata',addText);
   parser.on('closetag',() => stack.pop());
   parser.write(document).close();
-  check(root?.local === 'Nutzdaten' && root.uri === rootNamespace,'Der XML-Wurzelknoten gehört nicht zu einem EBZ-Datensatz.');
+  check(root?.local === 'Nutzdaten' && rootNamespaces.includes(root.uri),'Der XML-Wurzelknoten gehört nicht zu einem EBZ-Datensatz.');
   check(!root.text.trim() && root.children.length === 1,'Die EBZ-Datei muss genau eine Nachricht enthalten.');
   return root;
 }
 
-function heading(root,{archive = false} = {}) {
+function heading(root,{archive = false,versions = archive ? ['2.0.0','2.1.0','3.0.0'] : ['2.1.0','3.0.0']} = {}) {
   const values = {};
   const recognized = ['ik_krankenkasse','erstellungsdatum','erstellungszeit','verfahrenskennzeichen','logische_version','nachrichtentyp',
     'aktenzeichen_softwarehersteller','softwarename_und_version'];
@@ -71,7 +71,7 @@ function heading(root,{archive = false} = {}) {
     check(values.aktenzeichen_softwarehersteller.length === 3,'Das Herstelleraktenzeichen muss drei Zeichen lang sein.');
   }
   if (values.softwarename_und_version !== undefined) text(values.softwarename_und_version,600,'Softwarename und Version');
-  const schema = one(values.logische_version,archive ? ['2.0.0','2.1.0','3.0.0'] : ['2.1.0','3.0.0'],'Logische EBZ-Version');
+  const schema = one(values.logische_version,versions,'Logische EBZ-Version');
   const payerId = pattern(values.ik_krankenkasse,schema === '3.0.0' ? /^(?:10|95)\d{7}$/ : /^10\d{7}$/,'Institutionskennzeichen');
   return {
     schema,payerId,type:values.nachrichtentyp,date:date(values.erstellungsdatum,'Erstellungsdatum'),
@@ -237,13 +237,32 @@ export function readEbzTestReply(bytes) {
   return {...metadata,...reply};
 }
 
+// The GKV schema packages distinguish logical versions from XML namespaces.
+const swsZeVersions = {
+  '1.3.0':{common:'1.3',basis:'1.3',notice:'2.0'},
+  '1.4.0':{common:'1.3',basis:'1.3',notice:'2.0'},
+  '1.5.0':{common:'1.4',basis:'1.4',notice:'2.1'},
+  '1.6.0':{common:'1.5',basis:'1.5',notice:'2.2'},
+  '1.7.0':{common:'1.6',basis:'1.6',notice:'2.3'},
+  '2.0.0':{common:'2.0',basis:'2.0',notice:'3.0'},
+  '2.1.0':{common:'2.0',basis:'2.1',notice:'3.0'},
+  '3.0.0':{common:'2.0',basis:'3.0',notice:'3.0'},
+};
+const swsZeEnvelopeNamespaces = [...new Set(Object.values(swsZeVersions).map(({common}) =>
+  'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/' + common))];
+const messageNamespace = (message,version) => 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + message + '/' + version;
+
 // Archive identification checks the envelope and patient association. The
 // original bytes remain the evidence and no decision is inferred from them.
-export function readSwsParEbz(bytes) {
+function readSwsEbz(bytes,prosthetic) {
   check(bytes instanceof Uint8Array,'Die EBZ-Datei muss als Bytefolge vorliegen.');
-  const root = parseXml(bytes,10000);
-  const metadata = heading(root,{archive:true});
-  const type = one(metadata.type,['PAR','UPT','PMB','MIT','ANW','FEH'],'Nachrichtentyp der EBZ-Datei');
+  const root = parseXml(bytes,10000,prosthetic ? swsZeEnvelopeNamespaces : [rootNamespace]);
+  const metadata = heading(root,prosthetic ? {archive:true,versions:Object.keys(swsZeVersions)} : {archive:true});
+  const versions = swsZeVersions[metadata.schema];
+  const envelope = 'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/' + versions.common;
+  check(root.uri === envelope,'Der EBZ-Namensraum passt nicht zur angegebenen logischen Version.');
+  const types = prosthetic ? ['ZER','MIT','ANW','FEH'] : ['PAR','UPT','PMB','MIT','ANW','FEH'];
+  const type = one(metadata.type,types,'Nachrichtentyp der EBZ-Datei');
   const mode = root.attributes.find(attribute => attribute.uri === '' && attribute.local === 'verfahrenskennzeichen').value === 'TEBZ0' ? 'test' : 'production';
   const node = root.children[0];
   const uniqueChild = (parent,name,namespace) => {
@@ -257,13 +276,13 @@ export function readSwsParEbz(bytes) {
   let fileType;
   if (type === 'ANW' || type === 'FEH') {
     fileType = type === 'ANW' ? '4' : '5';
-    identity(node,type === 'ANW' ? 'Antwort' : 'Fehlernachricht',rootNamespace);
-    const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + type + '/2.0';
+    identity(node,type === 'ANW' ? 'Antwort' : 'Fehlernachricht',envelope);
+    const namespace = messageNamespace(type,versions.common);
     orderNumber = elementText(uniqueChild(node,'Antragsnummer_Mitteilungsnummer',namespace));
   } else {
     const notice = type === 'MIT';
-    identity(node,notice ? 'Mitteilung' : 'Antrag',rootNamespace);
-    const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + (notice ? 'MIT/3.0' : 'ANT/2.0');
+    identity(node,notice ? 'Mitteilung' : 'Antrag',envelope);
+    const namespace = notice ? messageNamespace('MIT',versions.notice) : messageNamespace('ANT',versions.common);
     uniqueChild(node,'Versicherter',namespace);
     uniqueChild(node,'Zahnarzt',namespace);
     if (notice) {
@@ -274,8 +293,8 @@ export function readSwsParEbz(bytes) {
       const service = uniqueChild(node,'Leistung',namespace);
       check(service.children.length === 1,'Die EBZ-Datei muss genau eine zugeordnete Leistung enthalten.');
       const payload = uniqueChild(service,type,namespace);
-      const version = type === 'PAR' ? (metadata.schema === '3.0.0' ? '4.0' : '3.0') : '2.0';
-      const serviceNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + type + '/' + version;
+      const version = type === 'PAR' ? (metadata.schema === '3.0.0' ? '4.0' : '3.0') : versions.common;
+      const serviceNamespace = messageNamespace(type,version);
       orderNumber = elementText(uniqueChild(payload,'Antragsnummer',serviceNamespace));
       const processing = one(elementText(uniqueChild(payload,'Verarbeitungskennzeichen',serviceNamespace)),
         type === 'UPT' ? ['10'] : ['10','21'],'Verarbeitungskennzeichen des Antrags');
@@ -284,12 +303,12 @@ export function readSwsParEbz(bytes) {
   }
   pattern(orderNumber,applications,'Antrags- oder Mitteilungsnummer');
   const procedure = orderNumber.slice(13,15);
-  check(['PA','UP','PM'].includes(procedure) &&
+  const matchingProcedure = prosthetic ? procedure === 'ZE' : ['PA','UP','PM'].includes(procedure) &&
     (type !== 'PAR' || procedure === 'PA') && (type !== 'UPT' || procedure === 'UP') &&
-    (type !== 'PMB' || procedure === 'PM') && (type !== 'MIT' || ['PA','PM'].includes(procedure)),
-  'Die Antrags- oder Mitteilungsnummer passt nicht zum PAR-Nachrichtentyp.');
+    (type !== 'PMB' || procedure === 'PM') && (type !== 'MIT' || ['PA','PM'].includes(procedure));
+  check(matchingProcedure,'Die Antrags- oder Mitteilungsnummer passt nicht zur Planart oder zum EBZ-Nachrichtentyp.');
   if (type === 'ANW' || type === 'FEH') return {type,orderNumber,procedure,mode,fileType};
-  const parties = readEbzApplicationParties(root,metadata);
+  const parties = readEbzApplicationParties(root,metadata,versions);
   const first = text(parties.insured.Vorname || '',120,'Vorname');
   const last = text(parties.insured.Name || '',120,'Nachname');
   check(first.trim() && last.trim(),'Der Name der versicherten Person fehlt.');
@@ -298,6 +317,9 @@ export function readSwsParEbz(bytes) {
   check(orderNumber.startsWith(billingNumber),'Die Antrags- oder Mitteilungsnummer passt nicht zur Praxis.');
   return {type,orderNumber,procedure,mode,fileType,patient:{first,last,birth},billingNumber};
 }
+
+export const readSwsParEbz = bytes => readSwsEbz(bytes,false);
+export const readSwsProstheticEbz = bytes => readSwsEbz(bytes,true);
 
 export function readEbzTestExportHeader(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
@@ -449,13 +471,12 @@ export function readEbzPmbApplication(xml) {
     input:{issueDate:data.Ausstellungsdatum,reasons,services},originalOrderNumber};
 }
 
-function readEbzApplicationParties(root,header) {
+function readEbzApplicationParties(root,header,versions=swsZeVersions[header.schema]) {
   const [application] = root.children;
   const notice = header.type === 'MIT';
-  identity(application,notice ? 'Mitteilung' : 'Antrag',rootNamespace);
-  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + (notice ? 'MIT/3.0' : 'ANT/2.0');
-  const baseVersion = header.schema === '3.0.0' ? '3.0' : header.schema === '2.0.0' ? '2.0' : '2.1';
-  const baseNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-basis/' + baseVersion;
+  identity(application,notice ? 'Mitteilung' : 'Antrag',root.uri);
+  const antNamespace = notice ? messageNamespace('MIT',versions.notice) : messageNamespace('ANT',versions.common);
+  const baseNamespace = messageNamespace('basis',versions.basis);
   const party = name => {
     const node = application.children.find(child => child.local === name);
     identity(node,name,antNamespace);

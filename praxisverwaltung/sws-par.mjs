@@ -35,11 +35,18 @@ export function swsParMeasurement(recordType,fields) {
   return {label,date,method,site,unit:'mm',values:readings};
 }
 
-export function swsParEbzReference({recordType,fields}) {
-  if (recordType !== 'P100') return undefined;
+function swsEbzReference(fields,numberPattern) {
   const [orderNumber='',name='',fileType='',dispatchStatus=''] = fields;
-  if (!/^(?:0\d{12}|(?:21|26)\d{11})(?:PA|UP|PM)[A-Za-z0-9]{15}$/.test(orderNumber) ||
+  if (!numberPattern.test(orderNumber) ||
     name.length > 240 || !/^[^\\/<>:"|?*\x00-\x1f]+\.xml$/iu.test(name) || name.trim() !== name ||
     !/^[1-5]$/.test(fileType) || (dispatchStatus && !/^[1-3]$/.test(dispatchStatus)) || fields.slice(4).some(Boolean)) return undefined;
   return {orderNumber,name,fileType,dispatchStatus};
+}
+
+export function swsParEbzReference({recordType,fields}) {
+  return recordType === 'P100' ? swsEbzReference(fields,/^(?:0\d{12}|(?:21|26)\d{11})(?:PA|UP|PM)[A-Za-z0-9]{15}$/) : undefined;
+}
+
+export function swsProstheticEbzReference({recordType,fields}) {
+  return recordType === 'Z100' ? swsEbzReference(fields,/^(?:0\d{12}|(?:21|26)\d{11})ZE[A-Za-z0-9]{15}$/) : undefined;
 }

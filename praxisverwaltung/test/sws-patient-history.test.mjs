@@ -9,7 +9,8 @@ import {test} from 'node:test';
 import {unzipSync} from 'fflate';
 import {saveBackup} from '../backup.mjs';
 import {createApp} from '../server.mjs';
-import {buildEbzTestPar} from '../ebz.mjs';
+import {buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,prepareHkp} from '../ebz.mjs';
+import {readEbzHkpParties,readSwsProstheticEbz} from '../ebz-reply.mjs';
 
 // Ausschließlich künstliche Patientendaten und Leistungssätze.
 const header = ['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
@@ -1148,4 +1149,173 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     alteredZe.prepare("UPDATE revisions SET data=json_set(data,'$.events[0].prostheticRecords[0].fields[2]','9999') WHERE record=?").run(zeBatch.id);
   } finally { alteredZe.close(); }
   await assert.rejects(saveBackup(zeBackupPath,join(directory,'invalid-ze.sqlite')),/Importnachweis/);
+  const zePatient = {details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',
+    first:'Adele',last:'Mustermann',birth:'1980-05-02'}};
+  const zePractice = {street:'Musterweg 1',email:''};
+  const zePlanData = {title:'Fiktiver HKP',date:'2026-12-01',body:'Versorgung',subsidy:'750',care:'Gleichartige Versorgung',
+    standard:'Regelversorgung',planType:'06',bonus:'0',labLocation:'Berlin',
+    teeth:[{tooth:'16',finding:'ww',standard:'K',therapy:'KM'}],findings:[{number:'1.1',regions:'16',count:'1'}],
+    bema:[{number:'20a',count:'1'}],goz:[{number:'2200',count:'1',regions:'16',title:'Krone'}],
+    hBema:'500',hGoz:'400',materials:'850'};
+  const zeInput = {synthetic:true,patientAgreement:true,payerId:'100000001',billingNumber:'030000001',dentistNumber:'000000191',
+    dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',practicePhone:'030 000000',patientStreet:'Musterweg',
+    patientHouse:'2',patientPostal:'10115',patientCity:'Berlin',country:'DE',insuredType:'1',personGroup:'00',submissionDate:'2027-01-02'};
+  const initialZe = buildEbzTestHkp({plan:{data:prepareHkp(zePlanData)},patient:zePatient,practice:zePractice,input:zeInput});
+  const originalZe = {orderNumber:initialZe.orderNumber,issued:'2026-12-01',firstIssued:'2026-12-01',approved:'2026-12-03',
+    parties:readEbzHkpParties(initialZe.xml)};
+  const changedZeApplication = buildEbzTestHkp({plan:{data:prepareHkp({...zePlanData,date:'2026-12-04',materials:'900'})},
+    patient:zePatient,practice:zePractice,input:zeInput,original:originalZe});
+  const zeNotice = buildEbzTestHkpExtension({original:originalZe,
+    input:{synthetic:true,unchanged:true,issueDate:'2026-12-05',submissionDate:'2027-01-02'}});
+  const zeAnswer = (number,mode='TEBZ0') => `<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0"
+    xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0" ik_krankenkasse="100000001"
+    erstellungsdatum="20270103" erstellungszeit="10:00:00" verfahrenskennzeichen="${mode}" logische_version="3.0.0" nachrichtentyp="ANW">
+    <Antwort><r:Verarbeitungskennzeichen>10</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>${number}</r:Antragsnummer_Mitteilungsnummer>
+    <r:Antwortkennzeichen>1</r:Antwortkennzeichen><r:Datum_der_Entscheidung>20270103</r:Datum_der_Entscheidung></Antwort></Nutzdaten>`;
+  const zeFailure = number => `<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0"
+    xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-FEH/2.0" ik_krankenkasse="100000001"
+    erstellungsdatum="20270103" erstellungszeit="11:00:00" verfahrenskennzeichen="TEBZ0" logische_version="3.0.0" nachrichtentyp="FEH">
+    <Fehlernachricht><r:Antragsnummer_Mitteilungsnummer>${number}</r:Antragsnummer_Mitteilungsnummer>
+    <r:MessageID>fehler@praxis.invalid</r:MessageID><r:Fehler><r:Fehlerinformation><r:Fehlernummer>01001</r:Fehlernummer>
+    </r:Fehlerinformation></r:Fehler></Fehlernachricht></Nutzdaten>`;
+  const zeArtifacts = [
+    {number:initialZe.orderNumber,name:'Erstantrag.xml',fileType:'1',type:'ZER',xml:initialZe.xml},
+    {number:changedZeApplication.orderNumber,name:'Aenderung.xml',fileType:'2',type:'ZER',xml:changedZeApplication.xml},
+    {number:zeNotice.orderNumber,name:'Mitteilung.xml',fileType:'3',type:'MIT',xml:zeNotice.xml},
+    {number:initialZe.orderNumber,name:'Antwort.xml',fileType:'4',type:'ANW',xml:zeAnswer(initialZe.orderNumber)},
+    {number:changedZeApplication.orderNumber,name:'Fehler.xml',fileType:'5',type:'FEH',xml:zeFailure(changedZeApplication.orderNumber)},
+    {number:zeNotice.orderNumber,name:'Mitteilung-Antwort.xml',fileType:'4',type:'ANW',xml:zeAnswer(zeNotice.orderNumber)},
+    {number:initialZe.orderNumber,name:'Erstantrag-echt.xml',fileType:'1',type:'ZER',mode:'production',
+      xml:initialZe.xml.replace('verfahrenskennzeichen="TEBZ0"','verfahrenskennzeichen="EEBZ0"')},
+    {number:initialZe.orderNumber,name:'Antwort-echt.xml',fileType:'4',type:'ANW',mode:'production',
+      xml:zeAnswer(initialZe.orderNumber,'EEBZ0')},
+  ];
+  for (const item of zeArtifacts) {
+    const identity = readSwsProstheticEbz(Buffer.from(item.xml));
+    assert.equal(identity.type,item.type);
+    assert.equal(identity.orderNumber,item.number);
+    assert.equal(identity.mode,item.mode || 'test');
+  }
+  const zeEbzFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','Z000 1','Z001 ZE-EBZ^2^141240^^ZA',
+    ...zeArtifacts.map(item => `Z100 ${item.number}^${item.name}^${item.fileType}`),
+    'Z000 1','Z001 ZE-ANDERER^2^141240^^ZA',`Z100 ${initialZe.orderNumber}^Andere-Antwort.xml^4`]);
+  const zeEbzPreview = (await preview(zeEbzFile)).result;
+  const zeEbzBatch = (await request(base,{cookie:admin,body:{draft:zeEbzPreview.id,token:zeEbzPreview.token,confirmed:true}})).result;
+  const zeEbzEvent = zeEbzPreview.events[0];
+  assert.equal(zeEbzEvent.recordType,'Z001');
+  assert.equal(zeEbzEvent.prostheticRecords.length,zeArtifacts.length);
+  const beforeZeEbz = new DatabaseSync(database,{readOnly:true});
+  const beforeZeEbzRecords = beforeZeEbz.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient);
+  const beforeExports = beforeZeEbz.prepare('SELECT count(*) AS n FROM ebz_exports').get().n;
+  beforeZeEbz.close();
+  const zeEbzPaths = zeArtifacts.map((item,index) => ({...item,line:zeEbzEvent.prostheticRecords[index].line,
+    path:`${base}/${zeEbzBatch.id}/ze-ebz/${zeEbzEvent.prostheticRecords[index].line}`}));
+  const zeEbzNamed = item => '?name=' + encodeURIComponent(item.name);
+  const zeEbzConfirm = {'X-SWS-EBZ-Confirmed':'1'};
+  const zeEbzPreviewUpload = (item,cookie=admin,status=200,body=Buffer.from(item.xml)) =>
+    request(item.path + '/preview' + zeEbzNamed(item),{cookie,body,binary:true,status});
+  const zeEbzSave = (item,checked,cookie=admin,status=200,body=Buffer.from(item.xml),headers=zeEbzConfirm) =>
+    request(item.path + zeEbzNamed(item) + '&token=' + encodeURIComponent(checked.token),{cookie,body,binary:true,headers,status});
+  const zeEbzBefore = (await request(`${base}/${zeEbzBatch.id}`,{cookie:clinical})).result.events[0];
+  for (const [index,item] of zeEbzPaths.entries()) {
+    assert.deepEqual(zeEbzBefore.prostheticRecords[index].ebzReference,
+      {orderNumber:item.number,name:item.name,fileType:item.fileType,dispatchStatus:''});
+  }
+  for (const index of [3,4,5,7]) await zeEbzPreviewUpload(zeEbzPaths[index],admin,409);
+  await request(zeEbzPaths[0].path + '/preview?name=falsch.xml',
+    {cookie:admin,body:Buffer.from(zeEbzPaths[0].xml),binary:true,status:409});
+  await request(`${base}/${zeEbzBatch.id}/ze-ebz/99999/preview` + zeEbzNamed(zeEbzPaths[0]),
+    {cookie:admin,body:Buffer.from(zeEbzPaths[0].xml),binary:true,status:404});
+  await request(`patients/${otherPatient}/sws-history/${zeEbzBatch.id}/ze-ebz/${zeEbzPaths[0].line}/preview` + zeEbzNamed(zeEbzPaths[0]),
+    {cookie:admin,body:Buffer.from(zeEbzPaths[0].xml),binary:true,status:404});
+  const wrongZePerson = Buffer.from(initialZe.xml.replace('<bas:Vorname>Adele</bas:Vorname>','<bas:Vorname>Andere</bas:Vorname>'));
+  assert.notDeepEqual(wrongZePerson,Buffer.from(initialZe.xml));
+  await zeEbzPreviewUpload(zeEbzPaths[0],admin,409,wrongZePerson);
+  await zeEbzPreviewUpload(zeEbzPaths[0],admin,409,Buffer.from(changedZeApplication.xml));
+  const anonymousFailure = Buffer.from(zeFailure(changedZeApplication.orderNumber).replace(
+    `<r:Antragsnummer_Mitteilungsnummer>${changedZeApplication.orderNumber}</r:Antragsnummer_Mitteilungsnummer>`,''));
+  await zeEbzPreviewUpload(zeEbzPaths[4],admin,400,anonymousFailure);
+  const zeDtd = Buffer.from(initialZe.xml.replace('<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE Nutzdaten [<!ENTITY x SYSTEM "file:///does-not-exist">]>'));
+  await zeEbzPreviewUpload(zeEbzPaths[0],admin,400,zeDtd);
+  await request(zeEbzPaths[0].path + '/preview' + zeEbzNamed(zeEbzPaths[0]),{cookie:admin,
+    body:Buffer.from(initialZe.xml),binary:true,headers:{'content-type':'text/plain'},status:415});
+  for (const cookie of [clinical,office,portal]) await zeEbzPreviewUpload(zeEbzPaths[0],cookie,403);
+  const zeEbzChecked = [];
+  for (const index of [0,1,2,3,4,5]) {
+    const item = zeEbzPaths[index];
+    const checked = (await zeEbzPreviewUpload(item)).result;
+    assert.equal(checked.digest,createHash('sha256').update(Buffer.from(item.xml)).digest('hex'));
+    assert.equal(checked.size,Buffer.byteLength(item.xml));
+    assert.equal(checked.orderNumber,item.number);
+    assert.equal(checked.name,item.name);
+    assert.equal(checked.type,item.type);
+    assert.equal(checked.mode,'test');
+    assert.ok(checked.token);
+    if (index === 0) {
+      await zeEbzSave(item,checked,admin,400,Buffer.from(item.xml),{});
+      await zeEbzSave(item,{...checked,token:'invalid'},admin,409);
+      await zeEbzSave(item,checked,admin,409,Buffer.from(item.xml + '\n'));
+      for (const cookie of [clinical,office,portal]) await zeEbzSave(item,checked,cookie,403);
+    }
+    const saved = (await zeEbzSave(item,checked)).result;
+    assert.equal(saved.digest,checked.digest);
+    const retried = (await zeEbzSave(item,checked)).result;
+    assert.equal(retried.digest,checked.digest);
+    zeEbzChecked[index] = checked;
+  }
+  const otherPlanLine = zeEbzPreview.events[1].prostheticRecords[0].line;
+  await request(`${base}/${zeEbzBatch.id}/ze-ebz/${otherPlanLine}/preview?name=Andere-Antwort.xml`,
+    {cookie:admin,body:Buffer.from(zeAnswer(initialZe.orderNumber)),binary:true,status:409});
+  // Eine Testdatei mit gleicher Nummer legitimiert keine Antwort aus dem Produktivverfahren.
+  await zeEbzPreviewUpload(zeEbzPaths[7],admin,409);
+  for (const index of [6,7]) {
+    const item = zeEbzPaths[index];
+    const checked = (await zeEbzPreviewUpload(item)).result;
+    assert.equal(checked.mode,'production');
+    assert.equal(checked.orderNumber,item.number);
+    await zeEbzSave(item,checked);
+    zeEbzChecked[index] = checked;
+  }
+  const zeEbzAfter = (await request(`${base}/${zeEbzBatch.id}`,{cookie:clinical})).result.events[0];
+  for (const [index,item] of zeEbzPaths.entries()) {
+    const file = zeEbzAfter.prostheticRecords[index].ebzFile;
+    assert.equal(file.digest,zeEbzChecked[index].digest);
+    assert.equal(file.size,Buffer.byteLength(item.xml));
+    assert.equal(file.type,item.type);
+    assert.equal(file.mode,item.mode || 'test');
+    assert.ok(file.uploaded);
+    const downloaded = await fetch(origin + '/api/' + item.path,{headers:{cookie:clinical}});
+    assert.equal(downloaded.status,200);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()),Buffer.from(item.xml));
+    for (const cookie of [office,portal]) assert.equal((await fetch(origin + '/api/' + item.path,{headers:{cookie}})).status,403);
+  }
+  const afterZeEbz = new DatabaseSync(database,{readOnly:true});
+  try {
+    assert.deepEqual(afterZeEbz.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),beforeZeEbzRecords);
+    assert.equal(afterZeEbz.prepare('SELECT count(*) AS n FROM ebz_exports').get().n,beforeExports);
+    assert.equal(afterZeEbz.prepare('SELECT count(*) AS n FROM sws_prosthetic_ebz_files WHERE batch=?').get(zeEbzBatch.id).n,zeArtifacts.length);
+  } finally { afterZeEbz.close(); }
+  const zeEbzZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(zeEbzZip.status,200);
+  const zeEbzFiles = unzipSync(new Uint8Array(await zeEbzZip.arrayBuffer()));
+  const zeEbzArchive = JSON.parse(new TextDecoder().decode(zeEbzFiles['Akte.json']));
+  assert.equal(zeEbzArchive.swsProstheticEbzFiles.filter(item => item.batch === zeEbzBatch.id).length,zeArtifacts.length);
+  for (const item of zeEbzPaths) {
+    assert.deepEqual(Buffer.from(zeEbzFiles[`SWS-EBZ/${zeEbzBatch.id}/${item.line}.xml`]),Buffer.from(item.xml));
+  }
+  const zeEbzBackupPath = join(directory,'ze-ebz-backup.sqlite');
+  await saveBackup(database,zeEbzBackupPath);
+  const zeEbzBackup = new DatabaseSync(zeEbzBackupPath);
+  try {
+    assert.deepEqual(Buffer.from(zeEbzBackup.prepare('SELECT xml FROM sws_prosthetic_ebz_files WHERE batch=? AND line=?')
+      .get(zeEbzBatch.id,zeEbzPaths[0].line).xml),Buffer.from(initialZe.xml));
+    zeEbzBackup.exec('DROP TRIGGER sws_prosthetic_ebz_no_update');
+    const changedXml = Buffer.from(initialZe.xml.replace('Musterkasse','Andere Kasse'));
+    assert.notDeepEqual(changedXml,Buffer.from(initialZe.xml));
+    const changedDigest = createHash('sha256').update(changedXml).digest('hex');
+    zeEbzBackup.prepare('UPDATE sws_prosthetic_ebz_files SET xml=?,digest=? WHERE batch=? AND line=?')
+      .run(changedXml,changedDigest,zeEbzBatch.id,zeEbzPaths[0].line);
+  } finally { zeEbzBackup.close(); }
+  await assert.rejects(saveBackup(zeEbzBackupPath,join(directory,'invalid-ze-ebz.sqlite')));
 });

@@ -16,7 +16,7 @@ import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
-import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply,readSwsParEbz } from './ebz-reply.mjs';
+import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply,readSwsParEbz,readSwsProstheticEbz } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { buildEbzTestPmb } from './ebz-pmb.mjs';
@@ -64,7 +64,7 @@ import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invo
 import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
 import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsSourceLimit } from './sws-patient-import.mjs';
-import { swsParEbzReference,swsParMeasurement } from './sws-par.mjs';
+import { swsParEbzReference,swsParMeasurement,swsProstheticEbzReference } from './sws-par.mjs';
 import { readSwsLabIdentity,swsLabReference,verifySwsLabInvoice } from './sws-labor.mjs';
 import { swsInvoiceDetails,swsReceivableAmounts } from './sws-invoices.mjs';
 import { swsMigrationTotals } from './sws-migration-review.mjs';
@@ -1841,13 +1841,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const swsParEbzFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.type,f.mode,f.filename,f.digest,
       f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_par_ebz_files f
       JOIN records r ON r.id=f.batch JOIN accounts a ON a.id=f.author WHERE r.patient=? ORDER BY f.batch,f.line`,patient.id);
+    const swsProstheticEbzFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.type,f.mode,f.filename,f.digest,
+      f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_prosthetic_ebz_files f
+      JOIN records r ON r.id=f.batch JOIN accounts a ON a.id=f.author WHERE r.patient=? ORDER BY f.batch,f.line`,patient.id);
     const swsLabFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.filename,f.digest,
       f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_lab_files f
       JOIN records r ON r.id=f.batch AND r.patient=f.patient JOIN accounts a ON a.id=f.author
       WHERE f.patient=? ORDER BY f.batch,f.line`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,ebzKfoEndings,ebzKfoResumptions,ebzKfoCourseNotices,
-      ebzKfoPaperNotices,ebzKfoPaperEndings,pmbBases,pmbAmendments,parTransferReviews,hkpTransferReviews,swsParEbzFiles,swsLabFiles,
+      ebzKfoPaperNotices,ebzKfoPaperEndings,pmbBases,pmbAmendments,parTransferReviews,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsLabFiles,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -2000,6 +2003,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ebzPlans.get(entry.export),'ebz_test_delivery_reports','eml','id=?',[entry.id],true));
     for (const entry of data.swsParEbzFiles) files.push(versioned(1,'SWS-EBZ/' + entry.batch + '/' + entry.line + '.xml',
       entry.filename,entry.batch,'sws_par_ebz_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
+    for (const entry of data.swsProstheticEbzFiles) files.push(versioned(1,'SWS-EBZ/' + entry.batch + '/' + entry.line + '.xml',
+      entry.filename,entry.batch,'sws_prosthetic_ebz_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
     for (const entry of data.swsLabFiles) files.push(versioned(1,'SWS-FLAB/' + entry.batch + '/' + entry.line + '.xml',
       entry.filename,entry.batch,'sws_lab_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
     for (const [entries,links,folder,label,table] of [
@@ -2733,7 +2738,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return result;
   });
   const swsHistoryPageSize = 50;
-  const swsParEbzSummary = 'SELECT line,digest,length(xml) AS size,type,mode,uploaded FROM sws_par_ebz_files WHERE batch=?';
+  const swsEbzArchives = {
+    ebz:{table:'sws_par_ebz_files',planType:'P001',childKey:'parRecords',sourceType:'P100',reader:readSwsParEbz,
+      reference:swsParEbzReference,action:'sws.ebz',planLabel:'PAR-Plan'},
+    'ze-ebz':{table:'sws_prosthetic_ebz_files',planType:'Z001',childKey:'prostheticRecords',sourceType:'Z100',reader:readSwsProstheticEbz,
+      reference:swsProstheticEbzReference,action:'sws.ze.ebz',planLabel:'Zahnersatzplan'},
+  };
+  const swsEbzSummary = table => `SELECT line,digest,length(xml) AS size,type,mode,uploaded FROM ${table} WHERE batch=?`;
   const swsInvoiceKey = id => /^\d+$/.test(id || '') ? id.replace(/^0+(?=\d)/,'') : '';
   function swsInvoiceOccurrences(events,event,fields) {
     const key = swsInvoiceKey(fields[16]);
@@ -2760,7 +2771,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         ({recordType,fields,line,measurement:swsParMeasurement(recordType,fields),
           ebzReference:swsParEbzReference({recordType,fields}),ebzFile:ebzFiles.get(line)}))};
       if (event.recordType === 'Z001') return {...event,planFields:fields,
-        prostheticRecords:prostheticRecords.map(({recordType,fields,line}) => ({recordType,fields,line}))};
+        prostheticRecords:prostheticRecords.map(({recordType,fields,line}) =>
+          ({recordType,fields,line,ebzReference:swsProstheticEbzReference({recordType,fields}),ebzFile:ebzFiles.get(line)}))};
       if (event.recordType === 'R001') return {...event,invoice:swsInvoiceView(event,fields,swsInvoiceOccurrences(events,event,fields)),invoiceFields:fields,
         ...(invoicePlan ? {invoicePlan:{recordType:invoicePlan.recordType,line:invoicePlan.line,fields:invoicePlan.fields}} : {})};
       return event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields),
@@ -2878,7 +2890,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(index >= 0,'Die Zeile gehört nicht zu diesem Verlauf.',404);
       pageNumber = Math.floor(index / swsHistoryPageSize) + 1;
     }
-    const ebzFiles = new Map(all(swsParEbzSummary,row.id).map(({line,...file}) => [line,file]));
+    const ebzFiles = new Map(Object.values(swsEbzArchives).flatMap(({table}) =>
+      all(swsEbzSummary(table),row.id).map(({line,...file}) => [line,file])));
     const labFiles = new Map(all(`SELECT order_number AS orderNumber,digest,length(xml) AS size,uploaded
       FROM sws_lab_files WHERE patient=?`,row.patient).map(({orderNumber,...file}) => [orderNumber,file]));
     const page = swsHistoryPage(row.data.events,pageNumber,ebzFiles,labFiles);
@@ -2910,61 +2923,90 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   function swsEbzSource(account,match) {
     const row = recordAccess(account,match[2]);
-    const line = Number(match[3]);
+    const archive = swsEbzArchives[match[3]];
+    const line = Number(match[4]);
     check(row.patient === match[1] && row.kind === 'swshistory' && Number.isSafeInteger(line),'Historischer Verlauf nicht gefunden.',404);
-    const plan = row.data.events.find(event => event.recordType === 'P001' && event.parRecords.some(child => child.line === line));
-    const source = plan?.parRecords.find(child => child.line === line);
-    const reference = source && swsParEbzReference(source);
+    const plan = row.data.events.find(event => event.recordType === archive.planType && event[archive.childKey].some(child => child.line === line));
+    const source = plan?.[archive.childKey].find(child => child.line === line);
+    const reference = source && archive.reference(source);
     check(reference,'In dieser Akte ist keine gültige EBZ-Quellzeile hinterlegt.',404);
-    return {row,plan,line,reference};
+    return {row,plan,line,reference,archive};
   }
-  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/ebz\/(\d+)(\/preview)?$/, ['admin'], async ({req,account,match,url}) => {
-    const {row,plan,line,reference} = swsEbzSource(account,match);
-    const preview = Boolean(match[4]);
+  function swsEvidencePreview(kind,account,session,row,line,patientVersion,digest) {
+    const signature = expires => createHmac('sha256',patientImportKey)
+      .update(JSON.stringify([kind,expires,account.id,session,row.patient,row.id,line,patientVersion,digest])).digest('hex');
+    return {
+      issue() {
+        const expires = Date.now() + 15 * 60_000;
+        return expires + '.' + signature(expires);
+      },
+      verify(token) {
+        const supplied = /^(\d{13})\.([0-9a-f]{64})$/.exec(token || '');
+        check(supplied && Number(supplied[1]) >= Date.now() && timingSafeEqual(Buffer.from(supplied[2],'hex'),
+          Buffer.from(signature(Number(supplied[1])),'hex')),
+        'Die Datei stimmt nicht mit der gültigen Vorschau überein. Prüfen Sie die Datei erneut.',409);
+      },
+    };
+  }
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/(ebz|ze-ebz)\/(\d+)(\/preview)?$/, ['admin'],
+    async ({req,account,match,url,token:session}) => {
+    const {row,plan,line,reference,archive} = swsEbzSource(account,match);
+    const {table,sourceType,action} = archive;
+    const checkedFolder = sourceType === 'Z100';
+    const preview = Boolean(match[5]);
     check(['application/xml','application/octet-stream','text/xml'].includes(req.headers['content-type']?.split(';')[0]),
       'Wählen Sie die originale EBZ-XML-Datei.',415);
-    check(url.searchParams.get('name') === reference.name,'Der Dateiname stimmt nicht mit der P100-Quellzeile überein.',409);
+    check(url.searchParams.get('name') === reference.name,'Der Dateiname stimmt nicht mit der ' + sourceType + '-Quellzeile überein.',409);
+    check(!checkedFolder || preview || req.headers['x-sws-ebz-confirmed'] === '1','Bestätigen Sie den geprüften patientenbezogenen SWS-Exportordner.');
     const bytes = await requestBytes(req,ebzUploadLimit);
     const digest = sha(bytes);
-    check(preview || url.searchParams.get('digest') === digest,'Die Datei stimmt nicht mit der bestätigten Vorschau überein.',409);
-    const evidence = readSwsParEbz(bytes);
+    const patient = readPatient(row.patient);
+    const previewToken = checkedFolder ? swsEvidencePreview(action,account,session,row,line,patient.version,digest) : null;
+    if (!preview) {
+      if (previewToken) previewToken.verify(url.searchParams.get('token'));
+      else check(url.searchParams.get('digest') === digest,'Die Datei stimmt nicht mit der bestätigten Vorschau überein.',409);
+    }
+    const evidence = archive.reader(bytes);
     check(evidence.orderNumber === reference.orderNumber && reference.fileType === evidence.fileType,
-      'Antragsnummer oder Nachrichtenart stimmt nicht mit der P100-Quellzeile überein.',409);
+      'Antragsnummer oder Nachrichtenart stimmt nicht mit der ' + sourceType + '-Quellzeile überein.',409);
     const result = {digest,size:bytes.length,type:evidence.type,mode:evidence.mode,name:reference.name,orderNumber:evidence.orderNumber};
     return transaction(db,() => {
-      const current = get(swsParEbzSummary + ' AND line=?',row.id,line);
+      const current = get(swsEbzSummary(table) + ' AND line=?',row.id,line);
       check(!current || current.digest === digest,'Zu dieser Quellzeile wurde bereits eine andere Originaldatei archiviert.',409);
-      if (current) return {...result,uploaded:current.uploaded};
-      check(!get(`SELECT 1 FROM sws_par_ebz_files f JOIN records r ON r.id=f.batch
+      if (current) return {...result,uploaded:current.uploaded,...(preview && previewToken ? {token:previewToken.issue()} : {})};
+      check(!get(`SELECT 1 FROM ${table} f JOIN records r ON r.id=f.batch
         WHERE f.order_number=? AND f.mode=? AND r.patient<>? LIMIT 1`,evidence.orderNumber,evidence.mode,row.patient),
       'Diese Antragsnummer ist bereits einer anderen Akte zugeordnet.',409);
       if (evidence.patient) {
-        const patient = readPatient(row.patient);
         check(evidence.patient.birth === patient.details.birth && ['first','last'].every(key =>
           swsIdentityName(evidence.patient[key]) === swsIdentityName(patient.details[key])),
         'Patientendaten der EBZ-Datei stimmen nicht mit dieser Akte überein.',409);
       } else {
-        check(get(`SELECT 1 FROM sws_par_ebz_files WHERE batch=? AND line>? AND line<=? AND order_number=? AND mode=?
-          AND type IN ('PAR','UPT','PMB','MIT') LIMIT 1`,row.id,plan.line,plan.parRecords.at(-1).line,evidence.orderNumber,evidence.mode),
-        'Archivieren Sie zuerst die zugehörige Ausgangsdatei in diesem PAR-Plan.',409);
+        check(get(`SELECT 1 FROM ${table} WHERE batch=? AND line>? AND line<=? AND order_number=? AND mode=?
+          AND type IN ('PAR','UPT','PMB','ZER','MIT') LIMIT 1`,row.id,plan.line,plan[archive.childKey].at(-1).line,evidence.orderNumber,evidence.mode),
+        'Archivieren Sie zuerst die zugehörige Ausgangsdatei in diesem ' + archive.planLabel + '.',409);
       }
-      audit(account.id,preview ? 'sws.ebz.preview' : 'sws.ebz.import',row.id + ':' + line + ':' + digest);
-      if (preview) return result;
+      const target = row.id + ':' + line + ':' + digest;
+      if (preview) {
+        audit(account.id,action + '.preview',target);
+        return {...result,...(previewToken ? {token:previewToken.issue()} : {})};
+      }
       const uploaded = now();
-      run(`INSERT INTO sws_par_ebz_files(batch,line,order_number,type,mode,filename,xml,digest,uploaded,author)
+      run(`INSERT INTO ${table}(batch,line,order_number,type,mode,filename,xml,digest,uploaded,author)
         VALUES (?,?,?,?,?,?,?,?,?,?)`,row.id,line,evidence.orderNumber,evidence.type,evidence.mode,reference.name,bytes,digest,uploaded,account.id);
+      audit(account.id,action + '.import',target,uploaded);
       return {...result,uploaded};
     });
   });
-  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/ebz\/(\d+)$/, clinicalRoles, ({res,account,match}) => {
-    const {row,line,reference} = swsEbzSource(account,match);
-    const file = get('SELECT xml,digest FROM sws_par_ebz_files WHERE batch=? AND line=?',row.id,line);
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/(ebz|ze-ebz)\/(\d+)$/, clinicalRoles, ({res,account,match}) => {
+    const {row,line,reference,archive} = swsEbzSource(account,match);
+    const file = get(`SELECT xml,digest FROM ${archive.table} WHERE batch=? AND line=?`,row.id,line);
     check(file,'Die EBZ-Originaldatei ist noch nicht archiviert.',404);
     check(sha(file.xml) === file.digest,'Die archivierte EBZ-Datei stimmt nicht mit ihrer Prüfsumme überein.',503);
-    audit(account.id,'sws.ebz.download',row.id + ':' + line);
+    audit(account.id,archive.action + '.download',row.id + ':' + line);
     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename*=UTF-8''" +
       encodeURIComponent(reference.name).replace(/['()*]/g,char => '%' + char.charCodeAt(0).toString(16)),
-      'Content-Length':file.xml.length});
+      'Cache-Control':'no-store','Content-Length':file.xml.length});
     res.end(file.xml);
   });
   function swsLabSource(account,match) {
@@ -2977,8 +3019,6 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(reference,'In dieser Akte ist keine gültige Fremdlabor-Quellzeile hinterlegt.',404);
     return {row,line,reference};
   }
-  const swsLabToken = (expires,account,session,row,line,patientVersion,digest) => createHmac('sha256',patientImportKey)
-    .update(JSON.stringify(['sws.lab',expires,account.id,session,row.patient,row.id,line,patientVersion,digest])).digest('hex');
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/lab\/(\d+)(\/preview)?$/, ['admin'],
     async ({req,account,match,url,token:session}) => {
       const {row,line,reference} = swsLabSource(account,match);
@@ -2993,7 +3033,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(identity.orderNumber === reference.orderNumber,'Die Auftragsnummer stimmt nicht mit der L003-Quellzeile überein.',409);
       const result = {...identity,digest,size:bytes.length,name:reference.name};
       return transaction(db,() => {
-        const patientVersion = readPatient(row.patient).version;
+        const previewToken = swsEvidencePreview('sws.lab',account,session,row,line,readPatient(row.patient).version,digest);
         const current = get('SELECT digest,uploaded FROM sws_lab_files WHERE patient=? AND order_number=?',
           row.patient,reference.orderNumber);
         check(!current || current.digest === digest,'Für diesen Fremdlaborauftrag ist bereits eine andere Originaldatei archiviert.',409);
@@ -3001,14 +3041,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Diese Originaldatei ist bereits einer anderen Akte zugeordnet.',409);
         const target = row.id + ':' + line + ':' + digest;
         if (preview) {
-          const expires = Date.now() + 15 * 60_000;
           audit(account.id,'sws.lab.preview',target);
-          return {...result,token:expires + '.' + swsLabToken(expires,account,session,row,line,patientVersion,digest)};
+          return {...result,token:previewToken.issue()};
         }
-        const supplied = /^(\d{13})\.([0-9a-f]{64})$/.exec(url.searchParams.get('token') || '');
-        check(supplied && Number(supplied[1]) >= Date.now() && timingSafeEqual(Buffer.from(supplied[2],'hex'),
-          Buffer.from(swsLabToken(Number(supplied[1]),account,session,row,line,patientVersion,digest),'hex')),
-        'Die Datei stimmt nicht mit der gültigen Vorschau überein. Prüfen Sie die Datei erneut.',409);
+        previewToken.verify(url.searchParams.get('token'));
         if (current) return {...result,uploaded:current.uploaded};
         const uploaded = now();
         run(`INSERT INTO sws_lab_files(patient,order_number,batch,line,filename,xml,digest,uploaded,author)

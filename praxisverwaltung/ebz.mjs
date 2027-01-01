@@ -260,6 +260,8 @@ export function hkpFirstIssueDate(origin,previous) {
   }
 }
 
+export const hkpZerSubsidyKey = (bonus,firstIssued) => String(Number(bonus) + (firstIssued >= '2027-01-01' ? 4 : 0));
+
 export function buildEbzTestHkp({plan,patient,practice,input,original=null,therapyStep=null,now}) {
   check(plan.data.type === 'HKP' && plan.data.hkp,'Der EBZ-Testdatensatz benötigt einen strukturierten Heil- und Kostenplan.');
   check(!plan.data.hkp.approvalWaiver,'Für die dokumentierte genehmigungsfreie Wiederherstellung wird kein EBZ-Antrag erstellt.',409);
@@ -292,7 +294,7 @@ export function buildEbzTestHkp({plan,patient,practice,input,original=null,thera
   const {teeth,findings,bema,goz,remarks,remarkCodes,hBema,hGoz,materials,total,planType,bonus,hardship,labLocation,directBilling} = plan.data.hkp;
   const firstIssued = original ? day(original.firstIssued,'Erstmaliges Ausstellungsdatum') : issued;
   check(!original || firstIssued <= original.issued,'Das erstmalige Ausstellungsdatum liegt nach dem ursprünglichen Testantrag.');
-  const subsidyKey = String(Number(bonus) + (firstIssued >= '2027-01-01' ? 4 : 0));
+  const subsidyKey = hkpZerSubsidyKey(bonus,firstIssued);
   const subsidyFindings = findings.map(row => block('zer','Befund_fuer_Festzuschuss',[
     tag('zer','Befundnummer',row.number),toothLocations(row.regions),tag('zer','Anzahl',row.count),
   ]));

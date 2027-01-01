@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {buildEbzTestHkp,buildEbzTestHkpExtension,hkpFirstIssueDate,prepareHkp} from '../ebz.mjs';
 import {buildEbzHkpTransferArtifact,verifyEbzHkpTransferArtifact} from '../ebz-hkp-transfer.mjs';
+import {hkpEbzAmendmentReview,hkpEbzContent} from '../hkp-ebz-compare.mjs';
 import {readEbzHkpParties,readEbzHkpTransferApplication} from '../ebz-reply.mjs';
 
 const person={details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Ada',last:'Beispiel',birth:'1990-01-05'}};
@@ -18,6 +19,27 @@ const data={title:'Fiktiver HKP',date:'2026-12-01',body:'Versorgung',subsidy:'75
 const input={synthetic:true,patientAgreement:true,payerId:'100000001',billingNumber:'030000001',dentistNumber:'000000191',
   dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',practicePhone:'030 000000',patientStreet:'Musterweg',
   patientHouse:'2',patientPostal:'10115',patientCity:'Berlin',country:'DE',insuredType:'1',personGroup:'00'};
+
+test('ZER amendment comparison ignores ordering while retaining clinical, regional and quantity changes',()=>{
+  const previous = prepareHkp({...data,teeth:[...data.teeth,{tooth:'17',finding:'f',standard:'B',therapy:'BM'}],
+    findings:[{number:'1.1',regions:'16,17',count:'2'},{number:'1.3',regions:'16',count:'1'}]}).hkp;
+  const reordered = {...previous,teeth:[...previous.teeth].reverse(),findings:[...previous.findings].reverse()
+    .map(row => ({...row,regions:[...row.regions].reverse()}))};
+  assert.equal(hkpEbzContent(reordered),hkpEbzContent(previous));
+  assert.deepEqual(hkpEbzAmendmentReview(previous,reordered),
+    {teeth:[],removedFindings:[],addedFindings:[],notesChanged:false,observation:'unchanged'});
+  const changed = {...reordered,teeth:reordered.teeth.map(row => row.tooth === '16' ? {...row,finding:'k'} : row),
+    findings:reordered.findings.map(row => row.number === '1.1' ? {...row,regions:['17'],count:'1'} : row)};
+  const review = hkpEbzAmendmentReview(previous,changed);
+  assert.equal(review.observation,'changed');
+  assert.deepEqual(review.teeth,[{tooth:'16',before:{finding:'ww',standard:'K',therapy:'KM'},after:{finding:'k',standard:'K',therapy:'KM'}}]);
+  assert.deepEqual(review.removedFindings,[{number:'1.1',regions:['16','17'],count:'2'}]);
+  assert.deepEqual(review.addedFindings,[{number:'1.1',regions:['17'],count:'1'}]);
+  assert.equal(hkpEbzAmendmentReview(previous,{...previous,materials:99000}).observation,'unchanged');
+  assert.equal(hkpEbzAmendmentReview(previous,{...previous,remarks:'Geänderter Freitextbefund'}).observation,'review');
+  const duplicated = {...previous,findings:[...previous.findings,previous.findings[0]]};
+  assert.deepEqual(hkpEbzAmendmentReview(previous,duplicated).addedFindings,[previous.findings[0]]);
+});
 
 test('ZER transfer XML preserves the original issue date, clinical fields and subsidy key in both official schemas',async t=>{
   const schemaRoot=process.env.PRAXIS_EBZ_SCHEMA_DIR;

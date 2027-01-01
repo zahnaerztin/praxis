@@ -4715,6 +4715,9 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(amendmentOrigin.origin.id,ebz.id);
   assert.equal(amendmentOrigin.origin.plan_version,acceptedPlan.version);
   assert.equal(amendmentOrigin.origin.approval,imported.id);
+  assert.equal(amendmentOrigin.amendmentReview.observation,'unchanged');
+  assert.equal(amendmentOrigin.amendmentReview.firstIssued,hkpInput.date);
+  assert.equal(amendmentOrigin.amendmentReview.subsidyKey,'0');
   const readyAmendment = {...amendmentInput,version:amendedPlan.version,approval:amendmentOrigin.origin.approval};
   await admin(amendmentPath,{...readyAmendment,synthetic:false},400);
   await admin(amendmentPath,{...readyAmendment,confirmed:false},400);
@@ -4731,6 +4734,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(amendmentDetail.amendment.original_export,ebz.id);
   assert.equal(amendmentDetail.amendment.approval_reply,imported.id);
   assert.equal(amendmentDetail.amendment.reason,readyAmendment.reason);
+  assert.deepEqual(amendmentDetail.amendmentReview,amendmentOrigin.amendmentReview);
   assert.equal(amendmentDetail.amendmentDispatchProblem,null);
   assert.equal((await admin(amendmentPath,readyAmendment)).id,amendment.id);
   const updatedApproval = await importReply(ebzReply({order:ebz.orderNumber,version:'3.0.0',made:'20270102'})
@@ -4738,6 +4742,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
     .replace('<r:Datum_der_Entscheidung>20270102','<r:Datum_der_Entscheidung>20261231'));
   const obsolete = await admin('ebz/' + amendment.id);
   assert.match(obsolete.amendmentDispatchProblem,/Testbewilligung.*nicht mehr maßgeblich/);
+  assert.deepEqual(obsolete.amendmentReview,amendmentOrigin.amendmentReview);
   const amendmentDispatch = {synthetic:true,messageId:'aenderung-zer@praxis.invalid',date:'2027-01-03',reference:'Fiktive Testübergabe'};
   await admin('ebz/' + amendment.id + '/test-dispatches',amendmentDispatch,409);
   await admin(amendmentPath,readyAmendment,409);
@@ -4775,17 +4780,23 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const secondOrigin = await admin('ebz/plans/' + secondHkp.id,{...ebzInput,version:secondHkpAccepted.version});
   const secondApproval = await importReply(ebzReply({order:secondOrigin.orderNumber}));
   const extraAmendmentPath = 'hkp/' + secondHkp.id + '/ebz-amendment';
-  const reviseSecondHkp = async (version,materials) => {
+  const reviseSecondHkp = async (version,materials,changes = {}) => {
     const revised = await secondHkpAction('revise',version,{reason:'Fiktive neue Planung'});
-    const draft = await admin('records/' + secondHkp.id,{...planForm,materials,version:revised.version},200,'PUT');
+    const draft = await admin('records/' + secondHkp.id,{...planForm,materials,...changes,version:revised.version},200,'PUT');
     return approveSecondHkp(draft);
   };
   const secondHkpRevised = await reviseSecondHkp(secondHkpAccepted.version,'930');
   const unsent = await admin(extraAmendmentPath,{...readyAmendment,version:secondHkpRevised.version,original:secondOrigin.id,approval:secondApproval.id});
-  const secondHkpLatest = await reviseSecondHkp(secondHkpRevised.version,'940');
-  assert.equal((await admin(extraAmendmentPath)).origin.id,secondOrigin.id);
+  const secondHkpLatest = await reviseSecondHkp(secondHkpRevised.version,'940',{
+    teeth:[{...planForm.teeth[0],finding:'k'},...planForm.teeth.slice(1)],
+  });
+  const secondAmendmentBasis = await admin(extraAmendmentPath);
+  assert.equal(secondAmendmentBasis.origin.id,secondOrigin.id);
+  assert.equal(secondAmendmentBasis.amendmentReview.observation,'changed');
+  assert.equal(secondAmendmentBasis.amendmentReview.teeth[0].after.finding,'k');
   assert.match((await admin('ebz/' + unsent.id)).amendmentDispatchProblem,/früheren.*HKP-Fassung/);
   const latestAmendment = await admin(extraAmendmentPath,{...readyAmendment,version:secondHkpLatest.version,original:secondOrigin.id,approval:secondApproval.id});
+  assert.deepEqual((await admin('ebz/' + latestAmendment.id)).amendmentReview,secondAmendmentBasis.amendmentReview);
   assert.notEqual(latestAmendment.id,unsent.id);
   const originalExtensionPath = 'ebz/' + secondOrigin.id + '/hkp-extension';
   const historicalExtensionInput = {...extensionInput,version:secondHkpLatest.version,approval:secondApproval.id,

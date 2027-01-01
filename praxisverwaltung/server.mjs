@@ -12,9 +12,9 @@ import {
   Problem,check,field,one,day,decimal,clinicalKinds,recordKinds,validateRecord,validateInvoiceItem,invoiceDurationIssue,gozCatalog,
   qmChecklist,qmDocumentCategories,qmNextReview,qmReviewOutcomes,consentDecisions,consentRecipients,time,
 } from './domain.mjs';
-import { applicationParties,buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,hkpFirstIssueDate,prepareHkp } from './ebz.mjs';
+import { applicationParties,buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,hkpFirstIssueDate,hkpZerSubsidyKey,prepareHkp } from './ebz.mjs';
 import {buildEbzHkpTransferArtifact,hkpTransferArtifactMatches,hkpTransferXmlDigest,verifyEbzHkpTransferArtifact} from './ebz-hkp-transfer.mjs';
-import { hkpEbzContent } from './hkp-ebz-compare.mjs';
+import { hkpEbzAmendmentReview,hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
@@ -10385,12 +10385,32 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const found = hkpAmendmentOrigin(plan);
     if (!found?.original) return found;
     const {original,approval} = found;
-    const prior = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',plan.id,original.plan_version));
+    const prior = hkpAmendmentPlanRevision(plan.id,original.plan_version);
     if (hkpEbzContent(prior.data.hkp) === hkpEbzContent(plan.data.hkp))
       return {blocked:'Die aktuelle Fassung enthält keine Änderungen an den HKP-Antragsdaten.'};
     if (plan.data.date < approval.decided)
       return {blocked:'Das Plandatum liegt vor der maßgeblichen Testgenehmigung. Prüfen Sie Ausstellungsdatum und Planfassung.'};
-    return found;
+    return {...found,prior};
+  }
+  function hkpAmendmentPlanRevision(plan,version) {
+    return parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',plan,version));
+  }
+  function hkpAmendmentFirstIssue(original) {
+    return hkpFirstIssueDate({id:original.id,plan:original.plan,issued:readEbzTestExportHeader(original.xml).issued},id => {
+      const row = get(`SELECT e.id,e.plan,e.xml FROM ebz_hkp_amendments h
+        JOIN ebz_exports e ON e.id=h.original_export WHERE h.amendment=?`,id);
+      return row ? {id:row.id,plan:row.plan,issued:readEbzTestExportHeader(row.xml).issued} : null;
+    });
+  }
+  function hkpStoredAmendmentReview(entry,amendment,snapshot) {
+    const {prior_xml,amendment_xml,approved_on} = get(`SELECT o.xml AS prior_xml,e.xml AS amendment_xml,
+      json_extract(t.message,'$.decided') AS approved_on
+      FROM ebz_hkp_amendments h JOIN ebz_exports o ON o.id=h.original_export JOIN ebz_exports e ON e.id=h.amendment
+      JOIN ebz_test_replies t ON t.id=h.approval_reply WHERE h.amendment=?`,entry.id);
+    const prior = hkpAmendmentPlanRevision(entry.plan,amendment.original_version);
+    const firstIssued = hkpAmendmentFirstIssue({id:amendment.original_export,plan:entry.plan,xml:prior_xml});
+    const subsidyKey = readEbzHkpTransferApplication(amendment_xml).clinical.find(node => node.name === 'Zuschusshoehe').value;
+    return {...hkpEbzAmendmentReview(prior.data.hkp,snapshot.data.hkp),firstIssued,approvedOn:approved_on,subsidyKey};
   }
   function hkpAmendmentMatches(amendment,basis) {
     return basis?.original?.id === amendment.original_export && basis.approval.id === amendment.approval_reply;
@@ -10423,9 +10443,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     if (!found?.original || existing?.earlier_activity || problem && existing.has_activity)
       return {version:plan.version,origin:null,blocked:found?.blocked || problem || null,existing};
     const {id,order_number,plan_version,simulated_date} = found.original;
+    const firstIssued = hkpAmendmentFirstIssue(found.original);
+    const amendmentReview = {...hkpEbzAmendmentReview(found.prior.data.hkp,plan.data.hkp),firstIssued,
+      approvedOn:found.approval.decided,subsidyKey:hkpZerSubsidyKey(plan.data.hkp.bonus,firstIssued)};
     return {version:plan.version,origin:{id,order_number,plan_version,simulated_date,approval:found.approval.id,decided:found.approval.decided,
       approvalDate:found.approval.date},
-      existing,canReplace:Boolean(existing && !current),blocked:problem};
+      amendmentReview,existing,canReplace:Boolean(existing && !current),blocked:problem};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-amendment$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -10457,11 +10480,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(submission >= original.simulated_date && submission >= approval.decided && submission >= approval.date,
         'Die simulierte Erstellung liegt vor dem Vorantrag oder seiner Testgenehmigung.');
       const originalHeader = readEbzTestExportHeader(original.xml);
-      const firstIssued = hkpFirstIssueDate({id:original.id,plan:original.plan,issued:originalHeader.issued},id => {
-        const row = get(`SELECT e.id,e.plan,e.xml FROM ebz_hkp_amendments h
-          JOIN ebz_exports e ON e.id=h.original_export WHERE h.amendment=?`,id);
-        return row ? {id:row.id,plan:row.plan,issued:readEbzTestExportHeader(row.xml).issued} : null;
-      });
+      const firstIssued = hkpAmendmentFirstIssue(original);
       const artifact = buildEbzTestHkp({plan,patient:readPatient(plan.patient),input:{...input,patientAgreement:true},original:{orderNumber:original.order_number,
         issued:originalHeader.issued,firstIssued,approved:approval.decided,parties:readEbzHkpParties(original.xml)}});
       const id = saveEbzArtifact(plan,account,artifact);
@@ -12382,6 +12401,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const hkpExtensionLink = get('SELECT original_export FROM ebz_hkp_extensions WHERE notice=?',entry.id);
     const amendment = get(hkpAmendmentLinks + ' WHERE h.amendment=?',entry.id) || null;
     const amendmentDispatchProblem = amendment ? hkpAmendmentDispatchProblem(entry,amendment) : null;
+    const amendmentReview = amendment ? hkpStoredAmendmentReview(entry,amendment,snapshot) : null;
     const kbCase = ['KG','KB'].includes(entry.area);
     const kbAmendment = kbCase ? get(ebzKbAmendmentLinks + ' WHERE m.amendment=?',entry.id) || null : null;
     const kbBasis = kbCase ? ebzKbPredecessor(entry.plan,entry.area) : null;
@@ -12482,7 +12502,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const originSnapshot = sourceOrigin ? parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',
       sourceOrigin.original_record,sourceOrigin.original_version)) : null;
     audit(account.id,'ebz.history.read',entry.id);
-    return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,amendmentDispatchProblem,
+    return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,amendmentReview,amendmentDispatchProblem,
       kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
       kfoTransferCandidate:kfoTransferCandidateValue,kfoTransferReviews,parTransferCandidate,parTransferReviews,

@@ -5526,7 +5526,7 @@ async function kfoFeedbackClarificationForm(id) {
   form.elements.clarifiedOn.max = state.today;
 }
 async function ebzDetail(id) {
-  const {entry,snapshot,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,hkpExtensionProblem,hkpNoticeDispatchProblem,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse,kfoTransferCandidate,kfoTransferReviews = [],kfoFeedbackClarification} = await api('/ebz/' + id);
+  const {entry,snapshot,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,hkpExtensionProblem,hkpNoticeDispatchProblem,amendment,amendmentReview,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse,kfoTransferCandidate,kfoTransferReviews = [],kfoFeedbackClarification} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
@@ -5634,6 +5634,7 @@ async function ebzDetail(id) {
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
         (hkpExtension.previous_notice ? link('Vorherige Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
       '</div>',ebzDownload(entry.id)) +
+    (amendment && amendmentReview ? panel('Befundvergleich zum Änderungstest',hkpAmendmentReviewContent(amendmentReview,entry.simulated_date)) : '') +
     (pmb && pmbBasis ? panel('Intern dokumentierte Anspruchsgrundlage',detailList([
       ['Anspruchsgrundlage',{care_grade:'Pflegegrad',integration_assistance:'Eingliederungshilfe',both:'Pflegegrad und Eingliederungshilfe'}[pmbBasis.entitlement] || pmbBasis.entitlement],
       ['Nachweis',pmbBasis.evidence],
@@ -5783,8 +5784,33 @@ async function ebzHkpExtensionForm(id,previous) {
     form.elements.issueDate.max = form.elements.submissionDate.max = hkpExpiryDate;
   }
 }
+function hkpAmendmentReviewContent(review,submissionDate = '') {
+  const observations = {
+    changed:'Unterschiede in den Befunddaten sind erkennbar. Prüfen Sie fachlich, ob eine Befundänderung vorliegt.',
+    review:'Die Änderungen lassen sich nicht eindeutig einordnen. Prüfen Sie den Befund fachlich.',
+    unchanged:'Im strukturierten Vergleich sind keine Unterschiede im Befund erkennbar. Prüfen Sie den Befund fachlich.',
+  };
+  const toothValue = value => value ? [value.finding && 'Befund ' + value.finding,
+    value.standard && 'Regelversorgung ' + value.standard,value.therapy && 'Therapie ' + value.therapy].filter(Boolean).join(' · ') || 'Keine Angabe' : 'Nicht enthalten';
+  const findings = (items,label) => items.length ? '<h4>' + esc(label) + '</h4><ul>' + items.map(item =>
+    '<li>' + esc(item.number + ' · ' + (item.regions.join(', ') || 'ohne Region') + ' · Anzahl ' + item.count) + '</li>').join('') + '</ul>' : '';
+  const transition = String(review.approvedOn || '').startsWith('2026-') && String(submissionDate || '').startsWith('2027-');
+  return detailList([['Erstmaliges Ausstellungsdatum des Testantrags',displayDate(review.firstIssued)],
+    ['Testbewilligung vom',displayDate(review.approvedOn)],['Technischer ZER-Zuschussschlüssel',String(review.subsidyKey)]]) +
+    '<p>' + esc(observations[review.observation] || observations.review) + '</p>' +
+    (review.notesChanged ? '<p>Bemerkungen, weitere Befundangaben oder die Art des Plans wurden geändert. Prüfen Sie, ob die Änderung den Befund betrifft.</p>' : '') +
+    (review.teeth.length ? table(['Zahn','Vorheriger Testplan','Aktuelle Änderung'],review.teeth.map(item =>
+      [item.tooth,toothValue(item.before),toothValue(item.after)].map(esc)),undefined,'Befundvergleich der Zähne') :
+      '<p>Keine abweichenden strukturierten Zahnangaben im Vergleich.</p>') +
+    findings(review.removedFindings,'Im bisherigen Testplan enthalten') + findings(review.addedFindings,'In der aktuellen Änderung enthalten') +
+    '<div data-hkp-amendment-transition role="status"' + (transition ? '' : ' hidden') + '><p>Für eine 2026 bewilligte Planung und einen Änderungsantrag 2027 nennt die Fallübersicht bei Entscheidung 2027: mit Befundänderung die Festzuschüsse 2027, ohne Befundänderung weiterhin die Festzuschüsse 2026. Prüfen Sie die Einordnung anhand der Unterlagen; dieser Vergleich trifft keine automatische Feststellung.</p>' +
+      '<p><a class="text-link" href="https://www.kzv-berlin.de/fileadmin/user_upload_kzv/Praxis-Service/3_Publikationen/1_Rundschreiben/2026/Rundschreiben_2026_11_KZV-Berlin_fuer_kzv-berlin.de.pdf#page=12" target="_blank" rel="noopener noreferrer">KZV Berlin · Rundschreiben 11/2026, Seite 12 (neues Tab)</a></p></div>' +
+    '<p>Die Testbewilligung des Vorantrags gilt nicht automatisch für die Änderung. Diese Angaben bestimmen keine tatsächliche Zahlung.</p>';
+}
 async function ebzHkpAmendmentForm(id) {
-  const [row,{version,origin,existing,canReplace,blocked}] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/ebz-amendment')]);
+  const view = clinicalRecordFormContext();
+  const [row,{version,origin,existing,canReplace,blocked,amendmentReview}] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/ebz-amendment')]);
+  if (!view.canOpen()) return;
   if (row.version !== version) throw new Error('Der HKP wurde beim Öffnen geändert. Laden Sie die Planansicht erneut.');
   if (!origin || existing && !canReplace) {
     modal('EBZ-Änderungsantrag für Zahnersatz',
@@ -5799,19 +5825,30 @@ async function ebzHkpAmendmentForm(id) {
     '<p>Die unsignierte XML-Datei ist für einen Test mit ausschließlich erfundenen Versicherten-, Praxis- und Kostenträgerdaten bestimmt.</p>' +
     (canReplace ? '<p>' + esc(blocked) + ' Die frühere Testdatei bleibt im Verlauf.</p>' : '') +
     detailList([['Aktuelle Planfassung',row.version],['Vorheriger Testantrag',origin.order_number],
-      ['Vorherige Planfassung',origin.plan_version],['Testgenehmigung vom',displayDate(origin.decided)]]) +
+      ['Vorherige Planfassung',origin.plan_version],...(amendmentReview ? [] : [['Testgenehmigung vom',displayDate(origin.decided)]])]) +
     '<p>Der Änderungsantrag enthält die vollständigen Angaben der aktuellen Planfassung und verweist auf den vorherigen genehmigten Testantrag.</p>' +
+    (amendmentReview ? '<section class="panel-copy"><h3>Befundvergleich zum Änderungstest</h3>' + hkpAmendmentReviewContent(amendmentReview,earliest) + '</section>' : '') +
     grid(input('submissionDate','Simuliertes Erstellungsdatum',earliest,'date',true) +
       area('reason','Interner Grund für den Änderungsantrag','')) +
     boolField('confirmed','Die aktuelle Planfassung, der Bezug zum genehmigten Testantrag und die unveränderten Beteiligten sind geprüft.') +
     boolField('synthetic','Alle Angaben sind fiktiv.'),'Änderungstestdatei erstellen',async form => {
+    view.checkView();
     const saved = await api('/hkp/' + id + '/ebz-amendment','POST',{...serialize(form),version:row.version,
       original:origin.id,approval:origin.approval,confirmed:form.elements.confirmed.checked,synthetic:form.elements.synthetic.checked});
+    if (!view.onOriginalView(form)) return;
     success(saved.existing ? 'Der Änderungstest ist bereits vorhanden.' : 'EBZ-Änderungstest erstellt.');
-    go('ebz/' + saved.id);
-  });
+    return () => go('ebz/' + saved.id);
+  },{focusErrors:true});
   const form = dialog.querySelector('form');
   form.elements.submissionDate.min = firstPossible;
+  const transition = form.querySelector('[data-hkp-amendment-transition]');
+  if (transition) {
+    const syncTransition = () => { transition.hidden = !(String(amendmentReview.approvedOn || '').startsWith('2026-') &&
+      form.elements.submissionDate.value.startsWith('2027-')); };
+    form.elements.submissionDate.addEventListener('input',syncTransition);
+    form.elements.submissionDate.addEventListener('change',syncTransition);
+    syncTransition();
+  }
   form.elements.confirmed.required = true;
   form.elements.synthetic.required = true;
 }

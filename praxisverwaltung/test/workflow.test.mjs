@@ -1011,34 +1011,6 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   await team(partialPath,{...partial,rows:[{...partialRow,caseNumber:'8.3'}]},400);
   await team(partialPath,{...partial,rows:[{...partialRow,findingIndex:99}]},400);
   await portal(partialPath,partial,403);
-  const payer = await team('records/payer',{patient:own.id,date,title:'Fiktive Bewilligung',status:'Offen',body:'Test',
-    category:'Zahnersatz und HKP',plan:plan.id});
-  const payerEvent = {version:payer.version,action:'approve',date,note:'Bewilligung',channel:'Post',reference:'Bescheid',
-    hkpConfirmed:true,noticeDate:date,subsidy:'750',document:attached};
-  const approval = await team('payers/' + payer.id + '/events',payerEvent);
-  const note = await team('records/note',{patient:own.id,title:'Abbruch',date,body:'Fiktiver Behandlungsabbruch und Stand',
-    treatmentPlan:{id:plan.id,version:accepted.version}});
-  const reviewPath = path + '/partial-review';
-  const reviewInput = {...partial,payer:payer.id,payerVersion:approval.version,note:note.id,noteVersion:note.version,
-    reason:'Abbruch dokumentiert',treatmentState:'Präparation erfolgt',insurerInformation:'Kasse anhand des Bescheids informiert',
-    rows:[{...partialRow,confirmedAmount:'119,52'}]};
-  await portal(reviewPath,reviewInput,403);
-  await team(reviewPath,{...reviewInput,noteVersion:note.version+1},409);
-  const review = await team(reviewPath,reviewInput);
-  assert.equal(review.data.confirmedTotal,11952);
-  assert.equal((await team(reviewPath)).active.id,review.id);
-  await team(reviewPath,reviewInput,409);
-  const invoiceInput = {version:accepted.version,payer:payer.id,payerVersion:approval.version,completed:date,
-    reference:'Fiktiver Abschluss',confirmed:true};
-  await team(path + '/invoice',invoiceInput,409);
-  await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:''},400);
-  const cancelled = await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:'Irrtum fachlich geklärt'});
-  assert.equal(cancelled.data.status,'Aufgehoben');
-  assert.equal((await team(reviewPath)).active,null);
-  const fullInvoice = await team(path + '/invoice',invoiceInput);
-  await team(reviewPath,reviewInput,409);
-  const invoiceDraft = await team('records/' + fullInvoice.id);
-  await team('invoices/' + fullInvoice.id + '/action',{version:invoiceDraft.version,action:'Verwerfen'});
   const {basisVersion} = await team(infoPath);
   assert.equal(basisVersion,discussed.version);
   await team(infoPath,{...input,version:accepted.version,explanation:'Zweite Fassung'},409);

@@ -2127,7 +2127,7 @@ async function gkvSubmissionForm(id,action,submission) {
   const dateLabel = action === 'receipt' ? 'Datum der Eingangsbestätigung' :
     action === 'statement' ? 'Datum des Abrechnungsbelegs' : 'Datum des externen Vorgangs';
   modal(gkvSubmissionLabels[action],(action === 'receipt' ?
-    '<p>Übernehmen Sie das Datum aus der Eingangsbestätigung der KZV. Die Wiedervorlage einer offenen Rückfrage bleibt fällig.</p>' : '') + grid(details +
+    '<p>Übernehmen Sie das Datum aus der Eingangsbestätigung der KZV. Eine offene Rückfrage und ihre Wiedervorlage bleiben erhalten.</p>' : '') + grid(details +
     input('date',dateLabel,state.today,'date',true) +
     input('reference','Externe Referenz','','text',send) +
     (action === 'query' ? input('due','Wiedervorlage','','date') : '') +

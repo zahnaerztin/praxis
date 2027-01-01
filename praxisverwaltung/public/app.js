@@ -1781,7 +1781,9 @@ async function labView(row) {
   }
   const events = d.events.map(event => [esc(displayDate(event.date)),esc(labEventLabels[event.action]),esc(event.actor),
     [event.channel,event.delivery,event.category,event.reference,event.note].filter(Boolean).map(esc).join('<br>') +
-    (event.document ? '<br><a class="text-link" href="/api/attachments/' + esc(event.document.id) + '">' + esc(event.document.title) + '</a>' : '')]);
+    (event.document ? '<br><a class="text-link" href="/api/attachments/' + esc(event.document.id) + '">' + esc(event.document.title) + '</a>' +
+      button(event.document.version ? 'Fassung ' + event.document.version + ' ansehen' : 'Originalfassung ansehen',
+        'letter-source:' + event.document.id + ':' + (event.document.version || 1),'clock','quiet') : '')]);
   return '<a class="text-link back" href="#patient/' + row.patient + '/labor">‹ Laboraufträge der Akte</a>' +
     pageHead(d.title,patient.name + ' · ' + d.status,actions) +
     panel('Zuordnung in der Praxis',detailList([['Auftragsdatum',displayDate(d.date)],['Labor',d.lab.name],['Status',d.status]]) +
@@ -6570,7 +6572,9 @@ async function labOrderForm(id,patient,plan) {
   });
 }
 async function labActionForm(id,action) {
+  const context = clinicalRecordFormContext();
   const row = await api('/records/' + id);
+  if (!context.canOpen()) return;
   const selectReference = () => input('reference','Externe Referenz');
   let fields;
   if (action === 'release') {
@@ -6585,8 +6589,10 @@ async function labActionForm(id,action) {
     fields = selectReference() + area('note','Grund und vereinbarte Nacharbeit','');
   } else if (action === 'document') {
     const docs = await list('attachment',row.patient);
+    if (!context.canOpen()) return;
     fields = select('category','Art der Unterlage',['Kostenvoranschlag','Lieferschein','Laborrechnung','Erklärung zur Sonderanfertigung','Sonstige Unterlage']) +
-      selectReference() + select('attachment','Vorhandenes PDF',[['','Neue Datei auswählen'],...docs.map(d => [d.id,d.data.title])],'',false) +
+      selectReference() + select('attachment','Vorhandenes PDF',[['','Neue Datei auswählen'],...docs.map(d =>
+        [d.id + ':' + d.version,d.data.title + ' · Fassung ' + d.version])],'',false) +
       input('upload','Neue PDF-Datei bis 5 MiB','','file') + input('documentTitle','Titel für eine neue PDF-Datei');
   } else if (action === 'complete') {
     fields = boolField('confirm','Ich habe den letzten Rücklauf geprüft.') + area('note','Ergebnis der Prüfung','',false);
@@ -6595,16 +6601,24 @@ async function labActionForm(id,action) {
   }
   const review = action === 'release' ? '<p>Der Ausdruck enthält die Auftragsnummer und die Angaben für das Labor.</p>' : '';
   modal(labLabels[action],review + grid(input('date','Datum des Vorgangs',state.today,'date',true) + fields),labLabels[action],async form => {
+    context.checkView();
     const value = serialize(form);
     if (action === 'document') {
       if (Boolean(value.attachment) === Boolean(value.upload?.size)) throw new Error('Wählen Sie ein vorhandenes PDF oder laden Sie eine neue Datei hoch.');
-      if (value.upload?.size) value.file = {...await encodePdfFile(value.upload),title:value.documentTitle};
+      if (value.attachment) {
+        const [record,version] = value.attachment.split(':');
+        value.attachment = record;
+        value.attachmentVersion = Number(version);
+      } else {
+        value.file = {...await encodePdfFile(value.upload),title:value.documentTitle};
+      }
       delete value.upload;
       delete value.documentTitle;
     }
+    context.checkView();
     await api('/labor/' + id + '/action','POST',{...value,action,version:row.version,confirm:form.elements.confirm?.checked === true});
     success('Laborvorgang dokumentiert.');
-    await render();
+    if (context.onOriginalView(form)) return () => render();
   });
 }
 async function gkvCaseForm(id,quarter,patientId,psiId,treatment) {

@@ -573,12 +573,17 @@ test('laboratory orders keep a released work order, clinical access boundaries a
   const pdf = '%PDF-1.4\n% Fiktive Laborunterlage\n';
   const file = {title:'Laborbeleg',filename:'beleg.pdf',content:Buffer.from(pdf).toString('base64')};
   const foreign = (await staff('records/attachment',{...file,patient:other.id})).data;
-  await action(complete.version,'document',{category:'Laborrechnung',attachment:foreign.id},400);
-  const linked = (await action(complete.version,'document',{category:'Laborrechnung',file})).data;
+  const existingPdf = (await staff('records/attachment',{...file,patient:first.id})).data;
+  await action(complete.version,'document',{category:'Laborrechnung',attachment:foreign.id,attachmentVersion:foreign.version},400);
+  await action(complete.version,'document',{category:'Laborrechnung',attachment:existingPdf.id},409);
+  await action(complete.version,'document',{category:'Laborrechnung',attachment:existingPdf.id,attachmentVersion:existingPdf.version+1},409);
+  const linked = (await action(complete.version,'document',{category:'Laborrechnung',attachment:existingPdf.id,
+    attachmentVersion:existingPdf.version})).data;
   const document = linked.data.events.at(-1).document;
+  assert.deepEqual(document,{id:existingPdf.id,title:existingPdf.data.title,version:existingPdf.version});
   assert.equal((await staff('attachments/' + document.id)).data,pdf);
   await req('attachments/' + document.id,{cookie:portal,status:404});
-  await action(linked.version,'document',{category:'Laborrechnung',attachment:document.id},409);
+  await action(linked.version,'document',{category:'Laborrechnung',attachment:document.id,attachmentVersion:document.version},409);
   assert.equal(linked.data.release.sender.name,profile.name);
   assert.equal(linked.data.status,'Abgeschlossen');
   assert.deepEqual(linked.data.events.map(e => e.action),['release','dispatch','receive','rework','receive','complete','document']);
@@ -587,6 +592,7 @@ test('laboratory orders keep a released work order, clinical access boundaries a
 
   const manufacturer = (await action(linked.version,'document',{category:'Erklärung zur Sonderanfertigung',
     file:{...file,title:'Erklärung zur Sonderanfertigung',filename:'erklaerung.pdf'}})).data.data.events.at(-1).document;
+  assert.equal(manufacturer.version,1);
   const prepareInvoice = async fee => (await req('records/invoice',{cookie:office,body:{title:'Laboranteil',date:today,patient:first.id,
     items:[{type:'Labor',description:'Zahntechnische Leistung',factor:'1',quantity:'1',fee,date:today}]}})).data;
   const bill = await prepareInvoice('45');
@@ -612,6 +618,20 @@ test('laboratory orders keep a released work order, clinical access boundaries a
     assert.equal(response.status,200);
     return Buffer.from(await response.arrayBuffer());
   };
+  const newerPdf = '%PDF-1.4\n% Fiktiv berichtigte Laborunterlage\n';
+  const replacementPdf = (await staff('records/attachment',{patient:first.id,title:'Berichtigter Laborbeleg',filename:'neu.pdf',
+    content:Buffer.from(newerPdf).toString('base64')})).data;
+  const sourceZip = unzipSync(await download('patients/' + first.id + '/archive',admin));
+  const caseHtml = Buffer.from(sourceZip['Akte.html']).toString();
+  const laborArticle = caseHtml.match(new RegExp('<article id="eintrag-' + draft.id + '"[\\s\\S]*?</article>'))?.[0];
+  assert.ok(laborArticle);
+  assert.ok(laborArticle.includes('href="#eintrag-' + document.id + '-fassung-' + document.version + '"'));
+  assert.equal(Buffer.from(sourceZip['PDF/' + document.id + '.pdf']).toString(),pdf);
+  assert.equal(Buffer.from(sourceZip['PDF/' + replacementPdf.id + '.pdf']).toString(),newerPdf);
+  const caseJson = JSON.parse(Buffer.from(sourceZip['Akte.json']).toString());
+  const cited = caseJson.entries.find(entry => entry.id === draft.id).versions.find(item => item.version === linked.version)
+    .data.events.at(-1).document;
+  assert.deepEqual(cited,document);
   const originalPdf = await download(pathBill + '/pdf',office);
   assert.equal(originalPdf.subarray(0,5).toString(),'%PDF-');
   await req(pathBill + '/pdf',{cookie:portal,status:404});

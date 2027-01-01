@@ -938,13 +938,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const existing = field(input.attachment,'Vorhandene PDF-Unterlage',36);
     check(Boolean(existing) !== Boolean(input.file),'Wählen Sie genau eine vorhandene oder neue PDF-Unterlage.');
     let file;
-    if (existing) file = patientAttachment(row.patient,existing);
+    if (existing) {
+      file = patientAttachment(row.patient,existing);
+      check(Number.isSafeInteger(input.attachmentVersion) && input.attachmentVersion === file.version,
+        'Die PDF-Fassung fehlt oder hat sich geändert. Wählen Sie die Unterlage erneut.',409);
+    }
     else {
       const {content,data} = readPdf(input.file);
       file = saveRecord('attachment',row.patient,data,account.id);
       run('INSERT INTO attachments VALUES (?,?)',file.id,content);
     }
-    return {id:file.id,title:file.data.title};
+    return {id:file.id,version:file.version,title:file.data.title};
   }
   function preparePatientInfo(data,patient,previous) {
     if (previous?.data.psiSource) {

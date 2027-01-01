@@ -16,7 +16,7 @@ import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
-import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzKbApplication,readEbzParApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
+import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzParApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { bemaCatalog,gkvCase,gkvService,coverageIssues,duplicateKey,quarterId,quarterOf,
@@ -5126,11 +5126,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'ebz.test-applications.read',row.id);
     const parState = row.kind === 'parstatus' && row.data.type === 'Erstbefund' ? parTestState(row.id) : null;
     return all(`SELECT e.id,e.plan_version,e.order_number,e.simulated_date,e.message_type,
+      c.previous_notice AS previous_cpt_notice,p.order_number AS previous_cpt_order_number,
       (SELECT h.original_export FROM ebz_hkp_extensions h WHERE h.notice=e.id) AS original_hkp_export,
       (SELECT r.message FROM ebz_test_replies r WHERE r.export=e.id AND r.kind='ANW'
         ORDER BY json_extract(r.message,'$.date') DESC,json_extract(r.message,'$.time') DESC,r.imported_at DESC,r.id DESC LIMIT 1) AS response,
       (SELECT count(*) FROM ebz_test_replies r WHERE r.export=e.id AND r.kind='FEH') AS technical_errors
-      FROM ebz_exports e WHERE e.plan=? ORDER BY e.plan_version DESC,e.created DESC,e.id`,row.id).map(({response,...entry}) => {
+      FROM ebz_exports e LEFT JOIN ebz_cpt_amendments c ON c.notice=e.id
+      LEFT JOIN ebz_exports p ON p.id=c.previous_notice
+      WHERE e.plan=? ORDER BY e.plan_version DESC,e.created DESC,e.id`,row.id).map(({response,...entry}) => {
         const parAmendment = parState ? get(ebzParAmendmentLinks + ' WHERE m.amendment=?',entry.id) : null;
         return {...entry,response:response ? JSON.parse(response) : null,
           ...(parState ? {par_initial_blocked:parState.blocked,original_par_export:parAmendment?.original_export,
@@ -8575,8 +8578,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       JOIN ebz_test_replies r ON r.export=m.amendment AND r.kind='ANW'
       WHERE e.plan=? AND json_extract(r.message,'$.outcome')='Genehmigt' LIMIT 1`,source));
   }
-  const cptOriginLinks = `SELECT c.*,o.order_number AS original_order_number
-    FROM ebz_cpt_origins c LEFT JOIN ebz_exports o ON o.id=c.original_export`;
+  const cptOriginLinks = `SELECT c.*,o.order_number AS original_order_number,
+      a.previous_notice,p.order_number AS previous_order_number,a.previous_dispatch,a.root_notice,a.reason AS amendment_reason
+    FROM ebz_cpt_origins c LEFT JOIN ebz_exports o ON o.id=c.original_export
+    LEFT JOIN ebz_cpt_amendments a ON a.notice=c.notice LEFT JOIN ebz_exports p ON p.id=a.previous_notice`;
   function cptAssessment(account,id) {
     const source = recordAccess(account,id);
     check(source.kind === 'parstatus' && source.data.type === 'Befundevaluation',
@@ -8606,6 +8611,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')
       .replace(/<mit:Mitteilungsnummer>[^<]+<\/mit:Mitteilungsnummer>/,'');
   }
+  function cptHistory(source) {
+    const origins = new Map(all(`SELECT c.notice,c.event_date,c.referral,coalesce(a.root_notice,c.notice) AS root
+      FROM ebz_cpt_origins c JOIN ebz_exports e ON e.id=c.notice
+      LEFT JOIN ebz_cpt_amendments a ON a.notice=c.notice WHERE e.plan=?`,source).map(origin => [origin.notice,origin]));
+    return ebzCaseTestHistory(source,'MIT').filter(entry => origins.has(entry.id))
+      .map(entry => ({...entry,...origins.get(entry.id)}));
+  }
+  function cptChainState(history,root,excludedId = '') {
+    return history.find(entry => entry.root === root && entry.id !== excludedId &&
+      (entry.answer || (entry.dispatch && !entry.technical_rejection)));
+  }
+  function cptEventAlreadyDocumented(history,date,referral,excludedRoot = '') {
+    const roots = new Set(history.filter(entry => entry.event_date === date && entry.referral === referral &&
+      entry.root !== excludedRoot).map(entry => entry.root));
+    for (const root of roots) {
+      const current = cptChainState(history,root);
+      if (current?.event_date === date && current.referral === referral) return true;
+    }
+    return false;
+  }
   route('GET', /^\/api\/ebz\/cpt\/([0-9a-f-]+)\/origins$/, clinicalRoles, ({account,match}) => {
     const {source,baseline} = cptAssessment(account,match[1]);
     const basis = cptParBasis(baseline.id);
@@ -8622,7 +8647,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'ebz.cpt.origins.read',source.id);
     return {applications,paper,paperBlocked};
   });
-  route('POST', /^\/api\/ebz\/cpt\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+  route('POST', /^\/api\/ebz\/cpt\/([0-9a-f-]+)(\/amendment)?$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     check(input.aitCompleted === true && input.assessmentConfirmed === true,
       'Bestätigen Sie den Abschluss der AIT und die dokumentierte Entscheidung zur CPT nach der BEV a.');
@@ -8632,12 +8657,28 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const issueDate = day(input.issueDate,'Ausstellungsdatum der CPT-Testmitteilung');
     const originType = one(input.originType,['electronic','paper'],'Art des ursprünglichen PAR-Plans');
     const originId = field(input.originId,'Ursprünglicher PAR-Plan',36,true);
+    const previousId = match[2] ? field(input.previous,'Vorherige CPT-Testmitteilung',36,true) : '';
+    const reason = match[2] ? field(input.reason,'Grund der CPT-Änderung',2000,true) : null;
     return transaction(db,() => {
       const {source,baseline} = cptAssessment(account,match[1]);
       check(source.version === input.version,'Der Befundstand hat sich geändert. Öffnen Sie die Akte erneut.',409);
       check(eventDate >= source.data.date,'Die CPT oder Überweisung liegt vor der zugehörigen Befundevaluation.',422);
       const practice = profile();
       const patient = readPatient(source.patient);
+      const history = cptHistory(source.id);
+      const prior = previousId ? get(cptOriginLinks + ' JOIN ebz_exports e ON e.id=c.notice WHERE c.notice=? AND e.plan=?',
+        previousId,source.id) : null;
+      check(!previousId || prior?.original_record === baseline.id,
+        'Wählen Sie eine vorherige CPT-Testmitteilung dieser Befundevaluation und PAR-Behandlungsstrecke.',404);
+      const previousNotice = prior ? readEbzCptNotice(get('SELECT xml FROM ebz_exports WHERE id=?',previousId).xml) : null;
+      const root = history.find(entry => entry.id === previousId)?.root;
+      const predecessor = root ? cptChainState(history,root) : null;
+      if (prior) {
+        check(Boolean(prior.original_export) === (originType === 'electronic'),
+          'Die ursprüngliche PAR-Grundlage bleibt bei dieser Änderung elektronisch oder papiergebunden.',409);
+        check(String(practice.street || '').trim() === previousNotice.parties.provider.Strasse_und_Hausnummer,
+          'Die Praxisanschrift stimmt nicht mit der vorherigen CPT-Testmitteilung überein.',409);
+      }
       let original;
       let evidence = null;
       let approval = null;
@@ -8649,7 +8690,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const basis = cptParBasis(baseline.id);
         check(basis?.id === originId,'Wählen Sie den zuletzt wirksam genehmigten PAR-Testantrag.',409);
         original = readEbzParApplication(entry.xml);
-        check(basis.effective <= eventDate && basis.effective <= issueDate,
+        const eventApproval = prior ? get(`SELECT json_extract(r.message,'$.decided') AS decided
+          FROM ebz_cpt_origins c JOIN ebz_test_replies r ON r.id=c.approval_reply WHERE c.notice=?`,root)?.decided : basis.effective;
+        check(eventApproval && eventApproval <= eventDate && basis.effective <= issueDate,
           'Die CPT oder die Testmitteilung liegt vor der Genehmigung des Bezugsplans.',422);
         check(String(practice.street || '').trim() === original.parties.provider.Strasse_und_Hausnummer,
           'Die Praxisanschrift stimmt nicht mit dem genehmigten PAR-Testantrag überein.',409);
@@ -8658,32 +8701,47 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         approval = basis.approval;
       } else {
         check(originId === baseline.id,'Wählen Sie den zugehörigen PAR-Erstbefund als Papieraltfall.',404);
-        check(input.originVersion === baseline.version,'Wählen Sie die zugeordnete Fassung des PAR-Erstbefunds.',409);
+        originalVersion = prior?.original_version || baseline.version;
+        check(input.originVersion === originalVersion,'Wählen Sie die zugeordnete Fassung des PAR-Erstbefunds.',409);
         check(!cptPaperBlocked(baseline.id),'Zu diesem Erstbefund gibt es einen elektronischen PAR-Testvorgang.',409);
-        const issued = day(input.paperIssueDate,'Ausstellungsdatum des ursprünglichen Papierplans');
-        check(issued >= baseline.data.date && issued <= source.data.date,
+        const issued = prior?.original_issued || day(input.paperIssueDate,'Ausstellungsdatum des ursprünglichen Papierplans');
+        if (!prior) check(issued >= baseline.data.date && issued <= source.data.date,
           'Das Ausstellungsdatum des Papierplans muss zwischen Erstbefund und Befundevaluation liegen.',422);
-        evidence = field(input.paperEvidence,'Nachweis des genehmigten fiktiven Papieraltfalls',1500,true);
+        evidence = prior?.paper_evidence || field(input.paperEvidence,'Nachweis des genehmigten fiktiven Papieraltfalls',1500,true);
         original = {issued,orderNumber:'',parties:null};
       }
-      const artifact = buildEbzTestCpt({source,patient,practice,input,original});
+      const artifact = buildEbzTestCpt({source,patient,practice,input,original,previousNotice});
       const content = cptArtifactContent(artifact.xml);
-      const notices = all(`SELECT e.id,e.plan_version,e.order_number,e.schema_version,e.xml,c.paper_evidence,c.approval_reply
+      const notices = all(`SELECT e.id,e.plan_version,e.order_number,e.schema_version,e.xml,c.paper_evidence,c.approval_reply,
+          a.previous_dispatch,a.reason,EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id) AS dispatched
         FROM ebz_cpt_origins c JOIN ebz_exports e ON e.id=c.notice
-        WHERE e.plan=? AND c.event_date=? AND c.referral=? ORDER BY e.rowid DESC`,source.id,eventDate,Number(input.referral));
-      const history = ebzCaseTestHistory(source.id,'MIT');
+        LEFT JOIN ebz_cpt_amendments a ON a.notice=c.notice
+        WHERE e.plan=? AND c.event_date=? AND c.referral=? AND coalesce(a.previous_notice,'')=? ORDER BY e.rowid DESC`,
+      source.id,eventDate,Number(input.referral),previousId);
       const failed = new Set(history.filter(entry => entry.technical_rejection && !entry.answer).map(entry => entry.id));
       const same = notices.find(entry => entry.plan_version === source.version && entry.paper_evidence === evidence &&
-        entry.approval_reply === approval && !failed.has(entry.id) && cptArtifactContent(entry.xml) === content);
+        entry.approval_reply === approval && entry.reason === reason && !failed.has(entry.id) && cptArtifactContent(entry.xml) === content &&
+        (!previousId || entry.dispatched || entry.previous_dispatch === predecessor?.dispatch));
       if (same) return {id:same.id,orderNumber:same.order_number,schema:same.schema_version,existing:true};
-      check(!notices.some(notice => history.some(entry => entry.id === notice.id &&
-        (entry.answer || (entry.dispatch && !entry.technical_rejection)))),
-      'Zu diesem Termin wurde bereits eine CPT-Testmitteilung übergeben. Prüfen Sie deren Nachweis und Rückmeldungen.',409);
+      if (previousId) {
+        check(predecessor?.id === previousId && predecessor.dispatch && !predecessor.answer,
+          'Die vorangegangene CPT-Testmitteilung ist derzeit keine wirksame Bezugsgrundlage für eine Änderung.',409);
+        check(issueDate >= predecessor.dispatch_date && artifact.submissionDate >= predecessor.simulated_date,
+          'Die Änderung liegt zeitlich vor der dokumentierten Testübergabe der vorherigen CPT-Mitteilung.',422);
+        const updated = readEbzCptNotice(artifact.xml);
+        check(updated.originalOrderNumber !== previousNotice.originalOrderNumber ||
+          updated.input.referral !== previousNotice.input.referral ||
+          JSON.stringify(updated.input.teeth) !== JSON.stringify(previousNotice.input.teeth),
+        'Ändern Sie die CPT-Leistungen, die Überweisung oder den genehmigten PAR-Bezug.',422);
+      }
+      check(!cptEventAlreadyDocumented(history,eventDate,Number(input.referral),root),
+        'Zu diesem Termin wurde bereits eine CPT-Testmitteilung übergeben. Prüfen Sie deren Nachweis und Rückmeldungen.',409);
       const id = saveEbzArtifact(source,account,artifact);
       run(`INSERT INTO ebz_cpt_origins
         (notice,original_record,original_version,original_export,approval_reply,original_issued,paper_evidence,event_date,referral)
         VALUES (?,?,?,?,?,?,?,?,?)`,id,baseline.id,originalVersion,originalExport,approval,original.issued,evidence,eventDate,Number(input.referral));
-      audit(account.id,'ebz.cpt.create',id);
+      if (previousId) run('INSERT INTO ebz_cpt_amendments VALUES (?,?,?,?,?)',id,previousId,root,predecessor.dispatch,reason);
+      audit(account.id,previousId ? 'ebz.cpt.amend' : 'ebz.cpt.create',id);
       return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
     });
   });
@@ -8822,6 +8880,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM ebz_upt_origin u LEFT JOIN ebz_exports e ON e.id=u.original_export WHERE u.extension=?`,entry.id);
     const cptOrigin = entry.message_type === 'MIT' && entry.area === 'PA' ?
       get(cptOriginLinks + ' WHERE c.notice=?',entry.id) : null;
+    const cptHistoryEntries = cptOrigin ? cptHistory(entry.plan) : [];
+    const cptRoot = cptHistoryEntries.find(item => item.id === entry.id)?.root;
+    const cptBasis = cptRoot ? cptChainState(cptHistoryEntries,cptRoot) : null;
+    const cptAmendmentDate = cptBasis?.id === entry.id && !cptBasis.answer ? cptBasis.dispatch_date : null;
+    const cptInput = cptOrigin ? {...readEbzCptNotice(get('SELECT xml FROM ebz_exports WHERE id=?',entry.id).xml).input,
+      eventDate:cptOrigin.event_date} : null;
     const sourceOrigin = cptOrigin || origin;
     const originSnapshot = sourceOrigin ? parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',
       sourceOrigin.original_record,sourceOrigin.original_version)) : null;
@@ -8829,7 +8893,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,
       kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
-      cptOrigin:cptOrigin || null,
+      cptOrigin:cptOrigin || null,canAmendCpt:Boolean(cptAmendmentDate),cptAmendmentDate,cptInput,
       hkpApprovalDate:canExtendHkp ? hkpAnswer.decided : null,
       hkpExpiryDate:canExtendHkp ? hkpApprovalEnd({noticeDate:hkpAnswer.decided}) : null,origin:origin || null,originSnapshot};
   });
@@ -8893,11 +8957,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           check(!cptPaperBlocked(cpt.original_record),
             'Zu diesem Erstbefund gibt es inzwischen einen elektronischen PAR-Testvorgang.',409);
         }
-        const related = new Set(all(`SELECT c.notice FROM ebz_cpt_origins c JOIN ebz_exports e ON e.id=c.notice
-          WHERE e.plan=? AND c.event_date=? AND c.referral=?`,request.plan,cpt.event_date,cpt.referral).map(row => row.notice));
-        check(!ebzCaseTestHistory(request.plan,'MIT').some(entry => related.has(entry.id) &&
-          (entry.answer || (entry.dispatch && (entry.id === request.id || !entry.technical_rejection)))),
-        'Zu diesem Termin wurde bereits eine CPT-Testmitteilung übergeben. Erstellen Sie nach einem technischen Fehler eine korrigierte Testdatei.',409);
+        const history = cptHistory(request.plan);
+        const current = history.find(entry => entry.id === request.id);
+        check(!current.answer && !current.dispatch,
+          'Diese CPT-Testmitteilung wurde bereits übergeben. Erstellen Sie bei Bedarf eine korrigierte Testdatei.',409);
+        const linked = get('SELECT previous_notice,previous_dispatch FROM ebz_cpt_amendments WHERE notice=?',request.id);
+        if (linked) {
+          const basis = cptChainState(history,current.root,request.id);
+          check(basis?.id === linked.previous_notice && basis.dispatch === linked.previous_dispatch && !basis.answer,
+            'Die vorherige CPT-Testmitteilung ist derzeit keine wirksame Bezugsgrundlage für diese Testübergabe.',409);
+        }
+        check(!cptEventAlreadyDocumented(history,cpt.event_date,cpt.referral,current.root),
+          'Zu diesem Termin wurde bereits eine andere CPT-Testmitteilung übergeben.',409);
+        const {parties} = readEbzCptNotice(request.xml);
+        check(String(profile().street || '').trim() === parties.provider.Strasse_und_Hausnummer,
+          'Die Praxisanschrift stimmt nicht mit der gespeicherten CPT-Testmitteilung überein.',409);
       }
       const id = randomUUID();
       run(`INSERT INTO ebz_test_dispatches (id,export,message_id,simulated_date,reference,actor,recorded_at)
@@ -8920,6 +8994,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Für diese Testübergabe wurde bereits eine Fehlermeldung oder ein Zustellbericht zugeordnet.',409);
       check(!get('SELECT 1 FROM ebz_kb_amendments WHERE original_dispatch=?',dispatch.id),
         'Diese Testübergabe belegt bereits den Bezug einer Änderungsanzeige.',409);
+      check(!get('SELECT 1 FROM ebz_cpt_amendments WHERE previous_dispatch=?',dispatch.id),
+        'Diese Testübergabe belegt bereits den Bezug einer CPT-Änderungsmitteilung.',409);
       run('UPDATE ebz_test_dispatches SET revoked_at=?,revoked_by=?,revocation_reason=? WHERE id=?',now(),account.id,reason,dispatch.id);
       audit(account.id,'ebz.test_dispatch.revoke',dispatch.id);
       return {id:dispatch.id,existing:false};

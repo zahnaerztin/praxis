@@ -3447,7 +3447,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false) {
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar} = await api('/ebz/' + id);
+  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const kbCase = entry.source_kind === 'gkvcase';
@@ -3460,10 +3460,12 @@ async function ebzDetail(id) {
     button(kbr ? 'Kieferbruch-Testanzeige ändern' : 'KGL-Änderungstest erstellen','ebz-kb-amendment:' + entry.id,'file') : '';
   const parAmendmentAction = par && entry.area === 'PA' && canAmendPar && !state.recovery ?
     button('PAR-Änderungstest erstellen','ebz-par-amendment:' + entry.id,'file') : '';
+  const cptAmendmentAction = cpt && canAmendCpt && !state.recovery ?
+    button('CPT-Testmitteilung ändern','ebz-cpt-amendment:' + entry.id,'file') : '';
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
-    pageHead(entry.title,(cpt ? 'EBZ-Testmitteilung zur CPT' : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
+    pageHead(entry.title,(cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
-      extensionAction + kbAmendmentAction + parAmendmentAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
+      extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
         [kbr || cpt ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
@@ -3481,6 +3483,8 @@ async function ebzDetail(id) {
         ['Fassung des vorherigen Falls',kbAmendment.original_version],['Interner Änderungsgrund',kbAmendment.reason]] : []),
       ...(parAmendment ? [['Änderung zu Antragsnummer',parAmendment.original_order_number],
         ['Fassung des vorherigen Befunds',parAmendment.original_version],['Interner Änderungsgrund',parAmendment.reason]] : []),
+      ...(cptOrigin?.previous_notice ? [['Änderung zu Mitteilungsnummer',cptOrigin.previous_order_number],
+        ['Interner Änderungsgrund',cptOrigin.amendment_reason]] : []),
       ...(hkpExtension ? [['Ausstellungsdatum der Mitteilung',displayDate(hkpExtension.issued)],
         ['Ursprüngliche Antragsnummer',hkpExtension.original_order_number],
         ...(hkpExtension.previous_notice ? [['Berichtigte Mitteilungsnummer',hkpExtension.previous_notice_number]] : [])] : []),
@@ -3490,6 +3494,7 @@ async function ebzDetail(id) {
       (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
       (kbAmendment ? link(kbr ? 'Vorherige Testanzeige öffnen' : 'Vorherigen Testantrag öffnen','ebz/' + kbAmendment.original_export) : '') +
       (parAmendment ? link('Vorherigen genehmigten PAR-Testantrag öffnen','ebz/' + parAmendment.original_export) : '') +
+      (cptOrigin?.previous_notice ? link('Vorherige CPT-Testmitteilung öffnen','ebz/' + cptOrigin.previous_notice) : '') +
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
         (hkpExtension.previous_notice ? link('Berichtigte Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
       '</div>',ebzDownload(entry.id)) +
@@ -5245,12 +5250,14 @@ function ebzApplications(applications,version,versionLabel,scrollLabel) {
       '<a class="text-link" href="#ebz/' + entry.id + '">' + esc(entry.order_number) + '</a>' +
         (entry.original_hkp_export ? '<small>HKP-Verlängerung</small>' : '') +
         (entry.message_type === 'MIT' && entry.order_number.slice(13,15) === 'PA' ? '<small>CPT-Testmitteilung</small>' : '') +
+        (entry.previous_cpt_notice ? '<small>Änderung zu ' + esc(entry.previous_cpt_order_number) + '</small>' : '') +
         (entry.original_par_export ? '<small>Änderung zu ' + esc(entry.original_par_order_number) + '</small>' : '') +
         (entry.original_kb_export ? '<small>Änderung zu ' + esc(entry.original_kb_order_number) + '</small>' : ''),
       esc(entry.plan_version) + (entry.plan_version === version ? ' · aktuell' : ' · frühere Fassung'),
       esc(displayDate(entry.simulated_date)),entry.response ? esc(entry.response.outcome) +
         (entry.response.terminationReason && entry.response.ended ? '<small>Ende des Leistungsanspruchs bei der bisherigen Krankenkasse: ' + esc(displayDate(entry.response.ended)) + '</small>' : '') +
-        (entry.response.subsidy ? '<small>Festzuschuss im Test ' + esc(money(entry.response.subsidy.total)) + '</small>' : '') : 'Ausstehend',
+        (entry.response.subsidy ? '<small>Festzuschuss im Test ' + esc(money(entry.response.subsidy.total)) + '</small>' : '') :
+        entry.message_type === 'MIT' && entry.order_number.slice(13,15) === 'PA' ? 'Keine Rückmeldung' : 'Ausstehend',
       esc(entry.technical_errors),
     ]),'Noch kein EBZ-Testantrag vorhanden.',scrollLabel));
 }
@@ -7198,19 +7205,28 @@ async function hkpAction(id,action) {
   const confirmation = dialog.querySelector('[name="confirmed"]');
   if (confirmation) confirmation.required = true;
 }
-async function ebzCptForm(id) {
-  const [row,origins] = await Promise.all([api('/records/' + id),api('/ebz/cpt/' + id + '/origins')]);
+async function ebzCptForm(id,previousId = '') {
+  const [row,origins,previous] = await Promise.all([api('/records/' + id),api('/ebz/cpt/' + id + '/origins'),
+    previousId ? api('/ebz/' + previousId) : null]);
   if (row.kind !== 'parstatus' || row.data.type !== 'Befundevaluation') throw new Error('Wählen Sie eine Befundevaluation für die CPT-Testmitteilung.');
+  if (previousId && (!previous?.canAmendCpt || previous.entry.plan !== id || !previous.cptInput || !previous.cptOrigin)) {
+    throw new Error('Diese CPT-Testmitteilung kann nicht mehr geändert werden. Laden Sie die Ansicht erneut.');
+  }
+  const previousInput = previous?.cptInput || {};
+  const previousOrigin = previous?.cptOrigin;
+  const previousPaper = Boolean(previousId && !previousOrigin.original_export);
   const naturalTeeth = row.data.teeth.filter(tooth => tooth.status === 'Zahn');
   if (!naturalTeeth.length) {
     modal('CPT-Testmitteilung erstellen','<p>In der Befundevaluation ist kein natürlicher Zahn für eine CPT-Planung dokumentiert.</p>');
     return;
   }
-  if (!origins.applications.length && !origins.paper.length) {
+  if ((!previousId && !origins.applications.length && !origins.paper.length) ||
+    (previousId && !previousPaper && !origins.applications.length)) {
     modal('CPT-Testmitteilung erstellen','<p>Zum zugeordneten PAR-Erstbefund ist derzeit kein geeigneter elektronischer Testantrag oder dokumentierter Papierfall verfügbar.</p>');
     return;
   }
-  const [person,practice] = await Promise.all([api('/patients/' + row.patient),api('/profile')]);
+  const [person,practice] = await Promise.all([previousId ? {name:'',details:{}} : api('/patients/' + row.patient),
+    previousId ? {} : api('/profile')]);
   const details = person.details;
   const splitCity = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
   const [patientPostal,patientCity] = splitCity(details.city);
@@ -7218,31 +7234,39 @@ async function ebzCptForm(id) {
   const street = String(details.street || '').match(/^(.*)\s+(\d\S*)$/);
   const sub = (label,content) => '<section class="plan-part"><h3>' + esc(label) + '</h3>' + grid(content) + '</section>';
   const types = [...(origins.applications.length ? [['electronic','Genehmigter EBZ-Testantrag']] : []),
-    ...(origins.paper.length ? [['paper','Dokumentierter Testfall in Papierform']] : [])];
+    ...(!previousId && origins.paper.length ? [['paper','Dokumentierter Testfall in Papierform']] : [])];
+  const previousTeeth = new Map((previousInput.teeth || []).map(item => [String(item.tooth),item.code]));
+  const missingTeeth = [...previousTeeth.keys()].filter(tooth => !naturalTeeth.some(item => String(item.tooth) === tooth));
+  const firstPossible = [state.today,previousInput.issueDate,previous?.entry.simulated_date,previous?.cptAmendmentDate].filter(Boolean).sort().at(-1);
   const toothChoices = naturalTeeth.map(tooth => {
     const depths = Object.values(tooth.sites || {}).map(site => site.depth).filter(depth => depth != null);
     const maximum = depths.length ? Math.max(...depths) + ' mm' : 'keine Messung';
     return select('cpt-tooth-' + tooth.tooth,'Zahn ' + tooth.tooth + ' · größte Sondierungstiefe ' + maximum,
-      [['','Keine CPT'],['CPTa','CPTa · einwurzeliger Zahn'],['CPTb','CPTb · mehrwurzeliger Zahn']],'',false);
+      [['','Keine CPT'],['CPTa','CPTa · einwurzeliger Zahn'],['CPTb','CPTb · mehrwurzeliger Zahn']],previousTeeth.get(String(tooth.tooth)) || '',false);
   }).join('');
-  modal('CPT-Testmitteilung erstellen',
+  modal(previousId ? 'CPT-Testmitteilung ändern' : 'CPT-Testmitteilung erstellen',
     '<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten.</p>' +
     '<p>' + esc(row.data.title) + ' · Befundfassung ' + esc(row.version) + '</p>' +
+    (previousId ? '<p>Bezug zur vorherigen CPT-Testmitteilung ' + esc(previous.entry.order_number) +
+      '. Ändern Sie die CPT-Auswahl, die Überweisung oder den genehmigten PAR-Bezug. Ein anderer interner Grund oder ein geändertes Termindatum allein erzeugt keine Änderungsmitteilung.</p>' : '') +
     '<p>Prüfen Sie die CPT-Indikation nach BEV a und gemeinsamer Erörterung. Die Richtlinie nennt eine Sondierungstiefe ab 6 mm als mögliche Indikation und stellt bei Frontzähnen strengere Anforderungen. <a class="text-link" href="https://www.g-ba.de/downloads/62-492-3848/PAR-RL_2024-12-19_iK-2025-01-01_2025-07-01.pdf#page=7" target="_blank" rel="noopener noreferrer">PAR-Richtlinie öffnen</a></p>' +
-    sub('Grundlage und Mitteilung',select('originType','Ursprünglicher PAR-Antrag',types,types[0][0]) +
+    sub('Grundlage und Mitteilung',(previousPaper ? '<p class="wide">Der ursprüngliche Papierfall und seine Stammdaten werden aus der vorherigen Testmitteilung übernommen.</p>' :
+      select('originType','Ursprünglicher PAR-Antrag',types,types[0][0]) +
       '<div data-cpt-origin="electronic">' + select('originalTest','Genehmigter PAR-Testantrag',[['','Bitte auswählen'],...origins.applications.map(item =>
-        [item.exportId,item.title + ' · ' + displayDate(item.issued) + (item.grade ? ' · Grad ' + item.grade : '') + ' · ' + item.orderNumber])]) + '</div>' +
-      '<div class="wide" data-cpt-origin="paper">' + grid(select('originalPaper','Erstbefund des Papierfalls',[['','Bitte auswählen'],...origins.paper.map(item =>
+        [item.exportId,item.title + ' · ' + displayDate(item.issued) + (item.grade ? ' · Grad ' + item.grade : '') + ' · ' + item.orderNumber])],
+        previousId ? origins.applications[0]?.exportId : '') + '</div>' +
+      (previousId ? '' : '<div class="wide" data-cpt-origin="paper">' + grid(select('originalPaper','Erstbefund des Papierfalls',[['','Bitte auswählen'],...origins.paper.map(item =>
         [item.id + ':' + item.version,item.title + ' · ' + displayDate(item.date) + ' · Grad ' + (item.grade || '–')])]) +
         input('paperIssueDate','Ausstellungsdatum des ursprünglichen Papierantrags','','date',true) +
-        area('paperEvidence','Nachweis der fiktiven Genehmigung in Papierform')) + '</div>' +
-      input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true) +
-      input('issueDate','Ausstellungsdatum der Testmitteilung',state.today,'date',true) +
-      input('eventDate','Datum der CPT oder Überweisung','','date',true) +
-      select('referral','Überweisung',[['','Bitte auswählen'],['0','Nein'],['1','Ja']]) +
+        area('paperEvidence','Nachweis der fiktiven Genehmigung in Papierform')) + '</div>')) +
+      input('submissionDate','Simuliertes Erstellungsdatum',firstPossible,'date',true) +
+      input('issueDate','Ausstellungsdatum der Testmitteilung',firstPossible,'date',true) +
+      input('eventDate','Datum der CPT oder Überweisung',previousInput.eventDate,'date',true) +
+      select('referral','Überweisung',[['','Bitte auswählen'],['0','Nein'],['1','Ja']],previousInput.referral == null ? '' : String(previousInput.referral)) +
+      (previousId ? area('reason','Interner Grund für die Änderung','') : '') +
       '<div class="wide" data-cpt-referral>' + boolField('referralDocuments','Die schriftliche Überweisung und die zugehörigen Befunde sind im Testfall dokumentiert.') + '</div>') +
-    '<p data-cpt-electronic>Versicherte Person, Krankenkasse und Praxis werden aus dem ausgewählten PAR-Testantrag übernommen. Die Praxisanschrift muss weiterhin übereinstimmen.</p>' +
-    '<div data-cpt-parties>' + sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse','','text',true) +
+    (previousPaper ? '' : '<p data-cpt-electronic>Versicherte Person, Krankenkasse und Praxis werden aus dem ausgewählten PAR-Testantrag übernommen. Die Praxisanschrift muss weiterhin übereinstimmen.</p>') +
+    (previousId ? '' : '<div data-cpt-parties>' + sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse','','text',true) +
       input('replacementNumber','Ersatznummer, falls keine KVNR vorliegt') +
       select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
       select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') +
@@ -7252,37 +7276,44 @@ async function ebzCptForm(id) {
       sub('Behandelnde Praxis',input('billingNumber','Fiktive Abrechnungsnummer','','text',true) +
       input('dentistNumber','Fiktive Zahnarztnummer','','text',true) + input('dentistName','Name',state.account.name,'text',true) +
       input('practicePhone','Telefon','','tel') + input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) +
-      input('practiceCity','Praxisort',practiceCity,'text',true)) + '</div>' +
+      input('practiceCity','Praxisort',practiceCity,'text',true)) + '</div>') +
+    (missingTeeth.length ? '<p>Die vorige Mitteilung enthält folgende Zähne, die im aktuellen Befund nicht als natürliche Zähne geführt werden: ' + esc(missingTeeth.join(', ')) +
+      '. Prüfen Sie die Änderung anhand des Befunds.</p>' + boolField('missingCptReviewed','Die Abweichung zur vorherigen Zahnauswahl wurde geprüft.') : '') +
     sub('Geplante CPT je natürlichem Zahn',toothChoices) +
     boolField('aitCompleted','Die AIT ist im Testfall abgeschlossen.') +
     boolField('assessmentConfirmed','Die CPT-Indikation nach BEV a und gemeinsamer Erörterung wurde im Testfall geprüft.') +
     boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
-    'CPT-Testmitteilung erstellen',async form => {
+    previousId ? 'Änderungstest erstellen' : 'CPT-Testmitteilung erstellen',async form => {
       const values = serialize(form);
-      const [originId,originVersion] = (values.originType === 'electronic' ? values.originalTest : values.originalPaper).split(':');
+      const originType = previousPaper ? 'paper' : values.originType;
+      const [originId,originVersion] = previousPaper ? [previousOrigin.original_record,String(previousOrigin.original_version)] :
+        (originType === 'electronic' ? values.originalTest : values.originalPaper).split(':');
       const teeth = Object.entries(values).filter(([name,code]) => name.startsWith('cpt-tooth-') && code)
         .map(([name,code]) => ({tooth:name.slice('cpt-tooth-'.length),code}));
       if (!teeth.length) throw new Error('Wählen Sie mindestens einen Zahn mit CPTa oder CPTb aus.');
-      const saved = await api('/ebz/cpt/' + id,'POST',{...values,version:row.version,originId,
+      const saved = await api('/ebz/cpt/' + id + (previousId ? '/amendment' : ''),'POST',{...values,version:row.version,originType,originId,
         ...(originVersion ? {originVersion:Number(originVersion)} : {}),teeth,
+        ...(previousId ? {previous:previousId} : {}),
         referralDocuments:form.elements.referral.value === '1' && form.elements.referralDocuments.checked,
         aitCompleted:form.elements.aitCompleted.checked,assessmentConfirmed:form.elements.assessmentConfirmed.checked,
         synthetic:form.elements.synthetic.checked,patientAgreement:form.elements.patientAgreement.checked});
-      success(saved.existing ? 'Diese CPT-Testmitteilung ist bereits vorhanden.' : 'CPT-Testmitteilung erstellt.');
+      success(saved.existing ? 'Diese CPT-Testmitteilung ist bereits vorhanden.' : previousId ? 'CPT-Änderungstest erstellt.' : 'CPT-Testmitteilung erstellt.');
       return () => go('ebz/' + saved.id);
     });
   const form = dialog.querySelector('form');
   for (const name of ['aitCompleted','assessmentConfirmed','synthetic','patientAgreement']) form.elements[name].required = true;
+  if (form.elements.missingCptReviewed) form.elements.missingCptReviewed.required = true;
   const sync = () => {
-    const electronic = form.elements.originType.value === 'electronic';
+    const electronic = previousPaper ? false : form.elements.originType.value === 'electronic';
     for (const section of form.querySelectorAll('[data-cpt-origin]')) setFormGroup(section,section.dataset.cptOrigin === form.elements.originType.value);
-    setFormGroup(form.querySelector('[data-cpt-parties]'),!electronic);
-    form.querySelector('[data-cpt-electronic]').hidden = !electronic;
+    if (!previousId) setFormGroup(form.querySelector('[data-cpt-parties]'),!electronic);
+    const electronicHint = form.querySelector('[data-cpt-electronic]');
+    if (electronicHint) electronicHint.hidden = !electronic;
     const referred = form.elements.referral.value === '1';
     setFormGroup(form.querySelector('[data-cpt-referral]'),referred);
     form.elements.referralDocuments.required = referred;
   };
-  form.elements.originType.addEventListener('change',sync);
+  form.elements.originType?.addEventListener('change',sync);
   form.elements.referral.addEventListener('change',sync);
   sync();
 }
@@ -9986,6 +10017,14 @@ async function runAction(action, target) {
     }
     case 'ebz': await ebzForm(a); break;
     case 'ebz-cpt': await ebzCptForm(a); break;
+    case 'ebz-cpt-amendment': {
+      const {entry} = await api('/ebz/' + a);
+      if (entry.source_kind !== 'parstatus' || entry.message_type !== 'MIT' || entry.area !== 'PA') {
+        throw new Error('Die CPT-Testmitteilung wurde nicht gefunden.');
+      }
+      await ebzCptForm(entry.plan,a);
+      break;
+    }
     case 'ebz-par-amendment': {
       const {entry} = await api('/ebz/' + a);
       if (entry.source_kind !== 'parstatus' || entry.area !== 'PA') throw new Error('Der PAR-Testantrag wurde nicht gefunden.');

@@ -438,6 +438,16 @@ export function openDatabase(path) {
       CHECK((original_export IS NOT NULL AND approval_reply IS NOT NULL AND paper_evidence IS NULL) OR
         (original_export IS NULL AND approval_reply IS NULL AND length(coalesce(paper_evidence,''))>0))
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS ebz_cpt_amendments (
+      notice TEXT PRIMARY KEY REFERENCES ebz_cpt_origins(notice),
+      previous_notice TEXT NOT NULL REFERENCES ebz_cpt_origins(notice),
+      root_notice TEXT NOT NULL REFERENCES ebz_cpt_origins(notice),
+      previous_dispatch TEXT NOT NULL REFERENCES ebz_test_dispatches(id),
+      reason TEXT NOT NULL CHECK(length(reason)>0),
+      CHECK(notice<>previous_notice AND notice<>root_notice)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS ebz_cpt_amendments_root ON ebz_cpt_amendments(root_notice);
+    CREATE INDEX IF NOT EXISTS ebz_cpt_amendments_dispatch ON ebz_cpt_amendments(previous_dispatch);
     CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_groups (
       id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id), actor TEXT NOT NULL REFERENCES accounts(id),
       created TEXT NOT NULL, submission_date TEXT NOT NULL, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 2 AND 4),
@@ -894,7 +904,8 @@ export function openDatabase(path) {
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Ungültige Aktenkopie nach Schemaänderung.');
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
-    'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_cpt_origins','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
+    'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_cpt_origins','ebz_cpt_amendments',
+    'ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ebz_hkp_therapy_withdrawals','ebz_hkp_therapy_successors',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',
     'case_copy_requests','case_copy_events','case_copy_files','case_copy_receipts']) {

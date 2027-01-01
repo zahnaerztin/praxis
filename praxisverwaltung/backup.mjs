@@ -309,6 +309,10 @@ function summary(db) {
     assert(!invalid,'Eine AIT-Zuordnung in einer EBZ-PAR-Testdatei ist widersprüchlich.');
   }
   if (tables.has('ebz_cpt_origins')) {
+    const earliestApproval = tables.has('ebz_cpt_amendments') ?
+      `CASE WHEN EXISTS (SELECT 1 FROM ebz_cpt_amendments a WHERE a.notice=c.notice)
+        THEN e.simulated_date ELSE min(e.simulated_date,c.event_date) END` :
+      'min(e.simulated_date,c.event_date)';
     const invalid = db.prepare(`SELECT c.notice FROM ebz_cpt_origins c
       JOIN ebz_exports e ON e.id=c.notice JOIN records s ON s.id=e.plan
       JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
@@ -323,11 +327,31 @@ function summary(db) {
         OR (c.original_export IS NOT NULL AND (o.message_type IS NOT 'PAR' OR o.plan IS NOT b.id
           OR o.plan_version IS NOT c.original_version OR r.export IS NOT o.id OR r.kind IS NOT 'ANW'
           OR json_extract(r.message,'$.outcome') IS NOT 'Genehmigt'
-          OR json_extract(r.message,'$.decided')>min(e.simulated_date,c.event_date)))
+          OR json_extract(r.message,'$.decided')>${earliestApproval}))
         OR (c.original_export IS NULL AND (c.original_issued<json_extract(p.data,'$.date')
           OR c.original_issued>json_extract(v.data,'$.date')))
       LIMIT 1`).get();
     assert(!invalid,'Eine EBZ-CPT-Testmitteilung hat einen widersprüchlichen PAR-Bezug.');
+  }
+  if (tables.has('ebz_cpt_amendments')) {
+    const invalid = db.prepare(`SELECT a.notice FROM ebz_cpt_amendments a
+      JOIN ebz_cpt_origins c ON c.notice=a.notice JOIN ebz_cpt_origins parent ON parent.notice=a.previous_notice
+      JOIN ebz_cpt_origins root ON root.notice=a.root_notice
+      JOIN ebz_exports e ON e.id=c.notice JOIN ebz_exports p ON p.id=parent.notice JOIN ebz_exports o ON o.id=root.notice
+      JOIN ebz_test_dispatches d ON d.id=a.previous_dispatch LEFT JOIN ebz_cpt_amendments prev ON prev.notice=p.id
+      LEFT JOIN ebz_test_replies r ON r.id=root.approval_reply
+      WHERE e.plan IS NOT p.plan OR e.plan IS NOT o.plan OR e.rowid<=p.rowid OR e.plan_version<p.plan_version
+        OR p.simulated_date>e.simulated_date OR a.root_notice IS NOT coalesce(prev.root_notice,p.id)
+        OR c.original_record IS NOT root.original_record OR parent.original_record IS NOT root.original_record
+        OR (c.original_export IS NULL)<>(root.original_export IS NULL)
+        OR (c.original_export IS NULL AND (c.original_version IS NOT root.original_version OR
+          c.original_issued IS NOT root.original_issued OR c.paper_evidence IS NOT root.paper_evidence))
+        OR json_extract(r.message,'$.decided')>c.event_date
+        OR d.export IS NOT p.id OR d.revoked_at IS NOT NULL OR d.simulated_date>e.simulated_date
+        OR instr(e.xml,'<mit:Verarbeitungskennzeichen>21</mit:Verarbeitungskennzeichen>')=0
+        OR instr(e.xml,'<mit:Mitteilungsnummer_urspruengliche_Mitteilung>'||p.order_number||'</mit:Mitteilungsnummer_urspruengliche_Mitteilung>')=0
+      LIMIT 1`).get();
+    assert(!invalid,'Eine CPT-Änderungsmitteilung hat einen widersprüchlichen Bezug zur vorherigen Testübergabe.');
   }
   if (tables.has('ebz_hkp_therapy_groups')) {
     const invalid = db.prepare(`SELECT g.id FROM ebz_hkp_therapy_groups g

@@ -124,6 +124,12 @@ test('CPT test notices stay separate from PAR and UPT and retain their origin an
   assert.notEqual(retried.id,notice.id);
   await dispatch(retried.id,'cpt-notice-retried@praxis.invalid');
   assert.equal((await call('ebz/replies',reply(retried.orderNumber,'2'))).entry,retried.id);
+  assert.equal((await call('ebz/' + notice.id)).canAmendCpt,false);
+  assert.equal((await call('ebz/' + retried.id)).canAmendCpt,false);
+  await call(cptPath + '/amendment',{...cptInput,previous:notice.id,reason:'Fiktive Berichtigung',
+    teeth:[{tooth:'16',code:'CPTb'}]},409);
+  await call(cptPath + '/amendment',{...cptInput,previous:retried.id,reason:'Fiktive Berichtigung',
+    teeth:[{tooth:'16',code:'CPTb'}]},409);
   const list = await call('periodontal/' + baseline.id + '/test-applications');
   assert.ok(list.some(item => item.id === first.id));
   assert.ok(!list.some(item => item.id === notice.id));
@@ -144,11 +150,92 @@ test('CPT test notices stay separate from PAR and UPT and retain their origin an
   assert.match(paperXml,/<mit:Ueberweisung>1<\/mit:Ueberweisung>/);
   assert.doesNotMatch(paperXml,/<mit:Antragsnummer_urspruenglicher_Behandlungsplan>/);
   assert.match(paperXml,/<mit:Datum_Behandlungsplan>20270101<\/mit:Datum_Behandlungsplan>/);
+  const paperChangeInput = {...cptInput,version:paperAssessment.version,originType:'paper',originId:paperBaseline.id,
+    originVersion:paperBaseline.version,
+    referral:'1',referralDocuments:true,previous:paper.id,reason:'Fiktive Papierfall-Berichtigung',
+    teeth:[{tooth:'16',code:'CPTb'}]};
+  await call('ebz/cpt/' + paperAssessment.id + '/amendment',paperChangeInput,409);
+  await dispatch(paper.id,'cpt-paper@praxis.invalid');
+  assert.equal((await call('ebz/' + paper.id)).canAmendCpt,true);
+  const paperCorrection = await call('ebz/cpt/' + paperAssessment.id + '/amendment',paperChangeInput);
+  const paperDispatches = (await call('ebz/' + paper.id)).dispatches;
+  await call('ebz/' + paper.id + '/test-dispatches/' + paperDispatches[0].id + '/revoke',{reason:'Fiktive Aufhebung'},409);
+  const paperDuplicate = await call('ebz/cpt/' + paperAssessment.id + '/amendment',paperChangeInput);
+  assert.equal(paperDuplicate.id,paperCorrection.id);
+  assert.equal(paperDuplicate.existing,true);
+  const paperCorrectionXml = await call('ebz/' + paperCorrection.id + '/download');
+  assert.match(paperCorrectionXml,/<mit:Verarbeitungskennzeichen>21<\/mit:Verarbeitungskennzeichen>/);
+  assert.ok(paperCorrectionXml.includes(paper.orderNumber));
+  assert.doesNotMatch(paperCorrectionXml,/<mit:Antragsnummer_urspruenglicher_Behandlungsplan>/);
+  assert.match(paperCorrectionXml,/<mit:Datum_Behandlungsplan>20270101<\/mit:Datum_Behandlungsplan>/);
+  for (const group of ['Versicherter','Zahnarzt']) {
+    const pattern = new RegExp('<mit:' + group + '>.*?</mit:' + group + '>');
+    assert.equal(paperCorrectionXml.match(pattern)[0],paperXml.match(pattern)[0]);
+  }
+  const paperCorrectionDetail = await call('ebz/' + paperCorrection.id);
+  assert.equal(paperCorrectionDetail.cptOrigin.previous_notice,paper.id);
+  assert.equal(paperCorrectionDetail.cptOrigin.previous_order_number,paper.orderNumber);
+  assert.equal(paperCorrectionDetail.cptOrigin.amendment_reason,paperChangeInput.reason);
+  assert.deepEqual(paperCorrectionDetail.cptInput.teeth,paperChangeInput.teeth);
+  const paperCompeting = await call('ebz/cpt/' + paperAssessment.id + '/amendment',{
+    ...paperChangeInput,reason:'Alternativer Entwurf',teeth:[{tooth:'15',code:'CPTa'}],
+  });
+  await dispatch(paperCorrection.id,'cpt-paper-correction@praxis.invalid');
+  await call('ebz/' + paperCompeting.id + '/test-dispatches',{
+    date,synthetic:true,messageId:'cpt-paper-competing@praxis.invalid',reference:'Fiktive Übergabe',
+  },409);
+  const correctionFailure = failure.replace('cpt-notice@praxis.invalid','cpt-paper-correction@praxis.invalid');
+  assert.equal((await call('ebz/replies',correctionFailure)).entry,paperCorrection.id);
+  assert.equal((await call('ebz/' + paperCorrection.id)).canAmendCpt,false);
+  await call('ebz/cpt/' + paperAssessment.id + '/amendment',{
+    ...paperChangeInput,previous:paperCorrection.id,reason:'Fehlerhaftes Vorbild',teeth:[{tooth:'15',code:'CPTa'}],
+  },409);
+  const correctionRetry = await call('ebz/cpt/' + paperAssessment.id + '/amendment',paperChangeInput);
+  assert.notEqual(correctionRetry.id,paperCorrection.id);
+  const retryXml = await call('ebz/' + correctionRetry.id + '/download');
+  assert.ok(retryXml.includes(paper.orderNumber));
+  await dispatch(correctionRetry.id,'cpt-paper-retry@praxis.invalid');
+  const paperFurther = await call('ebz/cpt/' + paperAssessment.id + '/amendment',{
+    ...paperChangeInput,previous:correctionRetry.id,reason:'Weitere fiktive Berichtigung',
+    teeth:[{tooth:'15',code:'CPTa'}],
+  });
+  const furtherXml = await call('ebz/' + paperFurther.id + '/download');
+  assert.ok(furtherXml.includes(correctionRetry.orderNumber));
+  const newBaseline = await call('records/parstatus',{...chart,title:'Fiktiver weiterer PAR-Fall'});
+  const newAssessment = await call('records/parstatus',{...chart,title:'Weitere Befundevaluation',type:'Befundevaluation',
+    date,baselineId:newBaseline.id,baselineVersion:newBaseline.version});
+  const newPar = await call('ebz/periodontal/' + newBaseline.id,{...input,version:newBaseline.version});
+  await dispatch(newPar.id,'cpt-other-par@praxis.invalid');
+  await call('ebz/replies',reply(newPar.orderNumber,'1'));
+  const newPath = 'ebz/cpt/' + newAssessment.id;
+  const newCptInput = {...cptInput,version:newAssessment.version,originId:newPar.id};
+  const newNotice = await call(newPath,newCptInput);
+  await dispatch(newNotice.id,'cpt-other-notice@praxis.invalid');
+  await call(newPath + '/amendment',{...newCptInput,previous:newNotice.id,reason:'Nur der interne Grund ändert sich'},422);
+  const later = '2027-01-04';
+  const newParAmendment = await call('ebz/periodontal/' + newBaseline.id + '/amendment',{
+    ...input,version:newBaseline.version,issueDate:later,submissionDate:later,original:newPar.id,confirmed:true,
+    reason:'Fiktive spätere PAR-Änderung',severity:'2',
+  });
+  await call('ebz/' + newParAmendment.id + '/test-dispatches',{
+    date:later,synthetic:true,messageId:'cpt-other-par-amended@praxis.invalid',reference:'Fiktive spätere Übergabe',
+  });
+  await call('ebz/replies',reply(newParAmendment.orderNumber,'1').replaceAll('20270103','20270104'));
+  await call(newPath + '/amendment',{...newCptInput,previous:newNotice.id,reason:'Fiktive Berichtigung',
+    teeth:[{tooth:'16',code:'CPTb'}]},409);
+  const newCorrection = await call(newPath + '/amendment',{...newCptInput,originId:newParAmendment.id,issueDate:later,submissionDate:later,
+    previous:newNotice.id,reason:'Fiktive Berichtigung',teeth:[{tooth:'16',code:'CPTb'}]});
+  const newCorrectionXml = await call('ebz/' + newCorrection.id + '/download');
+  assert.match(newCorrectionXml,/<mit:Verarbeitungskennzeichen>21<\/mit:Verarbeitungskennzeichen>/);
+  assert.ok(newCorrectionXml.includes(newNotice.orderNumber));
+  assert.ok(newCorrectionXml.includes(newParAmendment.orderNumber));
+  assert.equal((await call('ebz/' + newCorrection.id)).cptOrigin.event_date,date);
   const target = join(directory,'backup.sqlite');
   await saveBackup(database,target);
   const snapshot = new DatabaseSync(target,{readOnly:true});
   try {
     assert.equal(snapshot.prepare('SELECT original_export FROM ebz_cpt_origins WHERE notice=?').get(notice.id).original_export,amended.id);
     assert.equal(snapshot.prepare('SELECT paper_evidence FROM ebz_cpt_origins WHERE notice=?').get(paper.id).paper_evidence,'Fiktive Papiergenehmigung');
+    assert.equal(snapshot.prepare('SELECT previous_dispatch FROM ebz_cpt_amendments WHERE notice=?').get(paperCorrection.id).previous_dispatch,paperDispatches[0].id);
   } finally { snapshot.close(); }
 });

@@ -299,18 +299,72 @@ export function readEbzParApplication(xml) {
 
 function readEbzApplicationParties(root,header) {
   const [application] = root.children;
-  identity(application,'Antrag',rootNamespace);
-  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
+  const notice = header.type === 'MIT';
+  identity(application,notice ? 'Mitteilung' : 'Antrag',rootNamespace);
+  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + (notice ? 'MIT/3.0' : 'ANT/2.0');
   const baseNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-basis/' + (header.schema === '3.0.0' ? '3.0' : '2.1');
   const party = name => {
     const node = application.children.find(child => child.local === name);
     identity(node,name,antNamespace);
+    check(!node.attributes.length && !node.text.trim() && new Set(node.children.map(child => child.local)).size === node.children.length,
+      'Die Stammangaben im ursprünglichen Testdatensatz sind ungültig oder doppelt.');
     return Object.fromEntries(node.children.map(child => {
       check(child.uri === baseNamespace,'Eine Stammangabe im ursprünglichen Testantrag hat den falschen Namensraum.');
       return [child.local,elementText(child)];
     }));
   };
   return {payerId:header.payerId,insured:party('Versicherter'),provider:party('Zahnarzt')};
+}
+
+export function readEbzCptNotice(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'MIT','Wählen Sie eine CPT-Testmitteilung.');
+  const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-MIT/3.0';
+  const node = root.children[0];
+  identity(node,'Mitteilung',rootNamespace);
+  const noticeNumber = value => pattern(value,/^(?:0\d{12}|(?:21|26)\d{11})PA[A-Za-z0-9]{15}$/,'PAR-Mitteilungsnummer');
+  const data = fields(node,namespace,[
+    ['Versicherter',1,1,item => item],['Zahnarzt',1,1,item => item],
+    scalar('Verarbeitungskennzeichen',value => one(value,['10','21'],'Verarbeitungskennzeichen')),
+    scalar('Mitteilungsnummer',noticeNumber),
+    scalar('Mitteilungsnummer_urspruengliche_Mitteilung',noticeNumber,0),
+    scalar('Antragsnummer_urspruenglicher_Behandlungsplan',noticeNumber,0),
+    scalar('Ausstellungsdatum',value => date(value,'Ausstellungsdatum')),
+    scalar('Art_der_Mitteilung',value => one(value,['8'],'Art der CPT-Mitteilung')),
+    scalar('Datum_Behandlungsplan',value => date(value,'Datum des PAR-Plans')),
+    ['CPT',1,1,group => fields(group,namespace,[
+      ['Leistung_CPT',1,32,item => fields(item,namespace,[
+        scalar('Zahnangabe',value => pattern(value,/^[1-4][1-8]$/,'Zahnangabe')),
+        scalar('CPT_Kennzeichen',value => one(value,['1','2'],'CPT-Kennzeichen')),
+      ])],
+      scalar('Ueberweisung',value => one(value,['0','1'],'Überweisung')),
+    ])],
+  ]);
+  const orderNumber = data.Mitteilungsnummer;
+  const previousOrderNumber = data.Mitteilungsnummer_urspruengliche_Mitteilung || '';
+  const originalOrderNumber = data.Antragsnummer_urspruenglicher_Behandlungsplan || '';
+  const parties = readEbzApplicationParties(root,header);
+  check(parties.insured.Name && parties.insured.Vorname && parties.insured.Geburtsdatum && parties.insured.Krankenkasse &&
+    Boolean(parties.insured.Krankenversichertennummer) !== Boolean(parties.insured.Ersatznummer) &&
+    /^(?:0\d{8}|(?:21|26)\d{7})$/.test(parties.provider.Abrechnungsnummer || '') &&
+    orderNumber.startsWith(parties.provider.Abrechnungsnummer),
+  'Die Stammdaten der CPT-Testmitteilung sind unvollständig oder passen nicht zur Mitteilungsnummer.');
+  date(parties.insured.Geburtsdatum,'Geburtsdatum');
+  check(orderNumber.slice(9,13) === data.Ausstellungsdatum.replaceAll('-','').slice(2,6) &&
+    data.Datum_Behandlungsplan <= data.Ausstellungsdatum && data.Ausstellungsdatum <= header.date,
+  'Die Datumsangaben der CPT-Testmitteilung sind widersprüchlich.');
+  check(!originalOrderNumber || originalOrderNumber.startsWith(parties.provider.Abrechnungsnummer) &&
+    originalOrderNumber.slice(9,13) === data.Datum_Behandlungsplan.replaceAll('-','').slice(2,6),
+  'Die ursprüngliche PAR-Antragsnummer passt nicht zu Praxis oder Ausstellungsdatum.');
+  check((data.Verarbeitungskennzeichen === '21') === Boolean(previousOrderNumber),
+    'Die ursprüngliche Mitteilungsnummer passt nicht zum Verarbeitungskennzeichen.');
+  check(!previousOrderNumber || previousOrderNumber.startsWith(parties.provider.Abrechnungsnummer),
+    'Die ursprüngliche Mitteilungsnummer passt nicht zur Praxis.');
+  const teeth = data.CPT.Leistung_CPT.map(row => ({tooth:row.Zahnangabe,code:row.CPT_Kennzeichen === '1' ? 'CPTa' : 'CPTb'}));
+  check(new Set(teeth.map(row => row.tooth)).size === teeth.length,'Jeder Zahn darf nur einmal in der CPT-Testmitteilung stehen.');
+  return {issued:data.Ausstellungsdatum,orderNumber,parties,
+    input:{issueDate:data.Ausstellungsdatum,teeth,referral:data.CPT.Ueberweisung},originalOrderNumber,previousOrderNumber};
 }
 
 export function readEbzKbApplication(xml) {

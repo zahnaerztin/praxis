@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildEbzTestCpt } from '../ebz-cpt.mjs';
-import { readEbzTestExportHeader } from '../ebz-reply.mjs';
+import { readEbzCptNotice,readEbzTestExportHeader } from '../ebz-reply.mjs';
 
 const patient = {details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Ada',last:'Beispiel',birth:'1990-01-05'}};
 const practice = {street:'Musterweg 1',email:''};
@@ -44,6 +44,12 @@ test('CPT test notices use PA identifiers and validate for electronic and paper 
       if (mode === 'electronic') assert.ok(result.xml.includes(electronic.orderNumber));
       assert.match(result.xml,/<mit:Zahnangabe>15<\/mit:Zahnangabe><mit:CPT_Kennzeichen>1<\/mit:CPT_Kennzeichen>/);
       assert.match(result.xml,/<mit:Zahnangabe>16<\/mit:Zahnangabe><mit:CPT_Kennzeichen>2<\/mit:CPT_Kennzeichen>/);
+      const read = readEbzCptNotice(result.xml);
+      assert.equal(read.orderNumber,result.orderNumber);
+      assert.equal(read.issued,input.issueDate);
+      assert.equal(read.originalOrderNumber,mode === 'electronic' ? electronic.orderNumber : '');
+      assert.equal(read.previousOrderNumber,'');
+      assert.deepEqual(read.input,{issueDate:input.issueDate,teeth:input.teeth,referral:'0'});
       if (directory) {
         const file = join(directory,schema+'-'+mode+'.xml');
         await writeFile(file,result.xml);
@@ -78,15 +84,20 @@ test('CPT notice correction references the earlier notice under both schemas and
   const validator = fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
   for (const [mode,original] of [['electronic',electronic],['paper',paper]]) {
     const first = buildEbzTestCpt({source,patient,practice,original,input:{...input,submissionDate:'2026-12-12'}});
-    const previousNotice = {orderNumber:first.orderNumber,issued:'2026-12-12'};
+    const previousNotice = readEbzCptNotice(first.xml);
     for (const [schema,submissionDate] of [['2.1.0','2026-12-15'],['3.0.0','2027-01-02']]) {
       const corrected = buildEbzTestCpt({source,patient,practice,original,previousNotice,
-        input:{...input,issueDate:'2026-12-15',submissionDate,referral:'1'}});
+        input:{...input,issueDate:'2026-12-15',submissionDate,referral:'1',patientStreet:'Andere Straße',billingNumber:'030999999'}});
       assert.equal(corrected.schema,schema);
       assert.notEqual(corrected.orderNumber,first.orderNumber);
       assert.ok(corrected.xml.includes('<mit:Verarbeitungskennzeichen>21</mit:Verarbeitungskennzeichen>'));
       assert.ok(corrected.xml.includes('<mit:Mitteilungsnummer_urspruengliche_Mitteilung>' + first.orderNumber + '</mit:Mitteilungsnummer_urspruengliche_Mitteilung>'));
       assert.equal(corrected.xml.includes('<mit:Antragsnummer_urspruenglicher_Behandlungsplan>'),mode === 'electronic');
+      assert.equal(readEbzCptNotice(corrected.xml).previousOrderNumber,first.orderNumber);
+      for (const group of ['Versicherter','Zahnarzt']) {
+        const pattern = new RegExp(`<mit:${group}>.*?</mit:${group}>`);
+        assert.equal(corrected.xml.match(pattern)[0],first.xml.match(pattern)[0]);
+      }
       if (directory) {
         const file = join(directory,schema+'-'+mode+'.xml');
         await writeFile(file,corrected.xml);
@@ -100,5 +111,22 @@ test('CPT notice correction references the earlier notice under both schemas and
     assert.throws(() => buildEbzTestCpt({...base,previousNotice:{...previousNotice,issued:'2026-11-30'}}),/passt nicht zum Ausstellungsdatum/);
     assert.throws(() => buildEbzTestCpt({...base,previousNotice:{...previousNotice,orderNumber:first.orderNumber.replace('PA','ZE')}}),/ungültig/);
     assert.throws(() => buildEbzTestCpt({...base,previousNotice:{...previousNotice,orderNumber:'030000002'+first.orderNumber.slice(9)}}),/ausgewählten Praxis/);
+    assert.throws(() => buildEbzTestCpt({...base,previousNotice:{...previousNotice,parties:null}}),/Stammdaten der ursprünglichen/);
+    if (mode === 'electronic') {
+      assert.throws(() => buildEbzTestCpt({...base,previousNotice:{...previousNotice,parties:{...previousNotice.parties,
+        payerId:'100000009'}}}),/Krankenkasse/);
+    }
   }
+});
+
+test('CPT reader rejects ambiguous or invalid notice data',() => {
+  const notice = buildEbzTestCpt({source,patient,practice,original:electronic,input:{...input,submissionDate:'2026-12-12'}}).xml;
+  assert.throws(() => readEbzCptNotice(notice.replace('<mit:Art_der_Mitteilung>8','<mit:Art_der_Mitteilung>7')),/Art der CPT-Mitteilung/);
+  assert.throws(() => readEbzCptNotice(notice.replace('<mit:CPT_Kennzeichen>1','<mit:CPT_Kennzeichen>3')),/CPT-Kennzeichen/);
+  assert.throws(() => readEbzCptNotice(notice.replace('<mit:Zahnangabe>16','<mit:Zahnangabe>15')),/nur einmal/);
+  assert.throws(() => readEbzCptNotice(notice.replace('<mit:Ueberweisung>0','<mit:Ueberweisung>2')),/Überweisung/);
+  assert.throws(() => readEbzCptNotice(notice.replace('<mit:Verarbeitungskennzeichen>10','<mit:Verarbeitungskennzeichen>21')),
+    /ursprüngliche Mitteilungsnummer/);
+  assert.throws(() => readEbzCptNotice(notice.replace('<bas:Name>Beispiel</bas:Name>',
+    '<bas:Name>Beispiel</bas:Name><bas:Name>Anders</bas:Name>')),/ungültig oder doppelt/);
 });

@@ -27,7 +27,7 @@ export function buildEbzTestCpt({source,patient,practice,input,original,previous
   }).sort((a,b) => a.tooth.localeCompare(b.tooth));
   check(new Set(teeth.map(row => row.tooth)).size === teeth.length,'Jeder Zahn darf nur einmal in der CPT-Testmitteilung stehen.');
   const number = original.orderNumber || '';
-  const parties = original.parties || null;
+  let parties = original.parties || null;
   check(Boolean(number) === Boolean(parties),'Der ursprüngliche PAR-Testantrag und seine Stammdaten sind unvollständig.');
   if (number) {
     check(/^(?:0\d{12}|(?:21|26)\d{11})PA[A-Za-z0-9]{15}$/.test(number) &&
@@ -51,7 +51,25 @@ export function buildEbzTestCpt({source,patient,practice,input,original,previous
     check(/^(?:0\d{12}|(?:21|26)\d{11})PA[A-Za-z0-9]{15}$/.test(previousNumber) &&
       previousNumber.slice(9,13) === ebzDate(previousDate).slice(2,6),
     'Die ursprüngliche CPT-Mitteilungsnummer ist ungültig oder passt nicht zum Ausstellungsdatum.');
-    const billing = parties?.provider.Abrechnungsnummer || input.billingNumber;
+    const previousParties = previousNotice.parties;
+    const previousInsured = previousParties?.insured;
+    const previousProvider = previousParties?.provider;
+    check(previousInsured && previousProvider && previousParties.payerId &&
+      (previousInsured.Krankenversichertennummer || previousInsured.Ersatznummer),
+    'Die Stammdaten der ursprünglichen CPT-Testmitteilung fehlen.');
+    if (parties) {
+      check(parties.payerId === previousParties.payerId && parties.provider.Abrechnungsnummer === previousProvider.Abrechnungsnummer &&
+        ['Name','Vorname','Geburtsdatum','Krankenkasse','Krankenversichertennummer','Ersatznummer']
+          .every(key => (parties.insured[key] || '') === (previousInsured[key] || '')),
+      'Person, Krankenkasse oder Praxis weichen von der ursprünglichen CPT-Testmitteilung ab.');
+    } else parties = previousParties;
+    const member = patient?.details;
+    check(member?.insurance === 'Gesetzlich' && member.last === previousInsured.Name && member.first === previousInsured.Vorname &&
+      ebzDate(day(member.birth,'Geburtsdatum')) === previousInsured.Geburtsdatum &&
+      (!previousInsured.Krankenversichertennummer || member.member === previousInsured.Krankenversichertennummer) &&
+      member.payer === previousInsured.Krankenkasse,
+    'Person oder Krankenkasse weichen von der ursprünglichen CPT-Testmitteilung ab.');
+    const billing = previousProvider.Abrechnungsnummer;
     check(typeof billing === 'string' && billing.length === 9 && previousNumber.startsWith(billing),
       'Die ursprüngliche CPT-Mitteilungsnummer gehört nicht zur ausgewählten Praxis.');
   }

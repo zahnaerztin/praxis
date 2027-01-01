@@ -9413,15 +9413,26 @@ const migrationValues = [
   ['invoices','Altforderungen'],['opening','Offene Beträge zum jeweiligen Stichtag'],
 ];
 const migrationValue = (key,value) => key === 'opening' ? money(value) : String(value);
+function migrationPeriodFilter(from,to) {
+  return '<form id="migration-period" class="panel-copy">' + grid(
+    input('from','Zeitraum von',from,'date',true) + input('to','Zeitraum bis',to,'date',true)) +
+    '<div class="actions"><button class="btn primary" type="submit">Zeitraum anzeigen</button></div></form>';
+}
 async function migrationReviewPage(from,to,page) {
   const query = new URLSearchParams();
   if (from) query.set('from',from);
   if (to) query.set('to',to);
   if (page) query.set('reviewPage',page);
-  const {period,actual,fingerprint,events,eventCount,reviews,reviewPage,reviewPages} = await api('/migration' + (query.size ? '?' + query : ''));
-  const filter = '<form id="migration-period" class="panel-copy">' + grid(
-    input('from','Zeitraum von',period.from,'date',true) + input('to','Zeitraum bis',period.to,'date',true)) +
-    '<div class="actions"><button class="btn primary" type="submit">Zeitraum anzeigen</button></div></form>';
+  const heading = '<a class="text-link back" href="#settings">‹ Einstellungen</a>' +
+    pageHead('Datenübernahme','Übernommene Bestände für einen Zeitraum mit dem Altsystem abgleichen.');
+  let preview;
+  try {
+    preview = await api('/migration' + (query.size ? '?' + query : ''));
+  } catch (problem) {
+    return heading + panel('Zeitraum',migrationPeriodFilter(from,to) +
+      '<p class="panel-copy" role="alert">' + esc(problem.message || 'Die Übernahmen konnten nicht geladen werden.') + '</p>');
+  }
+  const {period,actual,fingerprint,events,eventCount,reviews,reviewPage,reviewPages} = preview;
   const totals = detailList(migrationValues.map(([key,label]) => [label,migrationValue(key,actual[key])]));
   const entries = events.map(event => {
     const path = event.action === 'patient.import' ? 'patient/' + event.target + '/data' : 'record/' + event.target;
@@ -9454,9 +9465,8 @@ async function migrationReviewPage(from,to,page) {
     '<p data-migration-comparison aria-live="polite"></p>' +
     '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe den Zeitraum, die Summen und den Nachweis geprüft.</label>' +
     '<p role="alert" data-migration-error hidden></p><div class="actions"><button class="btn primary" type="submit">Abgleich speichern</button></div></form>';
-  return '<a class="text-link back" href="#settings">‹ Einstellungen</a>' +
-    pageHead('Datenübernahme','Übernommene Bestände für einen Zeitraum mit dem Altsystem abgleichen.') +
-    panel('Zeitraum',filter) + panel('Übernommene Bestände',totals) + panel('Abgleich mit dem Altsystem',compare) +
+  return heading + panel('Zeitraum',migrationPeriodFilter(period.from,period.to)) +
+    panel('Übernommene Bestände',totals) + panel('Abgleich mit dem Altsystem',compare) +
     panel('Übernahmen im Zeitraum','<p class="panel-copy">' + esc(eventCount) + ' Vorgänge im Zeitraum. Angezeigt werden höchstens 100.</p>' +
       table(['Zeitpunkt','Art','Restbetrag',''],entries,'In diesem Zeitraum wurden keine Übernahmen erfasst.','Übernahmen')) +
     panel('Gespeicherte Abgleiche',table(['Erfasst','Durch','Zeitraum','Summen',''],history,'Es wurden noch keine Abgleiche gespeichert.','Gespeicherte Abgleiche') + historyNavigation);
@@ -10269,7 +10279,11 @@ root.addEventListener('submit',async e => {
     if (form.id === 'top-search' || form.id === 'patient-search') go('patients/' + encodeURIComponent(value.q || ''));
     if (form.getAttribute('id') === 'bank-invoice-search') go('bankcredit/' + value.id + '/' + encodeURIComponent(value.invoice.trim()));
     if (form.id === 'accounting-month') go('accounting/' + value.month);
-    if (form.id === 'migration-period') go('migration-review/' + value.from + '/' + value.to);
+    if (form.id === 'migration-period') {
+      const path = 'migration-review/' + value.from + '/' + value.to;
+      if (location.hash === '#' + path) await render();
+      else go(path);
+    }
     if (form.id === 'reprocessing-search') go(value.q.trim() ? 'reprocessing-find/' + encodeURIComponent(value.q.trim()) : 'reprocessing');
     if (form.id === 'calendar-filter') go(calendarPath(value.date,value.view,value.room));
     if (form.id === 'visit-filter') go('visits/' + value.date + (value.room ? '/' + encodeURIComponent(value.room) : ''));

@@ -584,6 +584,9 @@ function swsHistoryEvents(events) {
   if (!events?.length) return empty('Keine Einträge vorhanden.');
   const value = item => Array.isArray(item) ? item.join(', ') : item;
   const billingModes = {a:'Abgerechnet',e:'Erbracht',k:'Kassenabgerechnet',o:'Ohne Berechnung'};
+  const billingAreas = {'1':'Konservierend-chirurgisch','2':'Parodontologie','3':'Kieferbruch','4':'Zahnersatz',
+    '5':'Kieferorthopädie','6':'Allgemeine zahnärztliche Leistung','7':'Funktionsanalyse','8':'Implantologie',
+    '9':'KFO-Pauschale','10':'Kiefergelenkserkrankung'};
   return events.map(event => {
     if (event.recordType === 'L006') return swsHistoryPsiEvent(event);
     if (event.recordType === 'L002') {
@@ -600,13 +603,22 @@ function swsHistoryEvents(events) {
           esc(finding.position),esc(finding.symbol),esc(swsFindingLabels.get(finding.symbol) || '–'),
         ]),'Keine Positionsangaben vorhanden.','Alle ursprünglichen Positionsangaben') + '</details>';
     }
+    const service = event.serviceDetails || {};
+    const billingArea = Object.hasOwn(billingAreas,service.billingArea)
+      ? service.billingArea + ' · ' + billingAreas[service.billingArea] : service.billingArea;
+    const unitValue = service.unitValue && service.unit ? service.unitValue + ' · ' + service.unit : service.unitValue;
     const details = [['Zahnbezug',value(event.teeth)],['Flächen',value(event.surfaces)],['Leistungscode',event.code],
       ['Anzahl',event.quantity],['Kennzeichnung im Altsystem',billingModes[event.mode] || event.mode],
-      ['Behandlerkennung',event.practitioner],['Sitzung',event.session],['Bemerkungen',value(event.remarks)]]
+      ['Behandlerkennung',event.practitioner],['Sitzung',event.session],
+      ['Einzelwert im Export',unitValue],['Faktor im Export (Hundertstel)',service.factor],
+      ['Planidentifikation im Altsystem',service.planReference],['Uhrzeit im Export (hhmm)',service.time],
+      ['Röntgenklassifizierung im Export',service.xrayClass],['Anästhesiebereich im Export',service.anesthesiaArea],
+      ['Teilgebühr im Export (%)',service.partialFee],['Abrechnungsbereich im Export',billingArea],
+      ['Bemerkungen',value(event.remarks)]]
       .filter(([,v]) => v !== null && v !== undefined && String(v) !== '');
     const summary = [event.date ? displayDate(event.date) : 'Ohne Datum',event.code,value(event.teeth) ? 'Zahnangabe ' + value(event.teeth) : '',
       'Zeile ' + event.line].filter(Boolean).join(' · ');
-    return '<details class="qm-review"><summary>' + esc(summary) + '</summary>' + detailList(details) + '</details>';
+    return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' + esc(summary) + '</summary>' + detailList(details) + '</details>';
   }).join('');
 }
 function swsHistoryPages(data,kind) {

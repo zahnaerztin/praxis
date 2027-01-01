@@ -62,7 +62,7 @@ import { draftLabOrder,applyLabOrderAction } from './lab-order.mjs';
 import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invoice.mjs';
 import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
-import { parseSwsPatientStream,swsHistoryFingerprintInput,swsSourceLimit } from './sws-patient-import.mjs';
+import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsSourceLimit } from './sws-patient-import.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -2650,7 +2650,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const pages = Math.max(1,Math.ceil(total / swsHistoryPageSize));
     check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
     const offset = (page - 1) * swsHistoryPageSize;
-    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,...event}) => event),
+    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,...event}) =>
+      event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields)}),
       page,pages,total,findingsCount,psiCount,servicesCount:total-findingsCount-psiCount,
       from:events[0]?.date || '',to:events.at(-1)?.date || ''};
   };

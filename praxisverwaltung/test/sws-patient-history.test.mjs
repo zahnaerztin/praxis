@@ -15,7 +15,13 @@ const header = ['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
 const bytes = lines => Buffer.from([...header,...lines,
   'X006 0^0^0^0^1^0^' + lines.filter(line => line.startsWith('L001 ')).length + '^' + lines.filter(line => line.startsWith('L002 ')).length + '^0^0^0^0^0^0',''].join('\n'),'latin1');
 const patientFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980']);
-const service = i => `L001 02012020^${i}^ZA^1^e^KN01^16^mo^^^^^^^^^Fiktive Notiz ${i}`;
+const service = i => {
+  const code = i === 2 ? 'PMMaterial' : i === 3 ? 'PXUnbekannt' : 'KN01';
+  const values = i === 1 ? ['1090','230','PLAN-1','1359','2','5','50','4'] :
+    i === 2 ? ['0'] : i === 3 ? ['42'] : [];
+  while (values.length < 8) values.push('');
+  return ['L001 02012020',String(i),'ZA','1','e',code,'16','mo',...values,`Fiktive Notiz ${i}`].join('^');
+};
 const finding = 'L002 02012020^j^n^Fiktiver Befund^16c^54m^01G^19q';
 const psi = 'L006 04012020^0^1*^x^^3^4*';
 const historyFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
@@ -94,6 +100,13 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(checked.events[0].code,'KN01');
   assert.equal(checked.events[0].date,'2020-01-02');
   assert.equal(checked.events[0].teeth,'16');
+  const detailedService = {unitValue:'1090',unit:'Hundertstel Punkte',factor:'230',planReference:'PLAN-1',
+    time:'1359',xrayClass:'2',anesthesiaArea:'5',partialFee:'50',billingArea:'4'};
+  assert.deepEqual(checked.events[0].serviceDetails,detailedService);
+  assert.deepEqual(checked.events[1].serviceDetails,{unitValue:'0',unit:'Pfennig/Cent',factor:'',planReference:'',
+    time:'',xrayClass:'',anesthesiaArea:'',partialFee:'',billingArea:''});
+  assert.deepEqual(checked.events[2].serviceDetails,{unitValue:'42',unit:'',factor:'',planReference:'',
+    time:'',xrayClass:'',anesthesiaArea:'',partialFee:'',billingArea:''});
   const draftPath = `${base}/previews/${checked.id}`;
   const last = (await request(draftPath + '?page=' + checked.pages,{cookie:admin})).result;
   assert.equal(last.page,checked.pages);
@@ -142,6 +155,8 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const exactFinding = (await request(`${base}/${result.id}?line=${tooth.findings[0].line}`,{cookie:clinical})).result;
   assert.equal(exactFinding.page,last.page);
   assert.ok(exactFinding.events.some(event => event.recordType === 'L002' && event.line === findingEvent.line));
+  const exactService = (await request(`${base}/${result.id}?line=${batch.events[0].line}`,{cookie:clinical})).result;
+  assert.deepEqual(exactService.events[0].serviceDetails,detailedService);
   await request(`${base}/${result.id}?line=99999`,{cookie:clinical,status:404});
   assert.equal((await request(toothPath,{cookie:admin})).result.total,1);
   for (const [position,symbol] of [['54','m']]) {
@@ -159,10 +174,17 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const zip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
   assert.equal(zip.status,200);
   const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+  const page = new TextDecoder().decode(files['Akte.html']);
+  assert.match(page, /<dt>Einzelwert im Altsystem<\/dt><dd>1090 Hundertstel Punkte<\/dd>/);
+  assert.match(page, /<dt>Faktor in Hundertsteln<\/dt><dd>230<\/dd>/);
+  assert.match(page, /<dt>Planreferenz im Altsystem<\/dt><dd>PLAN-1<\/dd>/);
   const data = JSON.parse(new TextDecoder().decode(files['Akte.json']));
   const archived = data.entries.find(entry => entry.id === result.id);
   const firstOriginal = archived.versions[0].data.events[0];
   assert.equal(Buffer.from(firstOriginal.raw,'base64').toString('latin1'),service(1));
+  assert.equal(Object.hasOwn(firstOriginal,'serviceDetails'),false);
+  assert.deepEqual(firstOriginal.fields.slice(8,16),['1090','230','PLAN-1','1359','2','5','50','4']);
+  assert.equal(firstOriginal.fields[16],'Fiktive Notiz 1');
   assert.equal(archived.versions[0].data.events.length,152);
   assert.equal(Buffer.from(archived.versions[0].data.events.find(event => event.recordType === 'L002').raw,'base64').toString('latin1'),finding);
   // Ein anderer Export mit gleichem Inhalt muss als bereits importiert erkannt werden.
@@ -249,6 +271,8 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     assert.ok(tables.length > 0);
     assert.ok(tables.some(({name}) => backup.prepare(`SELECT count(*) AS n FROM "${name.replaceAll('"','""')}"`).get().n > 0));
     const saved = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(result.id).data);
+    assert.equal(Buffer.from(saved.events[0].raw,'base64').toString('latin1'),service(1));
+    assert.deepEqual(saved.events[0].fields.slice(8,16),['1090','230','PLAN-1','1359','2','5','50','4']);
     assert.equal(Buffer.from(saved.events.find(event => event.recordType === 'L002').raw,'base64').toString('latin1'),finding);
     const savedPsi = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(psiImported.id).data);
     assert.equal(Buffer.from(savedPsi.events[0].raw,'base64').toString('latin1'),psi);

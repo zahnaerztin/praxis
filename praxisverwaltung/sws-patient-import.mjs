@@ -87,6 +87,21 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
 export function swsHistoryFingerprintInput(event,occurrence) {
   return ['L002','L006'].includes(event.recordType) ? [event.recordType,event.fields,occurrence] : [event.fields,occurrence];
 }
+
+export function swsServiceDetails(code,fields) {
+  const [unitValue='',factor='',planReference='',time='',xrayClass='',anesthesiaArea='',partialFee='',billingArea=''] = fields.slice(8,16);
+  // SWS 2.0 § 3.2, L001/06 and L001/09. Keep the source denomination
+  // including historical Pfennig amounts, without converting to a current price.
+  const valueTypes = {P:'SDMEFBIO',K:'SDMEFBI'};
+  const pointTypes = {P:'CZÄAUGV12345',K:'ÄKNAXY12345'};
+  const [payer,type] = code;
+  let unit = '';
+  if (unitValue && type && pointTypes[payer]) {
+    if (valueTypes[payer].includes(type)) unit = 'Pfennig/Cent';
+    else if (pointTypes[payer].includes(type)) unit = 'Hundertstel Punkte';
+  }
+  return {unitValue,unit,factor,planReference,time,xrayClass,anesthesiaArea,partialFee,billingArea};
+}
 function patientKeyFormat([kind,min,max,length]) {
   if (kind === 'n' && /^\d+$/.test(min) && /^\d+$/.test(max) && BigInt(min) <= BigInt(max)) {
     return {min:BigInt(min),max:BigInt(max)};

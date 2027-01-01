@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import { Zip,ZipPassThrough } from 'fflate';
 import { check } from './domain.mjs';
 import { diagnosisSourceDate } from './diagnosis.mjs';
+import { swsServiceDetails } from './sws-patient-import.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
 import { kfo120Assessment } from './public/kfo-assessment.mjs';
@@ -379,10 +380,19 @@ function overview(archive,files) {
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',kfoPlanFields],
     ['swshistory',data => valueHtml({
-      'Leistungen aus Altsystem':data.events.filter(event => !event.recordType).map(event => ({
-        'Leistungsdatum':event.date,'Bezeichnung im Altsystem':event.code,'Zahnangaben':event.teeth,
-        'Flächenangaben':event.surfaces,'Anzahl':event.quantity,'Bemerkungen':event.remarks,
-      })),
+      'Leistungen aus Altsystem':data.events.filter(event => !event.recordType).map(event => {
+        const detail = swsServiceDetails(event.code,event.fields);
+        return Object.fromEntries(Object.entries({
+          'Quellzeile':event.line,'Leistungsdatum':event.date,'Bezeichnung im Altsystem':event.code,
+          'Zahnangaben':event.teeth,'Flächenangaben':event.surfaces,'Anzahl':event.quantity,
+          'Kennzeichnung im Altsystem':event.mode,'Behandlerkennung':event.practitioner,'Sitzung':event.session,
+          'Einzelwert im Altsystem': [detail.unitValue,detail.unit].filter(Boolean).join(' '),
+          'Faktor in Hundertsteln':detail.factor,'Planreferenz im Altsystem':detail.planReference,
+          'Uhrzeit im Originalformat':detail.time,'Röntgenklassifizierung (Code)':detail.xrayClass,
+          'Anästhesiebereich (Code)':detail.anesthesiaArea,'Teilgebühr in Prozent':detail.partialFee,
+          'Abrechnungsbereich (Code)':detail.billingArea,'Bemerkungen':event.remarks,
+        }).filter(([,value]) => value !== ''));
+      }),
       '01-Befunde aus Altsystem':data.events.filter(event => event.recordType === 'L002').map(event => ({
         'Befunddatum':event.date,'Zahnstein':event.calculus === 'j' ? 'Ja' : event.calculus === 'n' ? 'Nein' : 'Ohne Angabe',
         'Mundkrankheit':event.oralDisease === 'j' ? 'Ja' : event.oralDisease === 'n' ? 'Nein' : 'Ohne Angabe',

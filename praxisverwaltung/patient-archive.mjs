@@ -118,6 +118,7 @@ const additional = {
   parTransferReviews:'Lokale PAR-Kassenwechselprüfungen',
   hkpTransferReviews:'Lokale Zahnersatz-Kassenwechselprüfungen',
   cptOrigins:'PAR-Bezugsnachweise der CPT-Testmitteilungen',
+  ebzKfoEndings:'KFO-Testmitteilungen zu Abschluss und Abbruch',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -433,6 +434,22 @@ function overview(archive,files) {
         ' · ' + escape(label) + ' (im Paket nicht enthalten)';
     }).join('');
   }
+  function kfoEndingFields(items) {
+    const reasonLabels = {'1':'Mangelnde Kooperation des Kindes oder der Eltern','2':'Apparatur nicht anweisungsgemäß getragen',
+      '3':'Termine wiederholt nicht eingehalten','4':'Apparatur nicht sorgfältig behandelt',
+      '5':'Längere Unterbrechung der Behandlung','6':'Sonstiges'};
+    const displayDay = value => value ? value.split('-').reverse().join('.') : '';
+    return '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Art':item.kind === 'completion' ? 'Behandlungsabschluss' : item.kind === 'abandonment' ? 'Behandlungsabbruch' : item.kind,
+      'Mitteilungsnummer':item.order_number,'Ereignisdatum':displayDay(item.event_date),
+      'Erstellungsdatum der Testdatei':displayDay(item.simulated_date),
+      'Ursprüngliche Antragsnummer':item.original_order_number,'Antragsnummer des Bezugsplans':item.basis_order_number,
+      'Abbruchgründe':(item.reasons || []).map(code => code + ' · ' + (reasonLabels[code] || code)).join(', '),
+      'Erläuterung':item.explanation,
+    }) + '<dl><dt>Ursprünglicher KFO-Plan</dt><dd>' + revisionReference(item.original_plan,item.original_version,
+      'Erstantrag · Fassung ' + item.original_version) + '</dd><dt>Genehmigter Bezugsplan</dt><dd>' +
+      revisionReference(item.basis_plan,item.basis_version,'Bezugsplan · Fassung ' + item.basis_version) + '</dd></dl></li>').join('') + '</ol>';
+  }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],
@@ -484,7 +501,7 @@ function overview(archive,files) {
   const metadata = Object.entries(additional).filter(([key]) => archive[key]?.length).map(([key,label]) =>
     '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' +
     (key === 'visitAnamnesisRequests' ? visitAnamnesisFields(archive[key]) : key === 'psiInlineHandoffCorrections' ?
-      psiInlineHandoffCorrectionFields(archive[key]) : valueHtml(archive[key])) + '</details>').join('');
+      psiInlineHandoffCorrectionFields(archive[key]) : key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) : valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +
     'h2{margin-top:2rem}article{border-top:1px solid #bac9cc;padding:.6rem 0}details{padding:.35rem 0}summary{cursor:pointer}' +

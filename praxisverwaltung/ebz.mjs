@@ -192,7 +192,7 @@ export function buildTestApplication({type,issued,patient,practice,input,parties
   const payerId = code(parties?.payerId || input.payerId,'Haupt-IK der Krankenkasse',newSchema ? /^(?:10|95)\d{7}$/ : /^10\d{7}$/,9);
   const billing = code(parties?.provider.Abrechnungsnummer || input.billingNumber,'Abrechnungsnummer',/^(?:0\d{8}|(?:21|26)\d{7})$/,9);
   const {insured,provider} = parties || applicationParties({patient,practice,input,billing});
-  check(!areaOverride || type === 'MIT' && ['PA','ZE'].includes(areaOverride),'Der Leistungsbereich der EBZ-Mitteilung ist ungültig.');
+  check(!areaOverride || type === 'MIT' && ['PA','ZE','KF'].includes(areaOverride),'Der Leistungsbereich der EBZ-Mitteilung ist ungültig.');
   const area = areaOverride || {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG',KBR:'KB',PMB:'PM',KFO:'KF'}[type];
   const orderNumber = billing + formatDate(issued).slice(2,6) + area + randomBytes(8).toString('hex').slice(0,15);
   const stamp = [fields.hour,fields.minute,fields.second].join(':');

@@ -1,0 +1,49 @@
+import {check,day,one} from './domain.mjs';
+import {buildTestApplication,ebzBlock,ebzDate,ebzTag,ebzValue} from './ebz.mjs';
+
+const tag = (name,value) => ebzTag('mit',name,value);
+const block = (name,parts) => ebzBlock('mit',name,parts);
+
+export function buildEbzTestKfoNotice({origin,basis,input,now}) {
+  check(input?.synthetic === true,'Bestätigen Sie den Einsatz fiktiver Daten für die KFO-Testmitteilung.');
+  const kind = one(input.kind,['completion','abandonment'],'Art der KFO-Testmitteilung');
+  const issued = day(input.issueDate,'Ausstellungsdatum der KFO-Testmitteilung');
+  const eventDate = day(input.eventDate,kind === 'completion' ? 'Datum des Behandlungsabschlusses' : 'Datum des Behandlungsabbruchs');
+  const planDate = day(basis?.issued,'Ausstellungsdatum des Bezugsplans');
+  const originalDate = day(origin?.issued,'Ausstellungsdatum des ursprünglichen KFO-Plans');
+  check(originalDate <= planDate && planDate <= eventDate && eventDate <= issued,'Bezugsplan, Behandlungsereignis und Testmitteilung müssen zeitlich zusammenpassen.');
+  const orderNumber = ebzValue(origin?.orderNumber,'Ursprüngliche KFO-Antragsnummer',30);
+  const parties = origin?.parties;
+  const {insured,provider,payerId} = parties || {};
+  check(/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/.test(orderNumber) && insured && provider && payerId &&
+    orderNumber.slice(9,13) === ebzDate(originalDate).slice(2,6) &&
+    typeof provider.Abrechnungsnummer === 'string' && provider.Abrechnungsnummer.length === 9 && orderNumber.startsWith(provider.Abrechnungsnummer) &&
+    insured.Name && insured.Vorname && insured.Geburtsdatum && (insured.Krankenversichertennummer || insured.Ersatznummer),
+  'Die ursprüngliche KFO-Antragsnummer und ihre Stammdaten sind unvollständig oder widersprüchlich.');
+  let content;
+  let normalizedReasons = [],normalizedExplanation = '';
+  if (kind === 'completion') {
+    check((input.reasons === undefined || Array.isArray(input.reasons) && input.reasons.length === 0) && !input.explanation,
+      'Eine Abschlussmitteilung darf keine Abbruchgründe enthalten.');
+    content = tag('Datum_Behandlungsabschluss',ebzDate(eventDate));
+  } else {
+    const reasons = input.reasons;
+    check(Array.isArray(reasons) && reasons.length >= 1 && reasons.length <= 6 &&
+      new Set(reasons).size === reasons.length && reasons.every(code => ['1','2','3','4','5','6'].includes(code)),
+    'Wählen Sie ein bis sechs unterschiedliche Abbruchgründe.');
+    const explanation = ebzValue(input.explanation,'Erläuterung zum Behandlungsabbruch',600,false);
+    check(!reasons.includes('6') || explanation,'Für den sonstigen Abbruchgrund fehlt die Erläuterung.');
+    normalizedReasons = [...reasons].sort();
+    normalizedExplanation = explanation;
+    content = block('Behandlungsabbruch',[
+      block('Gruende',normalizedReasons.map(reason => tag('Grund',reason))),
+      ...(explanation ? [tag('Erlaeuterung',explanation)] : []),
+    ]);
+  }
+  const artifact = buildTestApplication({type:'MIT',areaOverride:'KF',issued,input,parties,now,render:noticeNumber => [
+    tag('Verarbeitungskennzeichen','10'),tag('Mitteilungsnummer',noticeNumber),
+    tag('Antragsnummer_urspruenglicher_Behandlungsplan',orderNumber),tag('Ausstellungsdatum',ebzDate(issued)),
+    tag('Art_der_Mitteilung',kind === 'completion' ? '1' : '3'),tag('Datum_Behandlungsplan',ebzDate(originalDate)),content,
+  ]});
+  return {...artifact,input:{kind,eventDate,reasons:normalizedReasons,explanation:normalizedExplanation,issueDate:issued}};
+}

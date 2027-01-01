@@ -509,6 +509,16 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS ebz_cpt_amendments_root ON ebz_cpt_amendments(root_notice);
     CREATE INDEX IF NOT EXISTS ebz_cpt_amendments_dispatch ON ebz_cpt_amendments(previous_dispatch);
+    CREATE TABLE IF NOT EXISTS ebz_kfo_endings (
+      notice TEXT PRIMARY KEY REFERENCES ebz_exports(id),
+      original_export TEXT NOT NULL REFERENCES ebz_exports(id),
+      basis_export TEXT NOT NULL REFERENCES ebz_exports(id),
+      basis_reply TEXT NOT NULL REFERENCES ebz_test_replies(id),
+      kind TEXT NOT NULL CHECK(kind IN ('completion','abandonment')),
+      event_date TEXT NOT NULL, reasons TEXT NOT NULL CHECK(json_valid(reasons)), explanation TEXT NOT NULL,
+      CHECK(notice<>original_export AND notice<>basis_export)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS ebz_kfo_endings_original ON ebz_kfo_endings(original_export);
     CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_groups (
       id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id), actor TEXT NOT NULL REFERENCES accounts(id),
       created TEXT NOT NULL, submission_date TEXT NOT NULL, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 2 AND 4),
@@ -966,7 +976,7 @@ export function openDatabase(path) {
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
     'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_par_transfer_reviews','ebz_hkp_transfer_reviews','ebz_pmb_basis','ebz_pmb_amendments',
-    'ebz_cpt_origins','ebz_cpt_amendments',
+    'ebz_cpt_origins','ebz_cpt_amendments','ebz_kfo_endings',
     'ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ebz_hkp_therapy_withdrawals','ebz_hkp_therapy_successors',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',

@@ -1,0 +1,78 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {buildEbzTestKfoNotice} from '../ebz-kfo-notice.mjs';
+import {readEbzKfoNotice} from '../ebz-reply.mjs';
+
+const parties = {payerId:'100000001',insured:{Krankenkasse:'Musterkasse',Krankenversichertennummer:'X000000001',
+  Versichertenart:'1',Besondere_Personengruppe:'00',Name:'Beispiel',Vorname:'Ada',Geburtsdatum:'20120105',
+  Strasse:'Musterweg',Hausnummer:'2',Postleitzahl:'10115',Ort:'Berlin',Laendercode:'D',Karteneinlesedatum:''},
+  provider:{Abrechnungsnummer:'030000001',Zahnarztnummer:'000000191',Name:'Dr. Beispiel',
+    Strasse_und_Hausnummer:'Musterweg 1',Postleitzahl:'10115',Ort:'Berlin',Telefonnummer:'030 000000',E_Mail:''}};
+const origin = {orderNumber:'0300000012501KF000000000000001',issued:'2025-01-03',parties};
+const basis = {issued:'2026-10-01'};
+const input = {kind:'completion',synthetic:true,eventDate:'2026-12-01',issueDate:'2026-12-02',submissionDate:'2026-12-12'};
+const build = overrides => buildEbzTestKfoNotice({origin,basis,input,...overrides});
+
+test('KFO completion and abandonment notices validate against both official schema sets',async t => {
+  const root=process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const dir=root ? await mkdtemp(join(tmpdir(),'ebz-kfo-notice-')) : null;
+  if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
+  const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
+    for (const kind of ['completion','abandonment']) {
+      const notice = build({input:{...input,kind,submissionDate,...(kind === 'abandonment' ? {reasons:['2','6'],explanation:'Fiktiver Grund & Hinweis'} : {})}});
+      assert.equal(notice.schema,schema);
+      assert.deepEqual(notice.input,{kind,eventDate:'2026-12-01',issueDate:'2026-12-02',
+        reasons:kind === 'abandonment' ? ['2','6'] : [],explanation:kind === 'abandonment' ? 'Fiktiver Grund & Hinweis' : ''});
+      const parsed = readEbzKfoNotice(notice.xml);
+      assert.equal(parsed.orderNumber,notice.orderNumber);
+      assert.equal(parsed.originalOrderNumber,origin.orderNumber);
+      assert.equal(parsed.originalIssued,origin.issued);
+      assert.equal(parsed.input.kind,kind);
+      assert.equal(parsed.input.eventDate,kind === 'completion' ? input.eventDate : undefined);
+      assert.deepEqual(parsed.input.reasons,kind === 'abandonment' ? ['2','6'] : []);
+      assert.match(notice.orderNumber,/^0300000012612KF[A-Za-z0-9]{15}$/);
+      assert.notEqual(notice.orderNumber,origin.orderNumber);
+      assert.ok(notice.xml.includes(`<mit:Antragsnummer_urspruenglicher_Behandlungsplan>${origin.orderNumber}</mit:Antragsnummer_urspruenglicher_Behandlungsplan>`));
+      assert.match(notice.xml,/<mit:Datum_Behandlungsplan>20250103<\/mit:Datum_Behandlungsplan>/);
+      if (kind === 'completion') {
+        assert.match(notice.xml,/<mit:Art_der_Mitteilung>1<\/mit:Art_der_Mitteilung>/);
+        assert.match(notice.xml,/<mit:Datum_Behandlungsabschluss>20261201<\/mit:Datum_Behandlungsabschluss>/);
+      } else {
+        assert.match(notice.xml,/<mit:Art_der_Mitteilung>3<\/mit:Art_der_Mitteilung>/);
+        assert.match(notice.xml,/<mit:Gruende><mit:Grund>2<\/mit:Grund><mit:Grund>6<\/mit:Grund><\/mit:Gruende>/);
+        assert.match(notice.xml,/<mit:Erlaeuterung>Fiktiver Grund &amp; Hinweis<\/mit:Erlaeuterung>/);
+        assert.doesNotMatch(notice.xml,/20261201/);
+      }
+      if (dir) {
+        const file=join(dir,kind+'-'+schema+'.xml'); await writeFile(file,notice.xml);
+        const validation=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
+        assert.ifError(validation.error); assert.equal(validation.status,0,validation.stderr+validation.stdout);
+      }
+    }
+  }
+});
+
+test('KFO notices reject inconsistent dates, missing identity and invalid abandonment reasons',() => {
+  assert.throws(() => build({input:{...input,synthetic:false}}),/fiktiver Daten/);
+  assert.throws(() => build({input:{...input,eventDate:'2026-09-30'}}),/zeitlich/);
+  assert.throws(() => build({input:{...input,eventDate:'2026-12-03'}}),/zeitlich/);
+  assert.throws(() => build({origin:{...origin,orderNumber:origin.orderNumber.replace('KF','PA')}}),/KFO-Antragsnummer/);
+  assert.throws(() => build({origin:{...origin,parties:{...parties,provider:{...parties.provider,Abrechnungsnummer:'030000002'}}}}),/Stammdaten/);
+  assert.throws(() => build({input:{...input,kind:'abandonment',reasons:[]}}),/Abbruchgründe/);
+  assert.throws(() => build({input:{...input,kind:'abandonment',reasons:['2','2']}}),/Abbruchgründe/);
+  assert.throws(() => build({input:{...input,kind:'abandonment',reasons:['6']}}),/Erläuterung/);
+  assert.throws(() => build({input:{...input,reasons:['1']}}),/Abbruchgründe/);
+  const notice = build().xml;
+  assert.throws(() => readEbzKfoNotice(notice.replace('<mit:Verarbeitungskennzeichen>10','<mit:Verarbeitungskennzeichen>21')),/Verarbeitungskennzeichen/);
+  assert.throws(() => readEbzKfoNotice(notice.replace('<mit:Datum_Behandlungsabschluss>','<mit:Datum_Behandlungsplan>')),/ungültiges XML|unerwartet/i);
+  assert.throws(() => readEbzKfoNotice(notice.replace('20250103','20250203')),/KFO-Nummern/);
+  const abandonment = build({input:{...input,kind:'abandonment',reasons:['6'],explanation:'Fiktiv'}}).xml;
+  assert.throws(() => readEbzKfoNotice(abandonment.replace('<mit:Erlaeuterung>Fiktiv</mit:Erlaeuterung>','')),/Erläuterung/);
+  assert.throws(() => readEbzKfoNotice(abandonment.replace('<mit:Grund>6</mit:Grund>','<mit:Grund>6</mit:Grund><mit:Grund>6</mit:Grund>')),/doppelt/);
+});

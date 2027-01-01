@@ -391,6 +391,50 @@ function readEbzApplicationParties(root,header) {
   return {payerId:header.payerId,insured:party('Versicherter'),provider:party('Zahnarzt')};
 }
 
+export function readEbzKfoNotice(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'MIT','Wählen Sie eine KFO-Testmitteilung.');
+  const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-MIT/3.0';
+  const node = root.children[0];
+  identity(node,'Mitteilung',rootNamespace);
+  const number = value => pattern(value,/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/,'KFO-Antrags- oder Mitteilungsnummer');
+  const data = fields(node,namespace,[
+    ['Versicherter',1,1,item => item],['Zahnarzt',1,1,item => item],
+    scalar('Verarbeitungskennzeichen',value => one(value,['10'],'Verarbeitungskennzeichen')),
+    scalar('Mitteilungsnummer',number),scalar('Antragsnummer_urspruenglicher_Behandlungsplan',number),
+    scalar('Ausstellungsdatum',value => date(value,'Ausstellungsdatum')),
+    scalar('Art_der_Mitteilung',value => one(value,['1','3'],'Art der KFO-Mitteilung')),
+    scalar('Datum_Behandlungsplan',value => date(value,'Datum des ursprünglichen Behandlungsplans')),
+    scalar('Datum_Behandlungsabschluss',value => date(value,'Datum des Behandlungsabschlusses'),0),
+    ['Behandlungsabbruch',0,1,item => fields(item,namespace,[
+      ['Gruende',1,1,group => fields(group,namespace,[['Grund',1,6,reason => one(elementText(reason),['1','2','3','4','5','6'],'Abbruchgrund')]])],
+      scalar('Erlaeuterung',value => text(value,600,'Erläuterung'),0),
+    ])],
+  ]);
+  const completion = data.Art_der_Mitteilung === '1';
+  check(completion ? Boolean(data.Datum_Behandlungsabschluss) && !data.Behandlungsabbruch :
+    Boolean(data.Behandlungsabbruch) && !data.Datum_Behandlungsabschluss,'Mitteilungsart und KFO-Abschlussangaben widersprechen sich.');
+  const reasons = data.Behandlungsabbruch?.Gruende.Grund || [];
+  const explanation = data.Behandlungsabbruch?.Erlaeuterung || '';
+  check(new Set(reasons).size === reasons.length && (!reasons.includes('6') || explanation),
+    'Die KFO-Abbruchgründe sind doppelt oder die Erläuterung fehlt.');
+  const parties = readEbzApplicationParties(root,header);
+  check(data.Mitteilungsnummer.startsWith(parties.provider.Abrechnungsnummer) &&
+    data.Antragsnummer_urspruenglicher_Behandlungsplan.startsWith(parties.provider.Abrechnungsnummer) &&
+    data.Mitteilungsnummer !== data.Antragsnummer_urspruenglicher_Behandlungsplan &&
+    data.Mitteilungsnummer.slice(9,13) === data.Ausstellungsdatum.replaceAll('-','').slice(2,6) &&
+    data.Antragsnummer_urspruenglicher_Behandlungsplan.slice(9,13) === data.Datum_Behandlungsplan.replaceAll('-','').slice(2,6),
+  'Die KFO-Nummern passen nicht zu Praxis oder Ausstellungsdatum.');
+  check(data.Datum_Behandlungsplan <= data.Ausstellungsdatum && data.Ausstellungsdatum <= header.date &&
+    (!completion || data.Datum_Behandlungsplan <= data.Datum_Behandlungsabschluss && data.Datum_Behandlungsabschluss <= data.Ausstellungsdatum),
+  'Die Daten der KFO-Testmitteilung sind widersprüchlich.');
+  return {orderNumber:data.Mitteilungsnummer,originalOrderNumber:data.Antragsnummer_urspruenglicher_Behandlungsplan,
+    originalIssued:data.Datum_Behandlungsplan,payerId:header.payerId,parties,
+    input:{kind:completion ? 'completion' : 'abandonment',issueDate:data.Ausstellungsdatum,
+      ...(completion ? {eventDate:data.Datum_Behandlungsabschluss} : {}),reasons,explanation}};
+}
+
 export function readEbzCptNotice(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);

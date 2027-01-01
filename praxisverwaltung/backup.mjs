@@ -11,7 +11,8 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
-import {readEbzHkpParties} from './ebz-reply.mjs';
+import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader} from './ebz-reply.mjs';
+import {day} from './domain.mjs';
 
 const execute = promisify(execFile);
 const databaseOptions = {readOnly:true,enableForeignKeyConstraints:true};
@@ -359,6 +360,8 @@ function summary(db) {
     assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
   }
   if (tables.has('ebz_exports') && db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
+    const linkedKfoEnding = tables.has('ebz_kfo_endings') ?
+      "(e.message_type IS 'MIT' AND substr(e.order_number,14,2) IS 'KF' AND EXISTS (SELECT 1 FROM ebz_kfo_endings k WHERE k.notice=e.id))" : '0';
     const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
       JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
       LEFT JOIN current_records c ON c.id=json_extract(v.data,'$.caseId')
@@ -366,7 +369,7 @@ function summary(db) {
         OR c.kind IS NOT 'gkvcase' OR c.patient IS NOT r.patient OR json_extract(c.data,'$.department') IS NOT 'KFO'
         OR coalesce(json_extract(v.data,'$.plannedStart'),'')<e.simulated_date
         OR coalesce(json_extract(v.data,'$.kigEvidence'),'')=''))
-        OR (r.kind='kfoplan' AND e.message_type IS NOT 'KFO') LIMIT 1`).get();
+        OR (r.kind='kfoplan' AND e.message_type IS NOT 'KFO' AND NOT ${linkedKfoEnding}) LIMIT 1`).get();
     assert(!invalid,'Ein EBZ-KFO-Testantrag hat einen widersprüchlichen Fall- oder Befundbezug.');
     if (tables.has('ebz_test_replies')) {
       const invalidFollowup = db.prepare(`SELECT r.id FROM records r JOIN revisions v ON v.record=r.id
@@ -427,6 +430,57 @@ function summary(db) {
           ))
         ) LIMIT 1`).get();
       assert(!invalidFollowup,'Ein EBZ-KFO-Folgeantrag hat einen widersprüchlichen historischen Bewilligungs- oder Erstantragsbezug.');
+    }
+  }
+  if (tables.has('ebz_kfo_endings')) {
+    const invalid = db.prepare(`SELECT n.notice FROM ebz_kfo_endings n
+      LEFT JOIN ebz_exports e ON e.id=n.notice LEFT JOIN ebz_exports o ON o.id=n.original_export
+      LEFT JOIN ebz_exports b ON b.id=n.basis_export LEFT JOIN ebz_test_replies a ON a.id=n.basis_reply
+      LEFT JOIN records er ON er.id=e.plan LEFT JOIN records orc ON orc.id=o.plan LEFT JOIN records br ON br.id=b.plan
+      LEFT JOIN revisions ov ON ov.record=o.plan AND ov.version=o.plan_version
+      LEFT JOIN revisions bv ON bv.record=b.plan AND bv.version=b.plan_version
+      WHERE e.id IS NULL OR e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2) IS NOT 'KF'
+        OR o.id IS NULL OR o.message_type IS NOT 'KFO' OR b.id IS NULL OR b.message_type IS NOT 'KFO'
+        OR er.kind IS NOT 'kfoplan' OR orc.kind IS NOT 'kfoplan' OR br.kind IS NOT 'kfoplan'
+        OR er.patient IS NOT orc.patient OR er.patient IS NOT br.patient
+        OR e.plan IS NOT b.plan OR e.plan_version IS NOT b.plan_version
+        OR ov.data IS NULL OR bv.data IS NULL OR json_type(ov.data,'$.followup') IS NOT NULL
+        OR json_extract(ov.data,'$.caseId') IS NOT json_extract(bv.data,'$.caseId')
+        OR (b.id IS NOT o.id AND json_extract(bv.data,'$.followup.originalId') IS NOT o.id)
+        OR a.id IS NULL OR a.export IS NOT b.id OR a.kind IS NOT 'ANW'
+        OR json_extract(a.message,'$.code') IS NOT '10' OR json_extract(a.message,'$.outcome') IS NOT 'Genehmigt'
+        OR json_extract(a.message,'$.orderNumber') IS NOT b.order_number
+        OR json_type(n.reasons) IS NOT 'array'
+        OR n.kind NOT IN ('completion','abandonment')
+        OR (n.kind='completion' AND (json_array_length(n.reasons)<>0 OR n.explanation<>''))
+        OR (n.kind='abandonment' AND (json_array_length(n.reasons) NOT BETWEEN 1 AND 6
+          OR EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.type<>'text' OR j.value NOT IN ('1','2','3','4','5','6'))
+          OR (SELECT count(DISTINCT j.value) FROM json_each(n.reasons) j)<>json_array_length(n.reasons)
+          OR (EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.value='6') AND length(trim(n.explanation))=0)))
+        OR length(n.explanation)>600 OR n.event_date>e.simulated_date LIMIT 1`).get();
+    assert(!invalid,'Eine KFO-Testmitteilung hat einen widersprüchlichen historischen Abschluss- oder Planbezug.');
+    for (const row of db.prepare(`SELECT n.*,e.xml,e.order_number,e.simulated_date,b.xml AS basis_xml,o.xml AS original_xml,
+      o.order_number AS original_order_number
+      FROM ebz_kfo_endings n JOIN ebz_exports e ON e.id=n.notice JOIN ebz_exports b ON b.id=n.basis_export
+      JOIN ebz_exports o ON o.id=n.original_export`).iterate()) {
+      const notice = readEbzKfoNotice(row.xml), noticeHeader = readEbzTestExportHeader(row.xml);
+      const basis = readEbzTestExportHeader(row.basis_xml), originalHeader = readEbzTestExportHeader(row.original_xml);
+      const original = readEbzKfoParties(row.original_xml), previous = readEbzKfoParties(row.basis_xml);
+      const eventDate = day(row.event_date,'KFO-Ereignisdatum');
+      const sameFields = (a,b) => JSON.stringify(Object.entries(a).sort(([left],[right]) => left.localeCompare(right))) ===
+        JSON.stringify(Object.entries(b).sort(([left],[right]) => left.localeCompare(right)));
+      assert(noticeHeader.type === 'MIT' && noticeHeader.date === row.simulated_date && notice.payerId === original.payerId &&
+        notice.payerId === previous.payerId && notice.input.issueDate >= eventDate && eventDate >= basis.issued &&
+        notice.orderNumber === row.order_number && notice.originalOrderNumber === row.original_order_number &&
+        notice.originalIssued === originalHeader.issued && notice.input.kind === row.kind &&
+        (row.kind !== 'completion' || notice.input.eventDate === eventDate) &&
+        JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) &&
+        notice.input.explanation === row.explanation && sameFields(notice.parties.insured,original.insured) &&
+        sameFields(notice.parties.provider,original.provider) &&
+        original.provider.Abrechnungsnummer === previous.provider.Abrechnungsnummer &&
+        ['Name','Vorname','Geburtsdatum','Krankenversichertennummer','Ersatznummer'].every(key =>
+          (original.insured[key] || '') === (previous.insured[key] || '')),
+      'Eine KFO-Testmitteilung hat widersprüchliche XML-Kopf-, Datums- oder Stammdaten.');
     }
   }
   if (tables.has('ebz_hkp_amendments')) {

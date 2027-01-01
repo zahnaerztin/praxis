@@ -8,6 +8,7 @@ import { createServer } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server.mjs';
 import { pdfPython } from '../invoice-pdf.mjs';
+import { randomUUID } from 'node:crypto';
 
 test('PSI portal receipt is evidence only for the PSI version in the received information revision',async t => {
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-31T12:00:00Z')});
@@ -22,11 +23,11 @@ test('PSI portal receipt is evidence only for the PSI version in the received in
   await new Promise((resolve,reject) => server.once('error',reject).listen(port,'127.0.0.1',resolve));
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(dir,{recursive:true,force:true}); });
   let cookie = '';
-  async function req(path,body) {
-    const response = await fetch(origin + '/api/' + path,{method:body ? 'POST' : 'GET',headers:{origin,cookie,'content-type':'application/json'},
+  async function req(path,body,status=200,method=body ? 'POST' : 'GET') {
+    const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,'content-type':'application/json'},
       body:body && JSON.stringify(body)});
     const result = await response.json();
-    assert.equal(response.status,200,JSON.stringify({path,result}));
+    assert.equal(response.status,status,JSON.stringify({path,result}));
     if (path === 'login') cookie = response.headers.get('set-cookie').split(';')[0];
     return result;
   }
@@ -54,5 +55,16 @@ test('PSI portal receipt is evidence only for the PSI version in the received in
     const handoff = (await req('psi/' + psi.id + '/billing')).handoff;
     assert.equal(handoff.informationVersion,4);
     assert.equal(handoff.channel,'Empfang im Portal bestätigt');
+    const corrected = await req('records/' + info.id,{...info.data,date:'2026-11-30',version:4,correction:'Fiktive Datumsberichtigung'},200,'PUT');
+    const delivery = {id:randomUUID(),version:corrected.version,channel:'Persönlich ausgehändigt',scope:'copy',
+      date:'2026-11-30',recipient:'Fiktiv',confirmed:true};
+    await req('education/' + info.id + '/handoffs',delivery,400);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM patientinfo_handoffs WHERE id=?').get(delivery.id).n,0);
+    // Historical records remain intact but cannot substantiate a handoff before the examination.
+    db.prepare('INSERT INTO patientinfo_handoffs VALUES (?,?,?,?,?,?,?,?,?,?)').run(delivery.id,info.id,corrected.version,author,
+      '2026-12-31T12:00:00.000Z',delivery.date,delivery.channel,delivery.scope,delivery.recipient,'');
+    assert.equal((await req('psi/' + psi.id + '/billing')).handoff.channel,'Empfang im Portal bestätigt');
+    await req('education/' + info.id + '/handoffs',{...delivery,id:randomUUID(),date:'2026-12-01'});
+    assert.equal((await req('psi/' + psi.id + '/billing')).handoff.date,'2026-12-01');
   } finally { db.close(); }
 });

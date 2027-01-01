@@ -373,7 +373,14 @@ function overview(archive,files) {
       reference = entry && entry.kind !== 'note' ? 'Der referenzierte Eintrag ist kein Behandlungseintrag' :
         clinicalSourceReference(source.id,source.version,source.title || 'Behandlungseintrag');
     }
-    return valueHtml(data,kind) + '<dl><dt>Dokumentierter Behandlungsbezug</dt><dd>' + reference + '</dd></dl>';
+    const psi = kind === 'gkvservice' && data.psiReference;
+    const psiEntry = psi?.id && entries.get(psi.id);
+    const psiLink = psi ? (!psi.id ? 'PSI-Bezug nicht vollständig dokumentiert' :
+      psiEntry && psiEntry.kind !== 'psi' ? 'Der referenzierte Eintrag ist keine PSI-Erhebung' :
+        clinicalSourceReference(psi.id,psi.version,'PSI-Erhebung')) : '';
+    return valueHtml(data,kind) + '<dl>' + (!source && psi ? '' :
+      '<dt>Dokumentierter Behandlungsbezug</dt><dd>' + reference + '</dd>') +
+      (psi ? '<dt>PSI-Bezug der Leistung</dt><dd>' + psiLink + '</dd>' : '') + '</dl>';
   }
   function surfaceNames(tooth) {
     return new Map(toothPositions.includes(tooth) ? toothSurfaces(tooth) : []);

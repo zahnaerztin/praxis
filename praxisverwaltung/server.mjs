@@ -5032,19 +5032,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     for (const info of psiInformation(source.id)) {
       if (info.data.psiSource.version !== source.version) continue;
       const inline = psiInlineHandoff(info);
-      if (inline && !inline.correction && inline.psiSource.id === source.id && inline.psiSource.version === source.version) {
+      if (inline && !inline.correction && inline.psiSource.id === source.id && inline.psiSource.version === source.version &&
+        inline.date >= source.data.date) {
         return {record:info.id,sourceVersion:inline.sourceVersion,date:inline.date,channel:'Persönlich übergeben'};
       }
       const manual = get(`SELECT h.id AS handoffId,h.handed_on AS date FROM patientinfo_handoffs h
         JOIN revisions v ON v.record=h.record AND v.version=h.version
         LEFT JOIN patientinfo_handoff_corrections c ON c.handoff=h.id
         WHERE h.record=? AND h.scope IN ('copy','both') AND h.channel='Persönlich ausgehändigt' AND c.handoff IS NULL
-          AND json_extract(v.data,'$.psiSource.id')=? AND json_extract(v.data,'$.psiSource.version')=?
-        ORDER BY h.handed_on,h.recorded,h.id LIMIT 1`,info.id,source.id,source.version);
+          AND json_extract(v.data,'$.psiSource.id')=? AND json_extract(v.data,'$.psiSource.version')=? AND h.handed_on>=?
+        ORDER BY h.handed_on,h.recorded,h.id LIMIT 1`,info.id,source.id,source.version,source.data.date);
       if (manual) return {record:info.id,...manual,channel:'Persönlich übergeben'};
-      const receipt = get(`SELECT k.version,k.timestamp FROM patientinfo_receipts k JOIN revisions v ON v.record=k.record AND v.version=k.version
+      const receipt = all(`SELECT k.version,k.timestamp FROM patientinfo_receipts k JOIN revisions v ON v.record=k.record AND v.version=k.version
         WHERE k.record=? AND json_extract(v.data,'$.psiSource.id')=? AND json_extract(v.data,'$.psiSource.version')=?
-          AND coalesce(json_extract(v.data,'$.copy'),'')<>'' ORDER BY k.timestamp LIMIT 1`,info.id,source.id,source.version);
+          AND coalesce(json_extract(v.data,'$.copy'),'')<>'' ORDER BY k.timestamp`,info.id,source.id,source.version)
+        .find(item => localDay(new Date(item.timestamp)) >= source.data.date);
       if (receipt) return {record:info.id,informationVersion:receipt.version,date:localDay(new Date(receipt.timestamp)),channel:'Empfang im Portal bestätigt'};
     }
     return null;
@@ -5073,7 +5075,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const row = recordAccess(account,match[1]);
       check(row.kind === 'psi','PSI-Erhebung nicht gefunden.',404);
-      check(row.version === input.version && row.data.complete,'Verwenden Sie eine aktuelle, vollständige PSI-Erhebung.',409);
+      check(row.version === input.version && row.data.complete,'Verwenden Sie eine aktuelle, vollständige PSI-Erhebung.',409,
+        'psi_information_changed');
       check(input.confirmed === true,'Bestätigen Sie den Abgleich von Vordruck, PSI-Fassung und Patientenakte.');
       const copy = field(input.copy,'Ausgefüllter PSI-Vordruck',36,true);
       patientAttachment(row.patient,copy);
@@ -6154,6 +6157,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (scope !== 'handout') {
         check(data.copy,'In dieser Fassung ist kein Original-PDF hinterlegt.',409);
         patientAttachment(row.patient,data.copy);
+        if (data.psiSource) {
+          const source = treatmentReference(row.patient,'psi',data.psiSource);
+          check(date >= source.data.date,'Das Übergabedatum liegt vor der zugehörigen PSI-Untersuchung.');
+        }
       }
       const since = scope === 'copy' ? data.date : localDay(new Date(handout.issuedAt));
       check(date >= since && date <= localDay(),'Das Übergabedatum liegt außerhalb des zulässigen Zeitraums.');

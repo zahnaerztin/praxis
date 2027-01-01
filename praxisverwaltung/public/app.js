@@ -7462,7 +7462,7 @@ async function psiView(row) {
   const comparison = previous?.data.method === d.method ? previous : null;
   const linked = billing.conflicts.find(position => position.sameSource);
   const actions = state.recovery ? '' : button('Berichtigen','psi-edit:' + row.id,'edit') +
-    (d.complete ? button('PSI-Vordruck verknüpfen','psi-information:' + row.id,'file','primary') : '') +
+    (d.complete ? button('PSI-Vordruck verknüpfen','psi-information:' + row.id + ':' + row.version,'file','primary') : '') +
     button('Weiteren PSI erfassen','psi-new:' + row.patient,'plus') + diagnosisStart(row) +
     (billing.canPrepare && !billing.conflicts.length ? button('BEMA 04 vorbereiten','psi-billing:' + row.id,'file') : '');
   return '<a class="text-link back" href="#patient/' + row.patient + '/par">‹ Parodontalstatus der Patientenakte</a>' +
@@ -7569,25 +7569,56 @@ function readPsiForm(form) {
       note:form.elements['note-' + id].value};
   });
 }
-async function psiInformationForm(id) {
+async function psiInformationForm(id,visibleVersion) {
   const context = clinicalRecordFormContext();
-  const row = await api('/records/' + id);
-  const [files,patient] = await Promise.all([list('attachment',row.patient),api('/patients/' + row.patient)]);
+  let row,files,patient;
+  try {
+    row = await api('/records/' + id);
+    if (!context.canOpen()) return;
+    [files,patient] = await Promise.all([list('attachment',row.patient),api('/patients/' + row.patient)]);
+  } catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
+  if (!Number.isSafeInteger(Number(visibleVersion)) || Number(visibleVersion) < 1 ||
+      row.version !== Number(visibleVersion) || !row.data.complete) {
+    modal('PSI-Fassung geändert',patientFormIdentity(patient) + '<p>Der zuvor angezeigte Befund ist nicht mehr die aktuelle vollständige PSI-Fassung. ' +
+      (visibleVersion ? 'Zuvor angezeigte Fassung ' + esc(visibleVersion) + '. ' : '') +
+      'Aktualisieren und prüfen Sie die Erhebung und den ausgefüllten Vordruck erneut.</p>' +
+      button('PSI-Ansicht aktualisieren','psi-view-refresh','clock'));
+    return;
+  }
   if (!files.length) {
     modal('PSI-Vordruck verknüpfen','<p>Legen Sie den ausgefüllten PSI-Vordruck (BMV-Z, Vordruck 11) zuerst als PDF in dieser Patientenakte ab.</p>');
     return;
   }
+  let psiChanged = false;
   modal('PSI-Vordruck verknüpfen',patientFormIdentity(patient) + '<p>PSI-Fassung ' + esc(row.version) +
     ' · ' + esc(displayDate(row.data.date)) + '. Wählen Sie den ausgefüllten Vordruck 11, der zu dieser Erhebung gehört.</p>' +
+    '<details class="qm-review"><summary>Messwerte dieser Fassung nachlesen</summary>' + psiResults(row.data) + '</details>' +
+    '<div data-psi-information-conflict></div>' +
     grid(select('copy','Ausgefüllter PSI-Vordruck',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
       input('handoff','Datum der bereits erfolgten persönlichen Übergabe (optional)','','date') + area('body','Ergänzende Mitteilung an die betroffene Person','',false) +
       boolField('confirmed','Vordruck, PSI-Fassung und Patientenakte wurden abgeglichen.')),'Patientenunterlage anlegen',async form => {
     context.checkView();
-    const result = await api('/psi/' + id + '/information','POST',{...serialize(form),version:row.version,
-      confirmed:form.elements.confirmed.checked});
-    if (context.onOriginalView(form)) return () => go('record/' + result.id);
-  });
+    if (psiChanged) throw new Error('Prüfen Sie die aktuelle PSI-Fassung und den Vordruck erneut; Ihre Eingaben bleiben hier erhalten.');
+    const values = {...serialize(form),version:row.version,confirmed:form.elements.confirmed.checked};
+    const controls = [...form.querySelectorAll('input,select,textarea,button')].map(control => [control,control.disabled]);
+    controls.forEach(([control]) => { control.disabled = true; });
+    try {
+      const result = await api('/psi/' + id + '/information','POST',values);
+      if (context.onOriginalView(form)) return () => go('record/' + result.id);
+    } catch (error) {
+      if (error.code === 'psi_information_changed' && context.onOriginalView(form)) {
+        psiChanged = true;
+        form.querySelector('[data-psi-information-conflict]').innerHTML =
+          '<p>Die PSI-Erhebung wurde geändert. Ihre Auswahl und Angaben bleiben hier erhalten. Prüfen Sie die aktuelle Fassung und gleichen Sie den Vordruck erneut ab.</p>' +
+          '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + href('record/' + id) + '">Aktuellen PSI-Befund in neuem Tab öffnen</a>';
+      }
+      throw error;
+    } finally { controls.forEach(([control,disabled]) => { control.disabled = disabled; }); }
+  },{focusErrors:true});
+  const {handoff} = dialog.querySelector('form').elements;
+  handoff.min = row.data.date;
+  handoff.max = state.today;
 }
 function parListing(rows,patient,gkvCase) {
   const ordered = [...rows].sort((a,b) => (b.data.date + b.data.examinationTime).localeCompare(a.data.date + a.data.examinationTime));
@@ -15240,7 +15271,8 @@ async function runAction(action, target) {
     case 'diagnosis-view-refresh': dialog.close(); await render(); break;
     case 'psi-new': await psiForm(null,a); break;
     case 'psi-edit': await psiForm(a); break;
-    case 'psi-information': await psiInformationForm(a); break;
+    case 'psi-information': await psiInformationForm(a,b); break;
+    case 'psi-view-refresh': dialog.close(); await render(); break;
     case 'psi-billing': await psiBillingForm(a); break;
     case 'psi-source': {
       const versions = await api('/records/' + a + '/history');

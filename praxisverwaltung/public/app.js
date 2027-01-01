@@ -9,6 +9,8 @@ import { dicomMaxBytes,dicomSeriesMaxBytes,dicomSeriesMaxFiles,radiographTypes,r
 import { dicomSeriesIssue } from './dicom-series.js';
 import { psiBefore,psiCodes,psiMethod,psiPrevious,psiSextants } from './psi-fields.js';
 import { treatmentPlanEffectiveDate } from './treatment-targets.js';
+import { kfoToothOptions,kfoBiteOptions } from './kfo-findings.mjs';
+import { kfo120Assessment } from './kfo-assessment.mjs';
 import { conversationFields } from './conversation-fields.js';
 import { bemaCodeKey,bemaEditionForDay,bemaEntryForDay,bemaEntrySource,bemaWithdrawal,isFuGroup } from './bema-reference.js';
 import { ipContacts,ipHalfYear,ipInquiryRequired,ipInquiryStart,ipResults } from './ip-inquiry.js';
@@ -8015,15 +8017,26 @@ const kfoAnamnesis = [['01','Milchgebiss'],['02','Frühes Wechselgebiss'],['03',
 const kfoDiagnosis = [['18','Protrusion der Schneidezähne'],['19','Retrusion der Schneidezähne'],['29','Dentoalveoläre Mittenabweichung rechts'],['30','Dentoalveoläre Mittenabweichung links'],['31','Missverhältnis Zahn-/Kiefergröße'],['32','Transversale Unterentwicklung'],['33','Sagittale Unterentwicklung']];
 const kfoTherapy = [['05','Ausformen Zahnbogen'],['06','Retrusion Schneidezähne'],['07','Protrusion Schneidezähne'],['09','Restlückenschluss nach Extraktion'],['10','Lückenschluss mesial'],['11','Lückenschluss distal'],['12','Lückenschluss reziprok'],['21','Mittenkorrektur'],['22','Transversale Erweiterung'],['23','Forcierte Gaumennahterweiterung'],['24','Chirurgisch unterstützte Gaumennahterweiterung']];
 const kfoDevices = [['01','Platte'],['02','VD-Platte'],['05','FKO'],['06','Multibracket'],['07','TPA'],['08','Quadhelix'],['09','Lingualbogen'],['10','Lipbumper'],['11','Headgear'],['12','GNE'],['13','Herbstscharnier'],['14','Delairemaske'],['15','Positioner'],['16','Retentionsgeräte']];
+const kfoServices = [['5','Planung',1],['7a','Diagnostische Kiefermodelle (Paar)',3],['116','Fotografie',4],['117','Modellanalyse',3],['118','Kephalometrische Auswertung',2]];
+const kfoFindingGroups = [['anamnesis','Anamnese'],['diagnosisUpper','Diagnose Oberkiefer'],['diagnosisLower','Diagnose Unterkiefer'],['therapyUpper','Therapie Oberkiefer'],['therapyLower','Therapie Unterkiefer']];
+const kfoFindingOptions = group => kfoToothOptions[group === 'anamnesis' ? 'anamnesis' : group.startsWith('diagnosis') ? 'diagnosis' : group.startsWith('therapy') ? 'therapy' : ''] || {};
 const kfoLabels = (values,options) => (values || []).map(value => options.find(item => item[0] === value)?.[1] || value).join(', ') || 'Keine Angabe';
 function renderKfoPlan(d) {
   const c = d.clinical || {};
+  const assessment120 = kfo120Assessment(c.lower120);
   const assessment = score => score ? Object.entries(score).map(([key,value]) => key + ': ' + value + ' Punkte').join(' · ') : 'Nicht bewertet';
   return detailList([['Befunddatum',displayDate(d.date)],['Geplanter Behandlungsbeginn',displayDate(d.plannedStart)],
     ['KIG',c.kig],['Unterkiefer-Engstand',c.lowerKig === '00' ? 'Kein E3/E4' : c.lowerKig],['Messwert / Befundnachweis',d.kigEvidence],['Anamnese',kfoLabels(c.anamnesis,kfoAnamnesis)],
     ['Diagnose Oberkiefer',kfoLabels(c.diagnosisUpper,kfoDiagnosis)],['Diagnose Unterkiefer',kfoLabels(c.diagnosisLower,kfoDiagnosis)],
     ['Therapie Oberkiefer',kfoLabels(c.therapyUpper,kfoTherapy)],['Therapie Unterkiefer',kfoLabels(c.therapyLower,kfoTherapy)],
     ['Geräte',kfoLabels(c.devices,kfoDevices)],['BEMA 119 Oberkiefer',assessment(c.upper119)],['BEMA 119 Unterkiefer',assessment(c.lower119)],
+    ['BEMA 120 Unterkiefer',c.lower120 ? assessment(Object.fromEntries(Object.entries(c.lower120).filter(([key,value]) => key !== 'extra3' && value != null))) +
+      (c.lower120.extra3 != null ? ' · Weitere Verschiebungsrichtung: ' + c.lower120.extra3 + ' Punkte' : '') +
+      (assessment120 ? ' · Summe ' + assessment120.points + ' Punkte · Schwierigkeitsgrad ' + assessment120.grade : ' · Bewertung unvollständig') : 'Nicht bewertet'],
+    ['Zusätzliche BEMA-Leistungen',(c.services || []).map(item => item.code + ' · ' + (kfoServices.find(([code]) => code === item.code)?.[1] || '') + ' · Anzahl ' + item.count).join(', ') || 'Keine'],
+    ['Zahnbezogene Angaben',(c.toothFindings || []).map(item => (kfoFindingGroups.find(([key]) => key === item.group)?.[1] || item.group) + ': ' +
+      (kfoFindingOptions(item.group)[item.code] || item.code) + ' · Zähne ' + item.teeth.join(', ')).join('; ') || 'Keine'],
+    ['Bisslage',(c.biteFindings || []).map(item => (kfoBiteOptions[item.code] || item.code) + ': ' + (item.tenths / 10).toLocaleString('de-DE') + ' mm').join('; ') || 'Keine'],
     ['Voraussichtliche Quartale',c.quarters],['Gesamtkosten',money(c.totalCents)],['Material- und Laborkosten',c.laborCents == null ? 'Keine Angabe' : money(c.laborCents)]]);
 }
 async function kfoPlanView(id) {
@@ -8043,6 +8056,11 @@ async function kfoPlanForm(caseId,id = '') {
   const kase = await api('/records/' + (caseId || d.caseId));
   const checks = (name,label,options,selected = []) => '<fieldset class="plan-part"><legend>' + esc(label) + '</legend>' +
     options.map(([key,text]) => boolField(name,key + ' · ' + text,selected.includes(key)).replace('name="' + name + '"','name="' + name + '" value="' + esc(key) + '"')).join('') + '</fieldset>';
+  const findingRow = (item = {}) => '<fieldset class="line-item" data-kfo-finding><legend>Zahnbezogene Angabe</legend>' + grid(
+    select('findingGroup','Bereich',[['','Bitte auswählen'],...kfoFindingGroups],item.group || '') +
+    select('findingCode','Angabe',[['','Bitte auswählen'],...Object.entries(kfoFindingOptions(item.group || '')).map(([code,label]) => [code,code + ' · ' + label])],item.code || '') +
+    input('findingTeeth','Zahnnummern (FDI), durch Komma getrennt',(item.teeth || []).join(', '),'text',true)) +
+    '<button type="button" class="btn" data-kfo-remove>Zahnangabe entfernen</button></fieldset>';
   const scores = (name,label,value) => '<fieldset class="plan-part"><legend>' + esc(label) + '</legend>' +
     boolField(name + 'Enabled','Bewertung für diesen Kiefer erfassen',Boolean(value)) + grid(
       [['Zahl der bewegten Zähne oder Gruppen',[[1,'1–2 Zähne'],[2,'1–2 Zahngruppen'],[3,'Alle Zahngruppen']]],
@@ -8051,8 +8069,16 @@ async function kfoPlanForm(caseId,id = '') {
         ['Verankerung',[[1,'Einfach'],[2,'Mittelschwer'],[5,'Schwierig']]],
         ['Reaktionsweise',[[1,'Sehr günstig'],[3,'Gut'],[5,'Ungünstig']]]].map(([label,points],i) =>
         select(name + (i+1),(i+1) + '. ' + label,[['','Bitte auswählen'],...points.map(([n,text]) => [String(n),n + ' Punkte · ' + text])],String(value?.[i+1] || ''))).join('')) + '</fieldset>';
+  const score120 = '<fieldset class="plan-part"><legend>BEMA 120 Unterkiefer</legend>' +
+    boolField('lower120Enabled','Bewertung für diesen Kiefer erfassen',Boolean(c.lower120)) + grid(
+      [['Bissverlagerung',[[1,'1–2 mm'],[3,'½ Prämolarenbreite'],[5,'Über ½ bis 1 Prämolarenbreite']]],
+        ['Lokalisation',[[1,'Einseitig'],[3,'Beiderseitig']]],['Richtung',[[1,'Mesial'],[2,'Lateral'],[3,'Distal']]],
+        ['Reaktionsweise (Alter, Konstitution, Früh- und Spätbehandlung)',[[1,'Sehr günstig'],[3,'Gut'],[10,'Ungünstig']]]].map(([label,points],i) =>
+        select('lower120' + (i+1),(i+1) + '. ' + label,[['','Bitte auswählen'],...points.map(([n,text]) => [String(n),n + ' Punkte · ' + text])],String(c.lower120?.[i+1] || ''))).join('') +
+      select('lower120extra3','Weitere Verschiebungsrichtung bei Kriterium 3',[['','Keine'],['2','2 Punkte · lateral'],['3','3 Punkte · distal']],String(c.lower120?.extra3 || ''),false)) +
+    '<p class="panel-copy" data-kfo-120-summary aria-live="polite"></p></fieldset>';
   modal(id ? 'KFO-Plan bearbeiten' : 'KFO-Plan anlegen',
-    '<p>Begrenzter Testumfang: Regelbehandlung mit den unten aufgeführten Schlüsseln. Zahnbezogene Diagnosen, Frühbehandlung und weitere Sonderfälle werden hier noch nicht abgebildet.</p>' +
+    '<p>Begrenzter Testumfang: Regelbehandlung mit den unten aufgeführten Schlüsseln. Frühbehandlung und weitere Sonderfälle werden hier noch nicht abgebildet.</p>' +
     '<p>Der geplante Behandlungsbeginn ist kein bereits gebuchter Beginn. Für diesen Regelfall muss er vor dem 18. Geburtstag und am oder nach dem Ausstellungsdatum liegen.</p>' +
     grid(input('title','Titel',d.title || 'KFO-Behandlungsplan','text',true) + input('date','Befunddatum',d.date || state.today,'date',true) +
       input('plannedStart','Geplanter Behandlungsbeginn',d.plannedStart || state.today,'date',true) +
@@ -8063,16 +8089,49 @@ async function kfoPlanForm(caseId,id = '') {
     checks('anamnesis','Anamnese',kfoAnamnesis,c.anamnesis) + checks('diagnosisUpper','Diagnose Oberkiefer',kfoDiagnosis,c.diagnosisUpper) +
     checks('diagnosisLower','Diagnose Unterkiefer',kfoDiagnosis,c.diagnosisLower) + checks('therapyUpper','Therapie Oberkiefer',kfoTherapy,c.therapyUpper) +
     checks('therapyLower','Therapie Unterkiefer',kfoTherapy,c.therapyLower) + checks('devices','Geräte',kfoDevices,c.devices) +
+    '<section class="plan-part"><h3>Zahnbezogene Angaben</h3><p>Für Angaben mit Zahnbezug den Bereich und das passende Kennzeichen wählen und die betroffenen Zähne als FDI-Zahnnummern erfassen.</p>' +
+      '<div data-kfo-findings>' + (c.toothFindings || []).map(findingRow).join('') + '</div><button type="button" class="btn" data-kfo-add>Zahnangabe hinzufügen</button></section>' +
+    '<fieldset class="plan-part"><legend>Bisslage</legend><p>Optional als Millimeter mit einer Dezimalstelle erfassen.</p>' + grid(
+      Object.entries(kfoBiteOptions).map(([code,label]) => input('bite-' + code,code + ' · ' + label + ' (mm)',
+        (c.biteFindings || []).find(item => item.code === code) ? ((c.biteFindings.find(item => item.code === code).tenths) / 10).toFixed(1) : '','number')).join('')) + '</fieldset>' +
     scores('upper119','BEMA 119 Oberkiefer',c.upper119) + scores('lower119','BEMA 119 Unterkiefer',c.lower119) +
+    score120 +
+    '<fieldset class="plan-part"><legend>Zusätzliche diagnostische BEMA-Leistungen</legend><p>Nicht geplante Leistungen leer lassen. Modellanalyse 117: je Modellpaar nach BEMA 7a, auch bei bereits dokumentierter Modellherstellung. Weitere Leistungen und Ausnahmesituationen werden hier noch nicht abgebildet.</p>' +
+      grid(kfoServices.map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</fieldset>' +
     grid(input('quarters','Voraussichtliche Behandlungsdauer in Quartalen',c.quarters || '','number',true) +
       input('total','Gesamtkosten in Euro',c.totalCents ? (c.totalCents / 100).toFixed(2) : '','number',true) +
       input('labor','Material- und Laborkosten in Euro (optional)',c.laborCents ? (c.laborCents / 100).toFixed(2) : '','number')),
     'Plan speichern',async form => {
       const values = serialize(form), picked = name => [...form.querySelectorAll('input[name="' + name + '"]:checked')].map(field => field.value);
       const score = name => form.elements[name + 'Enabled'].checked ? Object.fromEntries([1,2,3,4,5].map(i => [i,Number(form.elements[name + i].value)])) : null;
+      if (form.elements.lower120Enabled.checked && form.elements.lower120extra3.value &&
+          form.elements.lower120extra3.value === form.elements.lower1203.value) {
+        throw new Error('Die weitere Verschiebungsrichtung bei BEMA 120 muss sich von der ersten Richtung unterscheiden.');
+      }
+      const services = kfoServices.flatMap(([code]) => form.elements['service-' + code].value ?
+        [{code,count:Number(form.elements['service-' + code].value)}] : []);
+      const toothFindings = [...form.querySelectorAll('[data-kfo-finding]')].map(row => ({group:row.querySelector('[name=findingGroup]').value,
+        code:row.querySelector('[name=findingCode]').value,teeth:row.querySelector('[name=findingTeeth]').value.split(',').map(s => s.trim()).filter(Boolean)}));
+      if (new Set(toothFindings.map(item => item.group + ':' + item.code)).size !== toothFindings.length) {
+        throw new Error('Erfassen Sie jedes Kennzeichen pro Bereich nur einmal und fassen Sie die betroffenen Zähne in dieser Zeile zusammen.');
+      }
+      for (const item of toothFindings) {
+        if (!item.teeth.length || item.teeth.length > 32 || new Set(item.teeth).size !== item.teeth.length ||
+            item.teeth.some(tooth => !/^(?:[1-4][1-8]|[5-8][1-5])$/.test(tooth))) {
+          throw new Error('Geben Sie je Zahnangabe 1 bis 32 unterschiedliche gültige FDI-Zahnnummern durch Kommas getrennt ein.');
+        }
+        const jaws = item.group.endsWith('Upper') ? '1256' : item.group.endsWith('Lower') ? '3478' : '12345678';
+        if (item.teeth.some(tooth => !jaws.includes(tooth[0]))) throw new Error('Die Zahnnummern müssen zum gewählten Ober- oder Unterkiefer passen.');
+      }
+      const biteFindings = Object.keys(kfoBiteOptions).flatMap(code => form.elements['bite-' + code].value ?
+        [{code,tenths:Math.round(Number(form.elements['bite-' + code].value) * 10)}] : []);
+      if (biteFindings.length > 1) throw new Error('Die gnathische Mittellinienverschiebung kann nicht zugleich rechts und links angegeben werden.');
       const clinical = {kig:values.kig,lowerKig:values.lowerKig,kigConfirmed:form.elements.kigConfirmed.checked,anamnesis:picked('anamnesis'),diagnosisUpper:picked('diagnosisUpper'),
         diagnosisLower:picked('diagnosisLower'),therapyUpper:picked('therapyUpper'),therapyLower:picked('therapyLower'),devices:picked('devices'),
-        upper119:score('upper119'),lower119:score('lower119'),quarters:Number(values.quarters),totalCents:Math.round(Number(values.total)*100),
+        upper119:score('upper119'),lower119:score('lower119'),lower120:form.elements.lower120Enabled.checked ? {
+          ...Object.fromEntries([1,2,3,4].map(i => [i,Number(form.elements['lower120' + i].value)])),
+          extra3:form.elements.lower120extra3.value ? Number(form.elements.lower120extra3.value) : null} : null,
+        services,toothFindings,biteFindings,quarters:Number(values.quarters),totalCents:Math.round(Number(values.total)*100),
         laborCents:values.labor ? Math.round(Number(values.labor)*100) : null};
       const payload = {title:values.title,date:values.date,plannedStart:values.plannedStart,kigEvidence:values.kigEvidence,clinical};
       const saved = id ? await api('/kfo/plans/' + id,'PUT',{...payload,version:plan.version}) :
@@ -8088,10 +8147,32 @@ async function kfoPlanForm(caseId,id = '') {
   form.elements.date.max = state.today;
   form.elements.quarters.min = '1'; form.elements.quarters.max = '99';
   for (const name of ['total','labor']) { form.elements[name].min = '0.01'; form.elements[name].max = '99999.99'; form.elements[name].step = '0.01'; }
+  for (const [code,,max] of kfoServices) { const field = form.elements['service-' + code]; field.min = '1'; field.max = String(max); field.step = '1'; }
+  for (const code of Object.keys(kfoBiteOptions)) { const field = form.elements['bite-' + code]; field.min = '0.5'; field.max = '20'; field.step = '0.1'; }
+  const findingList = form.querySelector('[data-kfo-findings]');
+  form.querySelector('[data-kfo-add]').addEventListener('click',() => findingList.insertAdjacentHTML('beforeend',findingRow()));
+  findingList.addEventListener('click',event => { if (event.target.closest('[data-kfo-remove]')) event.target.closest('[data-kfo-finding]').remove(); });
+  findingList.addEventListener('change',event => {
+    if (event.target.name !== 'findingGroup') return;
+    const code = event.target.closest('[data-kfo-finding]').querySelector('[name=findingCode]');
+    code.innerHTML = '<option value="">Bitte auswählen</option>' + Object.entries(kfoFindingOptions(event.target.value))
+      .map(([key,label]) => '<option value="' + esc(key) + '">' + esc(key + ' · ' + label) + '</option>').join('');
+  });
   for (const name of ['upper119','lower119']) {
     const sync = () => { for (let i=1;i<=5;i++) { form.elements[name+i].disabled = !form.elements[name+'Enabled'].checked; } };
     form.elements[name+'Enabled'].addEventListener('change',sync); sync();
   }
+  const sync120 = () => {
+    const enabled = form.elements.lower120Enabled.checked;
+    for (const suffix of ['1','2','3','4','extra3']) form.elements['lower120' + suffix].disabled = !enabled;
+    const score = Object.fromEntries(['1','2','3','4','extra3'].map(key => [key,form.elements['lower120' + key].value]));
+    const summary = kfo120Assessment(score);
+    form.querySelector('[data-kfo-120-summary]').textContent = !enabled ? 'Keine Bewertung ausgewählt.' : summary ?
+      'Summe ' + summary.points + ' Punkte · Schwierigkeitsgrad ' + summary.grade :
+      'Bewertung unvollständig oder Richtungen doppelt: Bitte alle vier Kriterien und gegebenenfalls eine andere zweite Richtung wählen.';
+  };
+  form.elements.lower120Enabled.addEventListener('change',sync120); sync120();
+  for (const suffix of ['1','2','3','4','extra3']) form.elements['lower120' + suffix].addEventListener('change',sync120);
 }
 async function ebzKfoForm(id) {
   const {plan,initialBlocked} = await api('/kfo/plans/' + id);

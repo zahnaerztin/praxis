@@ -22,11 +22,25 @@ test('KFO test plan is schema-valid in both versions',async t => {
   if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
   const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
   for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
-    const output=buildEbzTestKfo({source,patient,practice,input:{...input,submissionDate}});
+    const expanded={...source,data:{...source.data,clinical:{...clinical,lower120:{1:1,2:1,3:1,4:1,extra3:2},
+      anamnesis:[],diagnosisLower:[],therapyLower:[],
+      toothFindings:[
+        {group:'anamnesis',code:'06',teeth:['61','11']},
+        {group:'diagnosisLower',code:'24',teeth:['32']},
+        {group:'therapyUpper',code:'14',teeth:['12']},
+      ],
+      biteFindings:[{code:'27',tenths:15}],
+      services:[{code:'5',count:1},{code:'7a',count:2},{code:'117',count:2},{code:'116',count:4},{code:'118',count:2}]}}};
+    const output=buildEbzTestKfo({source:expanded,patient,practice,input:{...input,submissionDate}});
     assert.equal(output.schema,schema);
     assert.equal(output.xml.includes('<kfoa:KIG_E3_E4>'),schema === '3.0.0');
     assert.match(output.orderNumber,/^0300000012612KF[A-Za-z0-9]{15}$/);
     assert.match(output.xml,/<kfoa:Summe>5<\/kfoa:Summe><kfoa:Schwierigkeitsgrad>1<\/kfoa:Schwierigkeitsgrad>/);
+    assert.match(output.xml,/<kfoa:Zusaetzliche_Punkte_Kriterium_3>2<\/kfoa:Zusaetzliche_Punkte_Kriterium_3>/);
+    assert.match(output.xml,/<kfoa:Summe>6<\/kfoa:Summe><kfoa:Schwierigkeitsgrad>1<\/kfoa:Schwierigkeitsgrad>/);
+    assert.match(output.xml,/<kfoa:Gebuehrennummer_BEMA>7a<\/kfoa:Gebuehrennummer_BEMA>/);
+    assert.ok(output.xml.includes('<kfoa:Anamnesekennzeichen>06</kfoa:Anamnesekennzeichen><kfoa:Zahnangaben><kfoa:Zahnangabe>11</kfoa:Zahnangabe><kfoa:Zahnangabe>61</kfoa:Zahnangabe>'));
+    assert.ok(output.xml.includes('<kfoa:Bisslagekennzeichen>27</kfoa:Bisslagekennzeichen><kfoa:Millimeterangabe>15</kfoa:Millimeterangabe>'));
     if (dir) {
       const file=join(dir,schema+'.xml'); await writeFile(file,output.xml);
       const validation=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
@@ -41,6 +55,16 @@ test('KFO assessment validates criteria and regular plan eligibility',() => {
   assert.throws(() => prepareKfoPlan({...clinical,kigConfirmed:false}),/KIG/);
   assert.throws(() => prepareKfoPlan({...clinical,lower119:{...clinical.lower119,2:2}}),/Punkte/);
   assert.throws(() => prepareKfoPlan({...clinical,lower119:null}),/119/);
+  assert.doesNotThrow(() => prepareKfoPlan({...clinical,lower119:null,lower120:{1:1,2:1,3:1,4:1,extra3:null}}));
+  assert.throws(() => prepareKfoPlan({...clinical,lower120:{1:2,2:1,3:1,4:1}}),/Punkte/);
+  assert.throws(() => prepareKfoPlan({...clinical,lower120:{1:1,2:1,3:2,4:1,extra3:2}}),/verschieden/);
+  assert.deepEqual(prepareKfoPlan({...clinical,services:[{code:'117',count:1}]}).services,[{code:'117',count:1}]);
+  assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'119a',count:1}]}),/nicht unterstützt/);
+  assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'116',count:5}]}),/Anzahl/);
+  assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'5',count:1},{code:'5',count:1}]}),/einmal/);
+  const maximum120 = buildEbzTestKfo({source:{...source,data:{...source.data,clinical:{...clinical,lower119:null,
+    lower120:{1:5,2:3,3:3,4:10,extra3:2}}}},patient,practice,input:{...input,submissionDate:'2026-12-12'}});
+  assert.match(maximum120.xml,/<kfoa:Summe>23<\/kfoa:Summe><kfoa:Schwierigkeitsgrad>4<\/kfoa:Schwierigkeitsgrad>/);
   assert.throws(() => prepareKfoPlan({...clinical,laborCents:300001}),/Gesamtkosten/);
   const extra = buildEbzTestKfo({source:{...source,data:{...source.data,clinical:{...clinical,kig:'D4'}}},patient,practice,input:{...input,submissionDate:'2026-12-12'}});
   assert.match(extra.xml,/<kfoa:KIG_E3_E4>E3<\/kfoa:KIG_E3_E4>/);

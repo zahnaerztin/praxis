@@ -561,6 +561,7 @@ function setupSwsHistory(screen) {
   function renderPreview() {
     previewResult.innerHTML = '<h3>Vorschau des historischen Verlaufs</h3><p>Die Übernahme umfasst alle ' + esc(preview.total) +
       ' neuen Einträge dieser Vorschau für die ausgewählte Akte, auch auf anderen Seiten. ' + esc(preview.duplicates ?? 0) + ' Einträge sind bereits übernommen.</p>' +
+      (preview.hasClosingCounts ? '' : '<p class="notice">Im Export fehlt die Abschlusszählung. Gleichen Sie vor der Bestätigung den Umfang mit dem Altsystem ab.</p>') +
       swsHistoryPages(preview,'preview') + swsHistoryEvents(preview.events) +
       (preview.total ? '<form data-history-confirm><label class="check-field"><input type="checkbox" name="confirmed" required> Ich habe die Zuordnung zur angezeigten Patientenakte und den gesamten Umfang geprüft und bestätige die Übernahme.</label>' +
         '<div class="actions"><button class="btn primary" type="submit">Gesamten Verlauf übernehmen</button></div></form>' : '');
@@ -569,7 +570,8 @@ function setupSwsHistory(screen) {
     const data = await api(path + '/' + encodeURIComponent(id) + '?' + new URLSearchParams({page:String(page)}));
     if (!screen.isConnected) return;
     batch = id;
-    batchResult.innerHTML = '<h3>Übernommener Verlauf</h3><p>Übernommen am ' + esc(displayDate(data.recorded)) + '.</p>' + swsHistoryPages(data,'batch') + swsHistoryEvents(data.events);
+    batchResult.innerHTML = '<h3>Übernommener Verlauf</h3><p>Übernommen am ' + esc(displayDate(data.recorded)) + '.</p>' +
+      (data.hasClosingCounts ? '' : '<p>Im Export fehlte die Abschlusszählung.</p>') + swsHistoryPages(data,'batch') + swsHistoryEvents(data.events);
   }
   if (fileForm) {
     fileForm.elements.file.addEventListener('change',() => { preview = null; previewResult.replaceChildren(); showError(''); });

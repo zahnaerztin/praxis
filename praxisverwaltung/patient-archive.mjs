@@ -289,7 +289,8 @@ function overview(archive,files) {
         'Leistungsdatum':event.date,'Bezeichnung im Altsystem':event.code,'Zahnangaben':event.teeth,
         'Flächenangaben':event.surfaces,'Anzahl':event.quantity,'Bemerkungen':event.remarks,
       })),
-      'Zeichensatz der Originalzeilen in Akte.json':data.encoding,
+      'Zeichensatz der Originalzeilen in Akte.json':data.format?.encoding,
+      'Abschlusszählung':data.hasClosingCounts ? 'Vorhanden' : 'Im Export fehlt die Abschlusszählung',
     })],
   ]);
   const sections = archive.entries.map(entry => {

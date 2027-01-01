@@ -2650,7 +2650,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const events = draft.events.filter(event => !known.has(event.fingerprint));
     const token = createHmac('sha256',patientImportKey)
       .update(JSON.stringify([draft.id,events.map(event => event.fingerprint)])).digest('hex');
-    return {events,preview:{id:draft.id,token,duplicates:draft.events.length - events.length,...swsHistoryPage(events,page)}};
+    return {events,preview:{id:draft.id,token,duplicates:draft.events.length - events.length,
+      hasClosingCounts:draft.hasClosingCounts,...swsHistoryPage(events,page)}};
   }
   const swsHistoryLink = patient => get('SELECT source,file_digest FROM sws_patient_imports WHERE patient=?',patient);
   const swsIdentityName = value => String(value ?? '').normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('de-DE');
@@ -2668,7 +2669,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(source,'Für diese Akte fehlt die Zuordnung aus einer SWS-Stammdatenübernahme.',409);
     const draft = await stageSwsUpload(req,account,token,async (chunks,billingNumber) => {
       const historyMatch = (stamp,sourceId) => source.source === sha(JSON.stringify([billingNumber,stamp,sourceId]));
-      const {fileDigest,stamp,encoding,rows,history} = await parseSwsPatientStream(chunks,url.searchParams.get('name'),billingNumber,{historyMatch});
+      const {fileDigest,stamp,format,hasClosingCounts,rows,history} =
+        await parseSwsPatientStream(chunks,url.searchParams.get('name'),billingNumber,{historyMatch});
       const identity = rows.find(row => historyMatch(stamp,row.sourceId));
       const current = readPatient(patient.id);
       const matches = identity && !identity.issue && identity.input.birth === current.details.birth &&
@@ -2684,7 +2686,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         occurrences.set(canonical,occurrence);
         return {...event,occurrence,fingerprint:sha(JSON.stringify([event.fields,occurrence])),rawDigest:sha(Buffer.from(event.raw,'base64'))};
       }).sort((a,b) => a.date.localeCompare(b.date) || a.line - b.line);
-      return {purpose:'history',patient:patient.id,events,fileDigest,stamp,encoding,patientVersion:current.version};
+      return {purpose:'history',patient:patient.id,events,fileDigest,stamp,format,hasClosingCounts,patientVersion:current.version};
     });
     const {preview} = checkSwsHistory(draft,1);
     audit(account.id,'sws.history.preview',patient.id);
@@ -2713,7 +2715,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(current.events.length,'In diesem Export liegen keine weiteren Leistungssätze für diese Akte vor.',409);
       const row = saveRecord('swshistory',draft.patient,{title:'Leistungen aus Altsystem',
         date:current.preview.to,from:current.preview.from,to:current.preview.to,count:current.events.length,
-        fileDigest:draft.fileDigest,stamp:draft.stamp,encoding:draft.encoding,events:current.events},account.id);
+        fileDigest:draft.fileDigest,stamp:draft.stamp,format:draft.format,hasClosingCounts:draft.hasClosingCounts,
+        events:current.events},account.id);
       for (const event of current.events) run('INSERT INTO sws_history_items(patient,fingerprint,record) VALUES (?,?,?)',
         draft.patient,event.fingerprint,row.id);
       return {id:row.id,created:current.events.length};
@@ -2726,7 +2729,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row.patient === match[1] && row.kind === 'swshistory','Historischer Verlauf nicht gefunden.',404);
     const page = swsHistoryPage(row.data.events,Number(url.searchParams.get('page') ?? 1));
     audit(account.id,'sws.history.read',row.id);
-    return {id:row.id,recorded:row.timestamp,...page};
+    return {id:row.id,recorded:row.timestamp,hasClosingCounts:row.data.hasClosingCounts,...page};
   });
   route('POST', /^\/api\/patients$/, staffRoles, async ({ req,account }) => {
     const details = patientFields(await requestBody(req));

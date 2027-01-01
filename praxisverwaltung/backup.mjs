@@ -1,4 +1,5 @@
 import {backup,DatabaseSync} from 'node:sqlite';
+import {readSwsHistoryRecord} from './sws-patient-import.mjs';
 import {existsSync} from 'node:fs';
 import {chmod,link,lstat,mkdir,mkdtemp,open,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
@@ -97,20 +98,25 @@ function summary(db) {
       (SELECT count(*) FROM revisions history WHERE history.record=r.id) AS versions
       FROM records r JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.kind='swshistory'`).iterate()) {
       const data = JSON.parse(raw);
-      assert(versions === 1 && data && /^[a-f0-9]{64}$/.test(data.fileDigest) &&
-        Array.isArray(data.events) && data.events.length === data.count && data.count > 0 && data.count <= 2500,invalid);
+      assert(versions === 1 && data && /^[a-f0-9]{64}$/.test(data.fileDigest) && data.format && typeof data.hasClosingCounts === 'boolean' &&
+        Array.isArray(data.events) && data.events.length === data.count && data.count > 0 && data.count <= 2500 &&
+        data.from === data.events[0]?.date && data.to === data.events.at(-1)?.date && data.date === data.to,invalid);
       const indexed = index.all(id);
       const fingerprints = new Set(indexed.map(row => row.fingerprint));
       assert(indexed.length === data.count && indexed.every(row => row.patient === patient),invalid);
+      let priorDate = '';
       for (const event of data.events) {
         assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
           Number.isSafeInteger(event.occurrence) && event.occurrence > 0 && typeof event.raw === 'string' &&
           event.raw.length <= 1368,invalid);
         const bytes = Buffer.from(event.raw,'base64');
-        assert(bytes.toString('base64') === event.raw && bytes.subarray(0,4).toString('ascii') === 'L001' &&
+        const projected = readSwsHistoryRecord(bytes,data.format);
+        assert(event.date >= priorDate && Object.entries(projected).every(([key,value]) => JSON.stringify(event[key]) === JSON.stringify(value)) &&
+          bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&
           createHash('sha256').update(JSON.stringify([event.fields,event.occurrence])).digest('hex') === event.fingerprint &&
           fingerprints.delete(event.fingerprint),invalid);
+        priorDate = event.date;
       }
       assert(fingerprints.size === 0,invalid);
       indexedTotal += indexed.length;

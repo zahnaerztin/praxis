@@ -40,6 +40,27 @@ function date(value) {
   const parsed = new Date(iso + 'T00:00:00Z');
   return value.slice(4) !== '0000' && Number.isFinite(+parsed) && parsed.toISOString().slice(0,10) === iso ? iso : '';
 }
+function swsPayload(raw,separator,characterParameter = false) {
+  const payload = Array.from(raw.subarray(4),byte => String.fromCharCode(byte)).join('');
+  if (payload.startsWith(separator) && !(characterParameter && payload.length === 1)) return payload.slice(1);
+  if (payload.startsWith(' ')) return payload.slice(1);
+  return payload;
+}
+function swsFields(payload,separator,escape,encoding) {
+  return split(payload,separator,escape).map(value => decode(Uint8Array.from(value,character => character.charCodeAt(0)),encoding));
+}
+export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
+  check(raw instanceof Uint8Array && raw.length <= 1024 && String.fromCharCode(...raw.subarray(0,4)) === 'L001' &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding);
+  while (fields.at(-1) === '') fields.pop();
+  const serviceDate = date(fields[0] || '');
+  check(serviceDate && fields[5],'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
+  return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
+    mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
+}
 function patientKeyFormat([kind,min,max,length]) {
   if (kind === 'n' && /^\d+$/.test(min) && /^\d+$/.test(max) && BigInt(min) <= BigInt(max)) {
     return {min:BigInt(min),max:BigInt(max)};
@@ -93,10 +114,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       if (code[0]!=='X') current=null;
       return;
     }
-    let payload=Array.from(raw.subarray(4),b=>String.fromCharCode(b)).join('');
-    if (payload.startsWith(separator) && !(parameter && payload.length===1)) payload=payload.slice(1);
-    else if (payload.startsWith(' ')) payload=payload.slice(1);
-    const fields=() => split(payload,separator,escape).map(value => decode(Uint8Array.from(value, c=>c.charCodeAt(0)), encoding));
+    const payload = swsPayload(raw,separator,parameter);
+    const fields = () => swsFields(payload,separator,escape,encoding);
     if (parameter) {
       check(payload.length===1 && /^[!-~]$/.test(payload), 'Das SWS-Trenn- oder Escape-Zeichen ist ungültig.');
       if (code==='X001') separator=payload; else escape=payload;
@@ -143,10 +162,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
       serviceCount++;
       if (historySelected) {
         check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Leistungssätze.', 413);
-        const f=fields();
-        const serviceDate=date(f[0] || '');
-        check(serviceDate && f[5], 'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
-        history.push({line,date:serviceDate,session:f[1] || '',practitioner:f[2] || '',quantity:f[3] || '',mode:f[4] || '',code:f[5],teeth:f[6] || '',surfaces:f[7] || '',remarks:f.slice(16),fields:f,raw:Buffer.from(raw).toString('base64')});
+        history.push({line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')});
       }
     } else if (code==='S000') {
       check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Patientendaten.');
@@ -197,7 +213,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
       }
       delete row._seen;
     }
-    return historyMatch ? {stamp,encoding,rows,history} : {stamp,rows};
+    return historyMatch ? {stamp,format:{encoding,separator,escape},hasClosingCounts:ended,rows,history} : {stamp,rows};
   }
   return {record, finish};
 }

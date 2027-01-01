@@ -169,7 +169,7 @@ Die Übernahme umfasst Namen, Geburtsdatum und die abbildbaren Kontakt- und Adre
 
 ### Leistungen aus dem Altsystem in der Patientenakte ablegen
 
-Für Akten mit einer übernommenen SWS-Patientenkennung kann die Praxisleitung unter **Verlauf aus Altsystem** bis zu 2.500 historische Leistungssätze aus einem SWS-Export vorprüfen und bestätigen. Die Vorschau zeigt Leistungsdatum, ursprüngliche Bezeichnung, Zahnbezug und Bemerkungen. Der Server prüft die Patientenkennung und die Zuordnung zur Akte. Er erkennt bereits übernommene Leistungssätze in einer weiteren Datei. Das Behandlungsteam kann den bestätigten Verlauf später in der Akte und im internen Aktenexport einsehen. Die Originalzeilen bleiben in der geschützten Aktenfassung erhalten.
+Für Akten mit einer übernommenen SWS-Patientenkennung kann die Praxisleitung unter **Verlauf aus Altsystem** bis zu 2.500 historische Leistungssätze aus einem SWS-Export vorprüfen und bestätigen. Die Vorschau zeigt Leistungsdatum, ursprüngliche Bezeichnung, Zahnbezug und Bemerkungen. Der Server prüft die Patientenkennung und erkennt bereits übernommene Leistungssätze in weiteren Dateien. Fehlt im Export die Abschlusszählung, gleicht die Praxisleitung den Umfang vor der Bestätigung mit dem Altsystem ab. Das Behandlungsteam kann den bestätigten Verlauf in der Akte und im internen Aktenexport einsehen. Die Originalzeilen bleiben in der geschützten Aktenfassung erhalten.
 
 Die Übernahme legt einen historischen Nachweis an. Abrechnungen, aktuelle Zahnbefunde, Versicherungsnachweise, Behandlungspläne und Anhänge werden in diesem Schritt nicht angelegt.
 

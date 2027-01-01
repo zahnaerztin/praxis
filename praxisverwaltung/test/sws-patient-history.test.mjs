@@ -80,6 +80,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.ok(checked.id && checked.token);
   assert.equal(checked.page,1);
   assert.equal(checked.total,151);
+  assert.equal(checked.hasClosingCounts,true);
   assert.ok(checked.pages > 1);
   assert.equal(checked.from,'2020-01-02');
   assert.equal(checked.to,'2020-01-02');
@@ -127,8 +128,12 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(Buffer.from(firstOriginal.raw,'base64').toString('latin1'),service(1));
   assert.equal(archived.versions[0].data.events.length,151);
   // Ein anderer Export mit gleichem Inhalt muss als bereits importiert erkannt werden.
-  const duplicate = (await preview(Buffer.from(historyFile.toString('latin1').replace('Testprogramm','Testprogramm2'),'latin1'))).result;
-  assert.ok(duplicate.duplicates > 0);
+  const nextExport = historyFile.toString('latin1').replace('Testprogramm','Testprogramm2').replace(/^L001 .*$/gm,'$&^^');
+  const duplicate = (await preview(Buffer.from(nextExport,'latin1'))).result;
+  assert.equal(duplicate.duplicates,151);
+  assert.equal(duplicate.total,0);
+  const withoutCounts = (await preview(Buffer.from(nextExport.replace(/^X006 .*\n/m,''),'latin1'))).result;
+  assert.equal(withoutCounts.hasClosingCounts,false);
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});
@@ -137,4 +142,10 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     assert.ok(tables.length > 0);
     assert.ok(tables.some(({name}) => backup.prepare(`SELECT count(*) AS n FROM "${name.replaceAll('"','""')}"`).get().n > 0));
   } finally { backup.close(); }
+  const corrupted = new DatabaseSync(archive);
+  try {
+    corrupted.exec('DROP TRIGGER revision_no_update');
+    corrupted.prepare("UPDATE revisions SET data=json_set(data,'$.events[0].code','Geändert') WHERE record=?").run(result.id);
+  } finally { corrupted.close(); }
+  await assert.rejects(saveBackup(archive,join(directory,'invalid-copy.sqlite')),/Importnachweis/);
 });

@@ -128,6 +128,7 @@ const additional = {
   eebReceivedDocuments:'Extern empfangene eEB-Nutzdaten',eebReceivedCaseLinks:'Fallzuordnung der empfangenen Ersatzbescheinigungen',
   consentEvents:'Aufklärungsentscheidungen',informationReceipts:'Empfangsbestätigungen zu Patientenunterlagen',
   informationHandouts:'Festgeschriebene Patienten-PDFs',informationHandoffs:'Übergaben von Patientenunterlagen',
+  psiInlineHandoffCorrections:'Berichtigte ältere PSI-Übergabevermerke',
   invoiceMovements:'Zahlungen und Rückzahlungen',invoiceCancellations:'Stornobelege',invoiceReplacements:'Ersatzrechnungen',
   invoiceDeliveries:'Rechnungsversand',invoiceReceipts:'Empfangsbestätigungen zu Rechnungen',
   bankPayments:'Zahlungszuordnungen aus Kontoauszügen',
@@ -327,12 +328,25 @@ function overview(archive,files) {
       '</li>').join('') + '</ol>' : '');
   }
   function patientInformationFields(data) {
-    const {consent,consentVersion,...fields} = data;
-    if (!consent) return valueHtml(fields,'patientinfo');
-    const reference = consentVersion ? revisionReference(consent,consentVersion,'Aufklärungsgespräch · Fassung ' + consentVersion) :
+    const {consent,consentVersion,psiSource,...fields} = data;
+    const reference = !consent ? '' : consentVersion ? revisionReference(consent,consentVersion,'Aufklärungsgespräch · Fassung ' + consentVersion) :
       (entries.has(consent) ? '<a href="#eintrag-' + escape(consent) + '">Aufklärungsgespräch öffnen</a> · Fassung unbekannt' :
         'Aufklärungsgespräch · Fassung unbekannt');
-    return valueHtml(fields,'patientinfo') + '<dl><dt>Aufklärungsbezug</dt><dd>' + reference + '</dd></dl>';
+    const psi = psiSource?.id && psiSource.version ? revisionReference(psiSource.id,psiSource.version,
+      'PSI-Erhebung · Fassung ' + psiSource.version) : '';
+    return valueHtml(fields,'patientinfo') + (reference || psi ? '<dl>' +
+      (reference ? '<dt>Aufklärungsbezug</dt><dd>' + reference + '</dd>' : '') +
+      (psi ? '<dt>Zugeordnete PSI-Fassung</dt><dd>' + psi + '</dd>' : '') + '</dl>' : '');
+  }
+  function psiInlineHandoffCorrectionFields(corrections) {
+    return '<ol>' + corrections.map(({record,source_version,actor,recorded,reason}) => {
+      const source = entries.get(record)?.versions.find(item => item.version === source_version)?.data?.psiSource;
+      return '<li>' + valueHtml({'Berichtigt von':actor,'Berichtigt am':recorded,'Grund der Berichtigung':reason}) + '<dl><dt>Berichtigter Übergabevermerk</dt><dd>' +
+        revisionReference(record,source_version,'Patientenunterlage · Fassung ' + source_version) + '</dd>' +
+        (source?.id && source.version ? '<dt>Zugeordnete PSI-Fassung</dt><dd>' +
+          revisionReference(source.id,source.version,'PSI-Erhebung · Fassung ' + source.version) + '</dd>' : '') +
+        '</dl></li>';
+    }).join('') + '</ol>';
   }
   function followupFields(data) {
     const {event,...fields} = data;
@@ -452,7 +466,8 @@ function overview(archive,files) {
   }).join('');
   const metadata = Object.entries(additional).filter(([key]) => archive[key]?.length).map(([key,label]) =>
     '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' +
-    (key === 'visitAnamnesisRequests' ? visitAnamnesisFields(archive[key]) : valueHtml(archive[key])) + '</details>').join('');
+    (key === 'visitAnamnesisRequests' ? visitAnamnesisFields(archive[key]) : key === 'psiInlineHandoffCorrections' ?
+      psiInlineHandoffCorrectionFields(archive[key]) : valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +
     'h2{margin-top:2rem}article{border-top:1px solid #bac9cc;padding:.6rem 0}details{padding:.35rem 0}summary{cursor:pointer}' +

@@ -5174,7 +5174,8 @@ async function patientInfoView(row) {
     return '<a class="text-link back" href="#documents">‹ Meine Dokumente</a><div lang="' + (english ? 'en' : 'de') + '">' +
       pageHead(english ? 'Patient information' : 'Patientenunterlage',caption,actions) + printPatientInfo(d) + '</div>';
   }
-  const [receipts,evidence] = await Promise.all([api('/education/' + row.id + '/receipts'),api('/education/' + row.id + '/handouts')]);
+  const [receipts,evidence,legacy] = await Promise.all([api('/education/' + row.id + '/receipts'),
+    api('/education/' + row.id + '/handouts'),d.psiSource ? api('/education/' + row.id + '/legacy-handoff') : null]);
   const currentPdf = evidence.versions.find(version => version.version === row.version && version.issuedAt);
   let actions = original + (currentPdf ? invoiceFileLink(handoutPath(row.id,row.version),'Patienten-PDF herunterladen') :
     button('Vorschau drucken','print','file'));
@@ -5189,7 +5190,8 @@ async function patientInfoView(row) {
     pageHead('Patientenunterlage','Fassung ' + row.version + (row.sharedVersion ? ' · Portalfassung ' + row.sharedVersion : ' · Intern'),actions) +
     printPatientInfo(d,!currentPdf) + panel('Zuordnung',detailList([['Sprache',educationLanguageName(d.language)],
       ['Vorlage',d.templateTitle ? d.templateTitle + ' · Fassung ' + d.templateVersion : ''],['PDF-Unterlage',d.copyLabel],
-      ['PSI-Fassung',d.psiSource ? String(d.psiSource.version) : ''],['Persönlich übergeben am',d.psiHandoff ? displayDate(d.psiHandoff.date) : '']]) +
+      ['PSI-Fassung',d.psiSource ? String(d.psiSource.version) : '']]) +
+      (legacy?.handoff ? legacyPsiHandoff(row,legacy.handoff) : '') +
       (d.hkpSource ? '<div class="panel-copy">' +
         status(evidence.hkpCurrent ? 'Aktuelle Planfassung' : 'Frühere Planfassung') + '<div class="actions">' +
         link('Heil- und Kostenplan öffnen','record/' + d.hkpSource.id,'plan') +
@@ -5204,6 +5206,38 @@ async function patientInfoView(row) {
     handoutHistory(row,evidence) + panel('Empfangsbestätigungen',table(['Portalfassung','Portalkonto','Bestätigt am'],receipts.map(r => [
       esc(r.version),esc(r.name),esc(timestamp(r.timestamp)),
     ]),'Für diese Unterlage liegt noch keine Empfangsbestätigung vor.'),button('Versionen anzeigen','history:' + row.id,'clock'));
+}
+function legacyPsiHandoff(row,handoff) {
+  const correction = handoff.correction;
+  return '<div class="panel-copy"><h3>Früher erfasster persönlicher Übergabevermerk</h3>' +
+    detailList([['Ursprüngliches Übergabedatum',displayDate(handoff.date)],
+      ['Erfasst bei Unterlagenfassung',String(handoff.sourceVersion)],
+      ['Erfasst am',handoff.recordedAt ? timestamp(handoff.recordedAt) : 'Nicht dokumentiert'],
+      ['Stand',correction ? 'Berichtigt – dieser Vermerk gilt nicht mehr als Übergabenachweis' : 'Nicht berichtigt'],
+      ...(correction ? [['Grund der Berichtigung',correction.reason],['Berichtigt durch',correction.author],
+        ['Berichtigt am',timestamp(correction.recordedAt)]] : [])]) +
+    (!correction && !state.recovery ? button('PSI-Übergabevermerk berichtigen','education-psi-handoff-correct:' + row.id,'edit') : '') + '</div>';
+}
+async function correctLegacyPsiHandoff(id) {
+  const context = clinicalRecordFormContext();
+  const [row,result] = await Promise.all([api('/records/' + id),api('/education/' + id + '/legacy-handoff')]);
+  const patient = await api('/patients/' + row.patient);
+  if (!context.canOpen()) return;
+  const handoff = result.handoff;
+  if (!handoff || handoff.correction) throw new Error('Dieser Übergabevermerk steht nicht mehr zur Berichtigung bereit.');
+  if (row.version !== handoff.currentVersion) throw new Error('Die Unterlage wurde geändert. Öffnen Sie die Berichtigung erneut.');
+  modal('PSI-Übergabevermerk berichtigen',patientFormIdentity(patient) +
+    '<p>Aktuelle Unterlagenfassung ' + esc(handoff.currentVersion) + ' · ursprünglich erfasst in Fassung ' +
+    esc(handoff.sourceVersion) + ' · PSI-Fassung ' + esc(handoff.psiSource.version) +
+    ' · persönliches Übergabedatum ' + esc(displayDate(handoff.date)) + '.</p>' +
+    '<p>Die Berichtigung entzieht diesem Vermerk seine Gültigkeit als Übergabenachweis und hält den Grund fest. Eine tatsächliche Übergabe können Sie anschließend gesondert dokumentieren.</p>' +
+    area('reason','Grund der Berichtigung',''),'Berichtigung speichern',async form => {
+      context.checkView();
+      await api('/education/' + id + '/legacy-handoff/correct','POST',{
+        version:handoff.currentVersion,sourceVersion:handoff.sourceVersion,reason:form.elements.reason.value});
+      success('PSI-Übergabevermerk berichtigt.');
+      if (context.onOriginalView(form)) return () => render();
+    });
 }
 async function issuePatientHandout(id) {
   const row = await api('/records/' + id);
@@ -5500,9 +5534,10 @@ async function psiView(row) {
     ]),'Es ist noch kein ausgefüllter Vordruck zugeordnet.'),
     '<a class="btn quiet" href="https://www.kzbv.de/wp-content/uploads/BMV-Z_Anlage14a_Vordruck_11_PSI_Muster_2021-07-01_PDF-A.pdf" target="_blank" rel="noopener noreferrer">KZBV-Muster ansehen</a>') +
     panel('Kassenabrechnung',detailList([['Fallquartal',quarterLabel(billing.quarter)],['Schriftliche Information',
-      billing.handoff ? billing.handoff.channel + ' · ' + displayDate(billing.handoff.date) : 'Im Prüfschritt nachweisbar'],
+      billing.handoff ? billing.handoff.channel + ' · ' + displayDate(billing.handoff.date) : 'Für diese PSI-Fassung derzeit kein Übergabenachweis gefunden'],
       ['Vorhandene Positionen',linked ? 'BEMA 04 ist dieser Erhebung zugeordnet.' : billing.conflictReason]]),
-      linked ? link('BEMA-Position öffnen','record/' + linked.id,'file') : '');
+      (billing.handoff?.record ? link('Unterlage zum Nachweis öffnen','record/' + billing.handoff.record,'file') : '') +
+      (linked ? link('BEMA-Position öffnen','record/' + linked.id,'file') : ''));
 }
 async function psiBillingForm(id) {
   const [row,billing] = await Promise.all([api('/records/' + id),api('/psi/' + id + '/billing')]);
@@ -5589,19 +5624,23 @@ function readPsiForm(form) {
   });
 }
 async function psiInformationForm(id) {
+  const context = clinicalRecordFormContext();
   const row = await api('/records/' + id);
-  const files = await list('attachment',row.patient);
+  const [files,patient] = await Promise.all([list('attachment',row.patient),api('/patients/' + row.patient)]);
+  if (!context.canOpen()) return;
   if (!files.length) {
     modal('PSI-Vordruck verknüpfen','<p>Legen Sie den ausgefüllten PSI-Vordruck (BMV-Z, Vordruck 11) zuerst als PDF in dieser Patientenakte ab.</p>');
     return;
   }
-  modal('PSI-Vordruck verknüpfen','<p>Wählen Sie den ausgefüllten Vordruck 11, der zu dieser Erhebung gehört.</p>' +
+  modal('PSI-Vordruck verknüpfen',patientFormIdentity(patient) + '<p>PSI-Fassung ' + esc(row.version) +
+    ' · ' + esc(displayDate(row.data.date)) + '. Wählen Sie den ausgefüllten Vordruck 11, der zu dieser Erhebung gehört.</p>' +
     grid(select('copy','Ausgefüllter PSI-Vordruck',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
-      input('handoff','Datum der persönlichen Übergabe','','date') + area('body','Ergänzende Mitteilung an die betroffene Person','',false) +
+      input('handoff','Datum der bereits erfolgten persönlichen Übergabe (optional)','','date') + area('body','Ergänzende Mitteilung an die betroffene Person','',false) +
       boolField('confirmed','Vordruck, PSI-Fassung und Patientenakte wurden abgeglichen.')),'Patientenunterlage anlegen',async form => {
+    context.checkView();
     const result = await api('/psi/' + id + '/information','POST',{...serialize(form),version:row.version,
       confirmed:form.elements.confirmed.checked});
-    return () => go('record/' + result.id);
+    if (context.onOriginalView(form)) return () => go('record/' + result.id);
   });
 }
 function parListing(rows,patient,gkvCase) {
@@ -12034,6 +12073,7 @@ async function runAction(action, target) {
     case 'education-issue': await issuePatientHandout(a); break;
     case 'education-handoff': await patientInfoHandoff(a,b); break;
     case 'education-handoff-correct': correctPatientInfoHandoff(a,b); break;
+    case 'education-psi-handoff-correct': await correctLegacyPsiHandoff(a); break;
     case 'education-receipt':
       modal(c === 'en' ? 'Confirm receipt of this document' : 'Erhalt der Unterlage bestätigen',
         c === 'en' ? '<p>You are confirming receipt of this version. Any decision to consent to treatment is discussed with your dental practice.</p>' :

@@ -708,7 +708,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           const conflicts = psiConflicts(service.patient,data.date,service.id);
           if (conflicts.length) blockingIssues.push(psiConflictText(conflicts,data.date));
           if (!data.psiReview) reviewIssues.push('Schriftliche PSI-Information und Abrechnungsvoraussetzungen müssen bestätigt werden.');
-          if (data.psiReview?.handoff?.handoffId && get('SELECT 1 FROM patientinfo_handoff_corrections WHERE handoff=?',data.psiReview.handoff.handoffId)) {
+          const handoff = data.psiReview?.handoff;
+          const handoffCorrected = handoff?.handoffId ?
+            get('SELECT 1 FROM patientinfo_handoff_corrections WHERE handoff=?',handoff.handoffId) :
+            handoff?.record && handoff.channel === 'Persönlich übergeben' &&
+              get('SELECT 1 FROM psi_inline_handoff_corrections WHERE record=?',handoff.record);
+          if (handoffCorrected) {
             reviewInvalidated = true;
             reviewIssues.push('Der verwendete Übergabevermerk wurde berichtigt. Prüfen Sie die schriftliche PSI-Information erneut.');
           }
@@ -1758,6 +1763,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM patientinfo_handouts h JOIN records r ON r.id=h.record JOIN accounts a ON a.id=h.actor
       WHERE r.patient=? ORDER BY h.record,h.version`,patient.id);
     const informationHandoffs = patientInfoHandoffs('r.patient',patient.id);
+    const psiInlineHandoffCorrections = all(`SELECT c.record,c.source_version,a.name AS actor,c.recorded,c.reason
+      FROM psi_inline_handoff_corrections c JOIN records r ON r.id=c.record JOIN accounts a ON a.id=c.actor
+      WHERE r.patient=? ORDER BY c.recorded,c.record`,patient.id);
     const invoiceMovements = all(`SELECT m.*,a.name AS recordedBy FROM invoice_movements m
       JOIN records r ON r.id=m.invoice JOIN accounts a ON a.id=m.actor WHERE r.patient=? ORDER BY m.booking_date,m.timestamp,m.id`,patient.id);
     const bankPayments = all(`SELECT m.invoice,l.movement,e.kind,e.credit,e.timestamp,c.booking_date,m.amount,
@@ -1805,7 +1813,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,pmbBases,pmbAmendments,parTransferReviews,hkpTransferReviews,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
-      consentEvents,informationReceipts,informationHandouts,informationHandoffs,
+      consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
       estimateInvoices,estimateDocuments,fillingBenefits,fillingDocuments,fillingInvoices,labInvoices,publications,messageReads,messageWorkflow,visitAnamnesisRequests};
   }
@@ -4309,10 +4317,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return all(`SELECT ${recordFields} FROM ${recordJoin}
       WHERE c.kind='patientinfo' AND json_extract(c.data,'$.psiSource.id')=? ORDER BY c.created DESC,c.id`,id).map(parseRecord);
   }
+  function psiInlineHandoff(row) {
+    const original = parseRecord(get(`SELECT v.version,v.data FROM revisions v
+      JOIN records p ON p.id=json_extract(v.data,'$.psiSource.id') AND p.patient=? AND p.kind='psi'
+      JOIN revisions s ON s.record=p.id AND s.version=json_extract(v.data,'$.psiSource.version')
+      WHERE v.record=? AND json_type(v.data,'$.psiHandoff.date')='text' AND json_extract(v.data,'$.psiHandoff.date')<>''
+      ORDER BY v.version LIMIT 1`,row.patient,row.id));
+    if (!original) return null;
+    const correction = get(`SELECT c.reason,c.recorded AS recordedAt,a.name AS author FROM psi_inline_handoff_corrections c
+      JOIN accounts a ON a.id=c.actor WHERE c.record=?`,row.id);
+    return {record:row.id,sourceVersion:original.version,currentVersion:row.version,
+      psiSource:original.data.psiSource,date:original.data.psiHandoff.date,
+      recordedAt:original.data.psiHandoff.recordedAt,correction:correction || null};
+  }
   function psiHandoffEvidence(source) {
     for (const info of psiInformation(source.id)) {
       if (info.data.psiSource.version !== source.version) continue;
-      if (info.data.psiHandoff?.date) return {record:info.id,date:info.data.psiHandoff.date,channel:'Persönlich übergeben'};
+      const inline = psiInlineHandoff(info);
+      if (inline && !inline.correction && inline.psiSource.id === source.id && inline.psiSource.version === source.version) {
+        return {record:info.id,sourceVersion:inline.sourceVersion,date:inline.date,channel:'Persönlich übergeben'};
+      }
       const manual = get(`SELECT h.id AS handoffId,h.handed_on AS date FROM patientinfo_handoffs h
         JOIN revisions v ON v.record=h.record AND v.version=h.version
         LEFT JOIN patientinfo_handoff_corrections c ON c.handoff=h.id
@@ -4320,8 +4344,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           AND json_extract(v.data,'$.psiSource.id')=? AND json_extract(v.data,'$.psiSource.version')=?
         ORDER BY h.handed_on,h.recorded,h.id LIMIT 1`,info.id,source.id,source.version);
       if (manual) return {record:info.id,...manual,channel:'Persönlich übergeben'};
-      const receipt = get('SELECT timestamp FROM patientinfo_receipts WHERE record=? ORDER BY timestamp LIMIT 1',info.id);
-      if (receipt) return {record:info.id,date:localDay(new Date(receipt.timestamp)),channel:'Empfang im Portal bestätigt'};
+      const receipt = get(`SELECT k.version,k.timestamp FROM patientinfo_receipts k JOIN revisions v ON v.record=k.record AND v.version=k.version
+        WHERE k.record=? AND json_extract(v.data,'$.psiSource.id')=? AND json_extract(v.data,'$.psiSource.version')=?
+          AND coalesce(json_extract(v.data,'$.copy'),'')<>'' ORDER BY k.timestamp LIMIT 1`,info.id,source.id,source.version);
+      if (receipt) return {record:info.id,informationVersion:receipt.version,date:localDay(new Date(receipt.timestamp)),channel:'Empfang im Portal bestätigt'};
     }
     return null;
   }
@@ -4372,8 +4398,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         copy,copyLabel:'Ausgefüllter PSI-Vordruck',language:'de'});
       preparePatientInfo(data,row.patient);
       data.psiSource = {id:row.id,version:row.version};
-      if (handoff) data.psiHandoff = {date:handoff,recordedAt:now()};
-      return saveRecord('patientinfo',row.patient,data,account.id);
+      const saved = saveRecord('patientinfo',row.patient,data,account.id);
+      if (handoff) {
+        const id = randomUUID();
+        run('INSERT INTO patientinfo_handoffs VALUES (?,?,?,?,?,?,?,?,?,?)',id,saved.id,saved.version,account.id,now(),handoff,
+          'Persönlich ausgehändigt','copy',readPatient(row.patient).name,'');
+        audit(account.id,'patientinfo.handoff.record',saved.id + ':' + id);
+      }
+      return saved;
     });
   });
   function sendAttachment(res,row) {
@@ -5242,6 +5274,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row.kind === 'patientinfo','Patientenunterlage nicht gefunden.',404);
     return row;
   }
+  route('GET', /^\/api\/education\/([0-9a-f-]+)\/legacy-handoff$/, clinicalRoles, ({account,match}) => {
+    const row = patientInfoRecord(account,match[1]);
+    audit(account.id,'psi.inline.handoff.read',row.id);
+    return {handoff:psiInlineHandoff(row)};
+  });
+  route('POST', /^\/api\/education\/([0-9a-f-]+)\/legacy-handoff\/correct$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const reason = field(input.reason,'Grund für die Berichtigung',1500,true);
+    return transaction(db,() => {
+      const row = patientInfoRecord(account,match[1]);
+      const handoff = psiInlineHandoff(row);
+      check(handoff,'Ursprünglicher PSI-Übergabevermerk nicht gefunden.',404);
+      check(row.version === input.version && handoff.sourceVersion === input.sourceVersion,
+        'Die Unterlagenfassung wurde zwischenzeitlich geändert. Öffnen Sie den Übergabevermerk erneut.',409);
+      check(!handoff.correction,'Dieser Übergabevermerk wurde bereits berichtigt.',409);
+      run('INSERT INTO psi_inline_handoff_corrections VALUES (?,?,?,?,?)',row.id,handoff.sourceVersion,account.id,now(),reason);
+      audit(account.id,'psi.inline.handoff.correct',row.id + ':' + handoff.sourceVersion);
+      return {handoff:psiInlineHandoff(row)};
+    });
+  });
   function patientInfoRevision(row,version) {
     const snapshot = parseRecord(get('SELECT data,timestamp FROM revisions WHERE record=? AND version=?',row.id,version));
     check(snapshot,'Diese Fassung der Patientenunterlage wurde nicht gefunden.',404);

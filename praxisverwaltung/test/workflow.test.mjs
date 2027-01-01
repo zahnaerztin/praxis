@@ -2061,7 +2061,11 @@ test('PSI preserves sextants, the youth method and the association of written in
   await admin(path,{version:assessment.version,copy:otherFile.id,confirmed:true},400);
   await admin(path,{version:assessment.version,copy:file.id,confirmed:false},400);
   const info = await admin(path,{version:assessment.version,copy:file.id,confirmed:true,handoff:date,body:'Fiktive persönliche Erläuterung'});
-  assert.equal(info.data.psiHandoff.date,date);
+  assert.equal(info.data.psiHandoff,undefined);
+  const [delivery] = (await admin('education/' + info.id + '/handouts')).handoffs;
+  assert.equal(delivery.version,info.version);
+  assert.equal(delivery.date,date);
+  assert.equal(delivery.channel,'Persönlich ausgehändigt');
   const publication = {publish:true,version:info.version,sharedVersion:null,patientFacing:true};
   await admin('publications/' + info.id,publication);
   const portalCopy = await portal('records/' + info.id);
@@ -2574,8 +2578,13 @@ test('patient handouts archive exact PDFs and auditable handoffs with strictly s
 
 test('BEMA 04 uses an exact PSI assessment, the Berlin quarter interval and documented written information',async t => {
   t.mock.timers.enable({apis:['Date'],now:new Date(date + 'T09:00:00Z')});
-  const {origin,server} = await putOnPort({adminPassword:'Test-PSI-Billing-123'});
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  const directory = await mkdtemp(join(tmpdir(),'praxiszimmer-psi-billing-'));
+  const database = join(directory,'psi.sqlite');
+  const {origin,server} = await putOnPort({database,adminPassword:'Test-PSI-Billing-123'});
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory,{recursive:true,force:true});
+  });
   const client = (cookie = '') => async (path,body,status=200,method=body ? 'POST' : 'GET') => {
     const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,'content-type':'application/json'},
       body:body && JSON.stringify(body)});
@@ -2644,11 +2653,51 @@ test('BEMA 04 uses an exact PSI assessment, the Berlin quarter interval and docu
   const pdf = spawnSync(pdfPython(),['-I','-B','-c','import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72, 700, "Synthetic PSI handoff"); p.save()']);
   assert.equal(pdf.status,0,pdf.stderr?.toString());
   const copy = await admin('records/attachment',{patient:first.id,title:'Fiktiver Nachweis',filename:'psi.pdf',content:pdf.stdout.toString('base64')});
-  const info = await admin('psi/' + changed.id + '/information',{version:changed.version,copy:copy.id,confirmed:true});
+  const template = await admin('psi/' + changed.id + '/information',{version:changed.version,copy:copy.id,confirmed:true});
+  const info = {id:randomUUID(),version:1};
+  const fixture = new DatabaseSync(database);
+  try {
+    fixture.prepare('INSERT INTO records SELECT ?,kind,patient,created,author FROM records WHERE id=?').run(info.id,template.id);
+    fixture.prepare("INSERT INTO revisions SELECT ?,version,timestamp,author,json_set(data,'$.psiHandoff',json(?)) FROM revisions WHERE record=? AND version=?")
+      .run(info.id,JSON.stringify({date,recordedAt:new Date().toISOString()}),template.id,template.version);
+  } finally { fixture.close(); }
+  const evidencePath = 'education/' + info.id + '/legacy-handoff';
+  const {handoff:legacy} = await admin(evidencePath);
+  assert.equal(legacy.date,date);
+  assert.equal(legacy.sourceVersion,info.version);
+  const legacyChecked = await admin(path + '/review',{...decision,version:corrected.version});
+  assert.equal(legacyChecked.data.psiReview.handoff.record,info.id);
+  assert.equal(legacyChecked.data.psiReview.handoff.handoffId,undefined);
+  assert.equal(legacyChecked.data.psiReview.handoff.sourceVersion,legacy.sourceVersion);
+  const legacyBillingVersion = legacyChecked.version + 1;
+  const reviewFixture = new DatabaseSync(database);
+  try {
+    reviewFixture.prepare("INSERT INTO revisions SELECT record,?,timestamp,author,json_remove(data,'$.psiReview.handoff.sourceVersion') FROM revisions WHERE record=? AND version=?")
+      .run(legacyBillingVersion,service.id,legacyChecked.version);
+  } finally { reviewFixture.close(); }
+  const validLegacy = await admin('gkv/2026-Q4');
+  assert.equal(validLegacy.pending,0);
+  const previousSnapshot = await admin('gkv/2026-Q4/snapshot',{confirm:true,basis:validLegacy.basis,acknowledgeUnbilled:true});
+  const correction = {version:info.version,sourceVersion:legacy.sourceVersion,reason:'Der alte Vermerk war irrtümlich erfasst.'};
+  await admin(evidencePath + '/correct',{...correction,version:99},409);
+  await admin(evidencePath + '/correct',correction);
+  await admin(evidencePath + '/correct',correction,409);
+  assert.equal((await admin(evidencePath)).handoff.correction.reason,correction.reason);
+  assert.equal((await admin('records/' + info.id + '/history'))[0].data.psiHandoff.date,date);
+  assert.equal((await admin('psi/' + changed.id + '/billing')).handoff,null);
+  const invalidated = await admin('gkv/2026-Q4');
+  assert.equal(invalidated.pending,1);
+  assert.notEqual(invalidated.basis,validLegacy.basis);
+  assert.equal(invalidated.cases.find(entry=>entry.id===parent.id).services[0].reviewInvalidated,true);
+  await admin('gkv/2026-Q4/snapshot',{confirm:true,acknowledgeUnbilled:true},409);
+  await admin('gkv/snapshots/' + previousSnapshot.id + '/compare');
   const delivered = await admin('education/' + info.id + '/handoffs',{id:randomUUID(),version:info.version,channel:'Persönlich ausgehändigt',
     scope:'copy',date,recipient:first.name,confirmed:true});
-  const rechecked = await admin(path + '/review',{...decision,version:corrected.version});
-  assert.deepEqual(rechecked.data.psiReview.handoff,{record:info.id,handoffId:delivered.id,date,channel:'Persönlich übergeben'});
+  assert.equal((await admin('gkv/2026-Q4')).pending,1);
+  const rechecked = await admin(path + '/review',{...decision,version:legacyBillingVersion});
+  assert.equal(rechecked.data.psiReview.handoff.record,info.id);
+  assert.equal(rechecked.data.psiReview.handoff.handoffId,delivered.id);
+  assert.equal(rechecked.data.psiReview.handoff.date,date);
   assert.equal((await admin('gkv/2026-Q4')).pending,0);
   await admin('education/' + info.id + '/handoffs/' + delivered.id + '/correct',{reason:'Original wurde noch nicht ausgehändigt'});
   assert.equal((await admin('gkv/2026-Q4')).pending,1);

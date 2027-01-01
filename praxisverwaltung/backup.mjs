@@ -36,6 +36,20 @@ function summary(db) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
   assert(['settings','records','revisions','accounts','patients','attachments','sessions','audits'].every(table => tables.has(table)),
     'Die Datei enthält keine vollständige Praxiszimmer-Datenbank.');
+  if (tables.has('psi_inline_handoff_corrections')) {
+    const invalid = db.prepare(`SELECT c.record FROM psi_inline_handoff_corrections c
+      LEFT JOIN records r ON r.id=c.record
+      LEFT JOIN revisions v ON v.record=c.record AND v.version=c.source_version
+      LEFT JOIN records p ON p.id=json_extract(v.data,'$.psiSource.id')
+      LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(v.data,'$.psiSource.version')
+      WHERE r.kind IS NOT 'patientinfo' OR json_type(v.data,'$.psiHandoff.date') IS NOT 'text'
+        OR coalesce(json_extract(v.data,'$.psiHandoff.date'),'')=''
+        OR p.kind IS NOT 'psi' OR p.patient IS NOT r.patient OR pv.record IS NULL
+        OR length(trim(c.reason))=0 OR EXISTS (SELECT 1 FROM revisions prior
+          WHERE prior.record=c.record AND prior.version<c.source_version
+            AND coalesce(json_extract(prior.data,'$.psiHandoff.date'),'')<>'') LIMIT 1`).get();
+    assert(!invalid,'Eine Berichtigung eines älteren PSI-Übergabevermerks verweist nicht auf den ursprünglichen Nachweis und die zugehörige PSI-Fassung.');
+  }
   if (tables.has('migration_reviews')) {
     const auditEntry = db.prepare('SELECT action,target,timestamp FROM audits WHERE id=?');
     const patientEntry = db.prepare('SELECT 1 FROM patients WHERE id=?');

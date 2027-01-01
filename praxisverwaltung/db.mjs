@@ -297,6 +297,15 @@ export function openDatabase(path) {
       handoff TEXT PRIMARY KEY REFERENCES patientinfo_handoffs(id), actor TEXT NOT NULL REFERENCES accounts(id),
       recorded TEXT NOT NULL, reason TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS psi_inline_handoff_corrections (
+      record TEXT PRIMARY KEY, source_version INTEGER NOT NULL, actor TEXT NOT NULL REFERENCES accounts(id),
+      recorded TEXT NOT NULL, reason TEXT NOT NULL,
+      FOREIGN KEY(record,source_version) REFERENCES revisions(record,version)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS psi_inline_handoff_correction_no_update BEFORE UPDATE ON psi_inline_handoff_corrections
+      BEGIN SELECT RAISE(ABORT,'PSI inline handoff correction is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS psi_inline_handoff_correction_no_delete BEFORE DELETE ON psi_inline_handoff_corrections
+      BEGIN SELECT RAISE(ABORT,'PSI inline handoff correction is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS patientinfo_handout_no_update BEFORE UPDATE ON patientinfo_handouts
       BEGIN SELECT RAISE(ABORT,'patient information handout is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS patientinfo_handout_no_delete BEFORE DELETE ON patientinfo_handouts

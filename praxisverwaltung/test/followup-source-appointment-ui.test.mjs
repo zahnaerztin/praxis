@@ -18,8 +18,8 @@ function harness() {
     'button[type="submit"]':submit,'.form-error':errorField,
   }[selector])};
   let source = {id:'source',patient:'patient',kind:'diagnosis',version:2,data:{title:'Fiktiver Befund',status:'Offen'}};
-  let row = {id:'follow',patient:'patient',version:1,closed:false,display:'Offen',data:{category:'Nachsorge',date:'2027-01-01'},
-    appointment:{id:'termin',version:2,date:'2027-01-02',start:'10:00',end:'10:30',status:'Abgeschlossen'}};
+  let row = {id:'follow',patient:'patient',version:1,closed:false,display:'Offen',data:{category:'Nachsorge',date:'2027-01-01',appointment:'termin'},
+    appointment:{id:'termin',version:2,date:'2027-01-02',start:'10:00',end:'10:30',status:'Abgeschlossen',completedVisit:true}};
   let failure = '', posts = [];
   const context = {canOpen:() => true,checkView(){},onOriginalView:target => target === form};
   const globals = {clinicalRecordFormContext:() => context,patients:async () => [],
@@ -65,14 +65,14 @@ test('changed source requires explicit confirmation and conflict refresh preserv
 
 test('close uses the cancelled appointment version and rejects a now-ineligible status',async () => {
   const h = harness();
-  const initial = {id:'follow',patient:'patient',version:1,closed:false,display:'Offen',data:{category:'Nachsorge',date:'2027-01-01'},
-    appointment:{id:'termin',version:2,date:'2027-01-02',start:'10:00',end:'10:30',status:'Abgesagt'}};
+  const initial = {id:'follow',patient:'patient',version:1,closed:false,display:'Offen',data:{category:'Nachsorge',date:'2027-01-01',appointment:'termin'},
+    appointment:{id:'termin',version:2,date:'2027-01-02',start:'10:00',end:'10:30',status:'Abgesagt',canCloseWithoutTreatment:true}};
   h.funcs.followupCompleteForm(initial,{name:'Patient'},'termin','2',h.context,'close');
   h.failure = 'followup_state_changed';
   await assert.rejects(h.handler(h.form),/Konflikt/);
   assert.equal(h.posts[0].action,'close');
   assert.equal(h.posts[0].appointmentVersion,2);
-  h.row = {...initial,version:2,appointment:{...initial.appointment,version:3,status:'Geplant'}};
+  h.row = {...initial,version:2,appointment:{...initial.appointment,version:3,status:'Geplant',canCloseWithoutTreatment:false}};
   await h.click();
   await assert.rejects(h.handler(h.form),/Prüfen/);
   assert.equal(h.posts.length,1);
@@ -98,8 +98,8 @@ test('a source belonging to another patient is never shown or accepted after ref
 
 test('completion binds visible appointment and preserves the note after a conflict',async () => {
   const h = harness();
-  const initial = {id:'follow',patient:'patient',version:1,closed:false,display:'Offen',data:{category:'Nachsorge',date:'2027-01-01'},
-    appointment:{id:'termin',version:2,date:'2027-01-02',start:'10:00',end:'10:30',status:'Abgeschlossen'}};
+  const initial = {id:'follow',patient:'patient',version:1,closed:false,display:'Offen',data:{category:'Nachsorge',date:'2027-01-01',appointment:'termin'},
+    appointment:{id:'termin',version:2,date:'2027-01-02',start:'10:00',end:'10:30',status:'Abgeschlossen',completedVisit:true}};
   h.funcs.followupCompleteForm(initial,{name:'Patient'},'termin','1',h.context);
   assert.match(h.body,/Abgeschlossen/);
   await assert.rejects(h.handler(h.form),/Bestätigen/);
@@ -108,7 +108,7 @@ test('completion binds visible appointment and preserves the note after a confli
   await assert.rejects(h.handler(h.form),/Konflikt/);
   assert.equal(h.posts[0].appointmentVersion,2);
   await assert.rejects(h.handler(h.form),/Prüfen/);
-  h.row = {...initial,version:2,appointment:null};
+  h.row = {...initial,version:2,data:{...initial.data,appointment:null},appointment:null};
   await h.click();
   h.elements.appointmentConfirmed.checked = false;
   await assert.rejects(h.handler(h.form),/Bestätigen/);
@@ -117,4 +117,20 @@ test('completion binds visible appointment and preserves the note after a confli
   assert.equal(h.posts[1].appointment,null);
   assert.equal(h.posts[1].appointmentVersion,null);
   assert.equal(h.posts[1].reason,'Fiktiver Abschlussvermerk');
+});
+
+test('a legacy or missed visit can be closed with a reason without recording a completed treatment',async () => {
+  for (const status of ['Abgeschlossen','Nicht erschienen','Ohne Behandlung beendet']) {
+    const h = harness();
+    const initial = {id:'follow',patient:'patient',version:1,closed:false,display:'Offen',
+      data:{category:'Nachsorge',date:'2027-01-01',appointment:'termin'},
+      appointment:{id:'termin',version:2,date:'2027-01-02',start:'10:00',end:'10:30',status,canCloseWithoutTreatment:true}};
+    h.funcs.followupCompleteForm(initial,{name:'Patient'},'termin','2',h.context);
+    await assert.rejects(h.handler(h.form),/Prüfen/);
+    assert.equal(h.posts.length,0);
+    h.funcs.followupCompleteForm(initial,{name:'Patient'},'termin','2',h.context,'close');
+    await assert.rejects(h.handler(h.form),/Konflikt/);
+    assert.equal(h.posts[0].action,'close');
+    assert.equal(h.posts[0].reason,'Fiktiver Abschlussvermerk');
+  }
 });

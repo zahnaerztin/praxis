@@ -4590,6 +4590,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     else if (kind === 'parstatus') data = normalizePeriodontalStatus(input,patient);
     else if (kind === 'psi') data = normalizePsi(input,patient);
     else if (kind !== 'uptapproval') data = validateRecord(kind,thread ? {...input,title:thread.data.title} : input);
+    if (kind === 'appointment') check(['Geplant','Abgesagt'].includes(data.status),
+      'Dokumentieren Sie Anwesenheit und Abschluss über die Besuchsliste.',409);
     if (kind === 'tooth') validateToothDate(data.date,patient,data.examinationTime);
     if (kind === 'qm') {
       check(data.status !== 'Archiviert','Ein neuer QM-Eintrag kann nicht archiviert angelegt werden.',409);
@@ -4724,6 +4726,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const old = previous.data;
         check(!old.visit || old.visit.stage === 'planned',
           'Verwenden Sie für laufende und dokumentierte Besuche die Besuchsliste.',409);
+        check(data.status === old.status || (['Geplant','Abgesagt'].includes(old.status) &&
+          ['Geplant','Abgesagt'].includes(data.status)),
+          'Dokumentieren Sie Anwesenheit und Abschluss über die Besuchsliste.',409);
         if (old.visit) {
           check(['Geplant','Abgesagt'].includes(data.status),'Dokumentieren Sie die Anwesenheit über die Besuchsliste.',409);
           data.visit = old.visit;
@@ -5427,6 +5432,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const appointment = row.data.appointment ? readRecord(row.data.appointment) : null;
     return appointment?.kind === 'appointment' && appointment.patient === row.patient ? appointment : null;
   }
+  function completedFollowupVisit(appointment) {
+    const visit = appointment?.data.visit;
+    if (appointment?.data.status !== 'Abgeschlossen' || visit?.stage !== 'done') return false;
+    const [arrived,started,finished] = [visit.arrived,visit.started,visit.at].map(value =>
+      typeof value === 'string' ? Date.parse(value) : NaN);
+    return arrived <= started && started <= finished && finished <= Date.now();
+  }
+  function replaceableFollowupAppointment(appointment) {
+    return Boolean(appointment && (appointment.data.status === 'Abgesagt' ||
+      ['left','noShow'].includes(appointment.data.visit?.stage)));
+  }
+  function closeableFollowupAppointment(appointment) {
+    return Boolean(appointment && (replaceableFollowupAppointment(appointment) ||
+      (appointment.data.status === 'Abgeschlossen' && !completedFollowupVisit(appointment))));
+  }
   function followupView(account,row,appointment = followupAppointment(row)) {
     const data = row.data;
     const closed = followupClosed.includes(data.status);
@@ -5435,13 +5455,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     let attention = !closed && attentionDate <= localDay();
     if (!closed && appointment) {
       const {date,end,status} = appointment.data;
-      if (status === 'Abgesagt') {
-        display = 'Termin abgesagt';
+      if (replaceableFollowupAppointment(appointment)) {
+        display = status === 'Abgesagt' ? 'Termin abgesagt' : status;
         attentionDate = data.nextContact || localDay();
         attention = attentionDate <= localDay();
       } else {
         const checkVisit = status !== 'Geplant' || !blockEndsInFuture(date,end);
-        display = checkVisit ? 'Termin prüfen' : 'Gebucht';
+        display = completedFollowupVisit(appointment) ? 'Besuch abgeschlossen' : checkVisit ? 'Termin prüfen' : 'Gebucht';
         attentionDate = date;
         attention = checkVisit;
       }
@@ -5450,7 +5470,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {id:row.id,kind:row.kind,patient:row.patient,version:row.version,closed,attention,attentionDate,display,
       patientName:row.patientName || get('SELECT name FROM patients WHERE id=?',row.patient)?.name,
       appointment:appointment && {id:appointment.id,version:appointment.version,title:appointment.data.title,date:appointment.data.date,start:appointment.data.start,
-        end:appointment.data.end,status:appointment.data.status},
+        end:appointment.data.end,status:appointment.data.status,completedVisit:completedFollowupVisit(appointment),
+        canReplace:replaceableFollowupAppointment(appointment),canCloseWithoutTreatment:closeableFollowupAppointment(appointment)},
       data:clinicalRoles.includes(account.role) ? data : {title,category,date,nextContact,status}};
   }
   function followupRecord(id) {
@@ -5497,7 +5518,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/followups\/([0-9a-f-]+)\/appointments$/, staffRoles, ({account,match}) => {
     const row = followupRecord(match[1]);
     const appointment = followupAppointment(row);
-    check(!followupClosed.includes(row.data.status) && (!appointment || appointment.data.status === 'Abgesagt'),
+    check(!followupClosed.includes(row.data.status) && (!appointment || replaceableFollowupAppointment(appointment)),
       'Für diese Wiedervorlage kann derzeit kein Termin zugeordnet werden.',409);
     audit(account.id,'followup.appointments.read',row.id);
     return all(`SELECT * FROM current_records WHERE kind='appointment' AND patient=?
@@ -5557,7 +5578,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(row.version === input.version && !followupClosed.includes(row.data.status),
         'Der Stand der Wiedervorlage hat sich geändert oder der Vorgang ist abgeschlossen.',409,'followup_state_changed');
       const appointment = followupAppointment(row);
-      const waiting = !appointment || appointment.data.status === 'Abgesagt';
+      const waiting = !appointment || replaceableFollowupAppointment(appointment);
       const data = {...row.data};
       if (action === 'edit') {
         Object.assign(data,followupDetails(input));
@@ -5602,8 +5623,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(row.data.appointment ? appointment && input.appointment === appointment.id && input.appointmentVersion === appointment.version :
           input.appointment === null && input.appointmentVersion === null,
         'Der zugeordnete Termin wurde geändert. Prüfen Sie den Termin erneut.',409,'followup_appointment_changed');
-        check(waiting || (action === 'complete' && appointment.data.status === 'Abgeschlossen'),
-          'Schließen Sie den zugeordneten Termin im Kalender ab oder erfassen Sie seine Absage.',409);
+        check(!appointment || (action === 'complete' ?
+          appointment.data.status === 'Abgesagt' || completedFollowupVisit(appointment) :
+          closeableFollowupAppointment(appointment)),
+            action === 'complete' ? 'Dokumentieren Sie zuerst den Abschluss oder die Absage des zugeordneten Besuchs.' :
+              'Der zugeordnete Termin lässt den Abschluss mit einem Vermerk noch nicht zu.',409);
         data.status = action === 'complete' ? 'Erledigt' : 'Beendet';
         data.event = {type:data.status,reason:field(input.reason,'Abschlussvermerk',1000,true),
           ...(appointment ? {appointment:appointment.id,appointmentVersion:appointment.version,date:appointment.data.date,

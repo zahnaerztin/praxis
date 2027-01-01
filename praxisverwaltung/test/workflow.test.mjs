@@ -3914,13 +3914,13 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
     };
   }
   const login = (name,password) => client()('login',{login:name,password});
-  const admin = await login('admin','Test-Recall-Only-123');
+  let admin = await login('admin','Test-Recall-Only-123');
   const first = await admin('patients',patient);
   const second = await admin('patients',{...patient,first:'Bert'});
   await admin('accounts',{login:'office',name:'Empfang',role:'office',password:'Test-Recall-Office-456'});
   await admin('accounts',{login:'ada',role:'patient',patient:first.id,password:'Test-Recall-Portal-789'});
-  const office = await login('office','Test-Recall-Office-456');
-  const ada = await login('ada','Test-Recall-Portal-789');
+  let office = await login('office','Test-Recall-Office-456');
+  let ada = await login('ada','Test-Recall-Portal-789');
   const note = {patient:first.id,healthView:emptyHealthView,title:'Befund',date,body:'Ursprünglicher Eintrag'};
   const v1 = await admin('records/note',note);
   await admin('records/' + v1.id,{ ...note,body:'Berichtigt',version:1,correction:'Ergänzung' },200,'PUT');
@@ -3973,6 +3973,8 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   assert.equal((await office(recallPath)).display,'Termin abgesagt');
   assert.ok((await office('followups?filter=due')).some(row => row.id === recall.id));
   const replacement = await admin('records/appointment',{...slot,patient:first.id,start:'11:00',end:'11:30',title:'Kontrolle',status:'Geplant'});
+  await admin('records/appointment',{...slot,patient:first.id,title:'Kein fingierter Abschluss',status:'Abgeschlossen'},409);
+  await admin('records/' + replacement.id,{...replacement.data,status:'Abgeschlossen',version:replacement.version},409,'PUT');
   assert.deepEqual(await office(recallPath + '/appointments'),[
     {id:replacement.id,version:replacement.version,date:slot.date,start:'11:00',title:'Kontrolle'},
   ]);
@@ -3986,8 +3988,18 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   const events = (await office(recallPath)).events;
   assert.deepEqual(events.slice(0,2).map(event => [event.appointment,event.appointmentVersion,event.start]),
     [[replacement.id,moved.version,'11:30'],[booked.appointment.id,1,'10:30']]);
-  const attended = await admin('records/' + replacement.id,{...moved.data,status:'Abgeschlossen',version:moved.version},200,'PUT');
-  assert.equal((await office(recallPath)).display,'Termin prüfen');
+  t.mock.timers.setTime(Date.parse('2027-04-02T09:30:00Z'));
+  admin = await login('admin','Test-Recall-Only-123');
+  office = await login('office','Test-Recall-Office-456');
+  ada = await login('ada','Test-Recall-Portal-789');
+  const arrived = await office('visits/' + replacement.id + '/action',{action:'arrive',version:moved.version});
+  const treating = await admin('visits/' + replacement.id + '/action',{action:'start',version:arrived.version});
+  await admin('records/note',{patient:first.id,healthView:emptyHealthView,date:slot.date,title:'Kontrolle',body:'Fiktiver Behandlungsverlauf',
+    visitAppointment:replacement.id,visitVersion:treating.version});
+  const finished = await admin('visits/' + replacement.id + '/action',{action:'finish',version:treating.version});
+  const attended = await admin('records/' + finished.id);
+  assert.equal((await admin(recallPath)).appointment.completedVisit,true);
+  assert.equal((await office(recallPath)).display,'Besuch abgeschlossen');
   await office(recallPath + '/action',{action:'complete',version:linked.version,reason:'Interner Abschluss'},403);
   const closure = {action:'complete',version:linked.version,reason:'Interner Abschluss',appointment:attended.id};
   for (const appointmentVersion of [undefined,moved.version]) {
@@ -3997,8 +4009,10 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   assert.equal((await admin(recallPath)).version,linked.version);
   const complete = await admin(recallPath + '/action',{...closure,appointmentVersion:attended.version});
   assert.equal(complete.closed,true);
-  const correctedAppointment = await admin('records/' + attended.id,{...attended.data,title:'Berichtigter Titel',
-    version:attended.version},200,'PUT');
+  const resumedAppointment = await admin('visits/' + attended.id + '/action',
+    {action:'correct',version:attended.version,reason:'Abschluss berichtigt'});
+  const correctedAppointment = await admin('visits/' + attended.id + '/action',
+    {action:'finish',version:resumedAppointment.version});
   assert.equal((await office(recallPath)).events[0].reason,undefined);
   const completedDetail = await admin(recallPath);
   assert.equal(completedDetail.appointment.version,correctedAppointment.version);
@@ -4028,6 +4042,34 @@ test('follow-ups preserve clinical scope and return canceled bookings to the que
   const cancelledClosed = await admin(cancelledAction,{...cancellationClosure,appointmentVersion:cancelled.version});
   assert.equal(cancelledClosed.data.event.appointmentStatus,'Abgesagt');
   assert.equal(cancelledClosed.data.event.appointmentVersion,cancelled.version);
+  const missedRecall = await admin('followups',{...recallDraft,sourceVersion:newSource.version,date:'2027-05-03'});
+  const missedAction = 'followups/' + missedRecall.id + '/action';
+  const missedBooking = await office(missedAction,{action:'book',version:missedRecall.version,
+    appointment:{...slot,start:'12:00',end:'12:15'}});
+  t.mock.timers.setTime(Date.parse('2027-04-02T10:20:00Z'));
+  const missed = await office('visits/' + missedBooking.appointment.id + '/action',
+    {action:'noShow',version:missedBooking.appointment.version});
+  const missedDetail = await admin('followups/' + missedRecall.id);
+  assert.equal(missedDetail.appointment.canReplace,true);
+  assert.equal(missedDetail.appointment.canCloseWithoutTreatment,true);
+  assert.equal(missedDetail.appointment.completedVisit,false);
+  const alternative = await office('records/appointment',{...slot,patient:first.id,start:'14:00',end:'14:15',title:'Fiktiver Ausweichtermin',status:'Geplant'});
+  const available = await office('followups/' + missedRecall.id + '/appointments');
+  assert.ok(available.some(row => row.id === alternative.id && row.version === alternative.version));
+  await admin(missedAction,{action:'complete',version:missedBooking.version,reason:'Kein Besuch',
+    appointment:missed.id,appointmentVersion:missed.version},409);
+  const rebooked = await office(missedAction,{action:'book',version:missedBooking.version,
+    appointment:{...slot,start:'13:00',end:'13:15'}});
+  const arrivedAgain = await office('visits/' + rebooked.appointment.id + '/action',
+    {action:'arrive',version:rebooked.appointment.version});
+  const left = await office('visits/' + arrivedAgain.id + '/action',
+    {action:'leave',version:arrivedAgain.version,reason:'Ohne Behandlung gegangen'});
+  assert.equal((await admin('followups/' + missedRecall.id)).appointment.canReplace,true);
+  await admin(missedAction,{action:'complete',version:rebooked.version,reason:'Keine Behandlung',
+    appointment:left.id,appointmentVersion:left.version},409);
+  const leftClosed = await admin(missedAction,{action:'close',version:rebooked.version,reason:'Verlauf geprüft',
+    appointment:left.id,appointmentVersion:left.version});
+  assert.equal(leftClosed.data.event.appointmentVersion,left.version);
   const archive = await admin('patients/' + first.id + '/export');
   const archivedEvent = archive.entries.find(entry => entry.id === recall.id).versions.at(-1).data.event;
   assert.equal(archivedEvent.reason,'Interner Abschluss');

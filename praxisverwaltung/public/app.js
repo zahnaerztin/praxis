@@ -6472,7 +6472,8 @@ function followupSourceDetails(source) {
 async function followupDetail(id) {
   const row = await api('/followups/' + id);
   const d = row.data;
-  const eligible = !row.appointment || row.appointment.status === 'Abgesagt';
+  const noAppointment = !row.appointment && !d.appointment;
+  const eligible = noAppointment || row.appointment?.canReplace;
   const actions = [];
   if (!state.recovery && !row.closed) {
     if (eligible) actions.push(button('Kontakt dokumentieren','followup-action:' + id + ':contact','message'),
@@ -6480,9 +6481,9 @@ async function followupDetail(id) {
       button('Bestehenden Termin zuordnen','followup-action:' + id + ':link','link'));
     if (clinical()) {
       actions.push(button('Planung bearbeiten','followup-action:' + id + ':edit','edit'));
-      if (eligible || row.appointment.status === 'Abgeschlossen') actions.push(button('Erledigt dokumentieren','followup-action:' + id + ':complete:' +
+      if (noAppointment || row.appointment?.status === 'Abgesagt' || row.appointment?.completedVisit) actions.push(button('Erledigt dokumentieren','followup-action:' + id + ':complete:' +
         (row.appointment?.id || '') + ':' + (row.appointment?.version || ''),'file'));
-      if (eligible) actions.push(button('Vorgang beenden','followup-action:' + id + ':close:' +
+      if (noAppointment || row.appointment?.canCloseWithoutTreatment) actions.push(button('Vorgang beenden','followup-action:' + id + ':close:' +
         (row.appointment?.id || '') + ':' + (row.appointment?.version || ''),'close'));
     }
   }
@@ -6493,6 +6494,8 @@ async function followupDetail(id) {
     panel('Planung',detailList([['Stand',row.display],['Fachliches Zieldatum',displayDate(d.date)],
       ['Nächster Kontakt',d.nextContact ? displayDate(d.nextContact) : ''],['Aktueller zugeordneter Termin',row.appointment ?
         displayDate(row.appointment.date) + ' · ' + row.appointment.start + ' · ' + row.appointment.status + ' · Fassung ' + row.appointment.version : '']]) +
+      (row.appointment?.status === 'Abgeschlossen' && !row.appointment.completedVisit ?
+        '<p class="panel-copy">Für diesen Termin fehlt ein dokumentierter Besuchsabschluss.</p>' : '') +
       (d.note ? '<div class="panel-copy"><h3>Interne Hinweise</h3><p class="long-text">' + esc(d.note) + '</p></div>' : '') +
       '<div class="panel-copy actions">' + link('In der Patientenakte öffnen','patient/' + row.patient + '/followups','people') +
       (row.appointment ? link('Aktuellen Termin öffnen','record/' + row.appointment.id,'calendar') : '') + '</div>') +
@@ -6600,7 +6603,7 @@ async function followupAction(id,action,visibleAppointment,visibleAppointmentVer
   if (action === 'complete' || action === 'close') return followupCompleteForm(row,person,visibleAppointment,visibleAppointmentVersion,context,action);
   const titles = {edit:'Planung bearbeiten',contact:'Kontakt dokumentieren',book:'Termin buchen',link:'Bestehenden Termin zuordnen'};
   let fields;
-  if (action === 'edit') fields = followupFields(row.data,row.appointment && row.appointment.status !== 'Abgesagt') + area('reason','Änderungsgrund','');
+  if (action === 'edit') fields = followupFields(row.data,row.data.appointment && !row.appointment?.canReplace) + area('reason','Änderungsgrund','');
   if (action === 'contact') fields = input('date','Kontaktdatum',state.today,'date',true) +
     select('channel','Kontaktweg',['Telefon','Persönlich','Portal','Brief'],'Telefon') +
     select('outcome','Ergebnis',[['','Bitte auswählen'],'Erreicht','Nicht erreicht','Rückmeldung erbeten','Termin derzeit nicht gewünscht'],'') +
@@ -6636,9 +6639,8 @@ function followupCompleteForm(initial,person,visibleAppointment,visibleVersion,c
   let changed = (row.appointment?.id || '') !== (visibleAppointment || '') ||
     (row.appointment?.version || null) !== (visibleVersion ? Number(visibleVersion) : null);
   let needsRefresh = false;
-  const allowed = () => !row.closed && !(row.data.appointment && !row.appointment) &&
-    (!row.appointment || row.appointment.status === 'Abgesagt' ||
-      (action === 'complete' && row.appointment.status === 'Abgeschlossen'));
+  const allowed = () => !row.closed && (!row.data.appointment || (action === 'complete' ?
+    row.appointment?.status === 'Abgesagt' || row.appointment?.completedVisit : row.appointment?.canCloseWithoutTreatment));
   const appointmentDetails = () => '<h3>Wiedervorlage und Terminstand</h3>' + detailList([
     ['Wiedervorlage',row.data.category],['Zieldatum',displayDate(row.data.date)],['Stand',row.display],
     ['Aktuell zugeordneter Termin',row.appointment ? [row.appointment.title,displayDate(row.appointment.date),
@@ -13014,7 +13016,8 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   }
   if (kind === 'attachment') split = title + input('file','PDF-Datei bis 5 MiB','','file',true);
   if (kind === 'appointment') split = title + date + input('start','Beginn',d.start || '09:00','time',true) + input('end','Ende',d.end || '09:30','time',true) +
-    input('room','Behandlungsplatz',d.room || extra?.room || 'Zimmer 1','text',true) + statuses(['Geplant','Erschienen','Abgeschlossen','Abgesagt']) + body('Interne Notiz',false);
+    input('room','Behandlungsplatz',d.room || extra?.room || 'Zimmer 1','text',true) +
+    statuses(row && !['Geplant','Abgesagt'].includes(d.status) ? [d.status] : ['Geplant','Abgesagt']) + body('Interne Notiz',false);
   if (kind === 'qm') split = title + select('category','Kategorie',row ? [d.category] : [...qmDocumentCategories,...qmCaseCategories],d.category || extra) +
     input('date','Erste Prüfung oder Fälligkeit',d.date,'date') + input('responsible','Verantwortlich',d.responsible || state.account.name,'text',true) +
     statuses(['Entwurf','In Prüfung','Erledigt','Archiviert']) + body('Beschreibung oder Arbeitsanweisung') +

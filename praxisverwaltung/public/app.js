@@ -870,11 +870,20 @@ async function portalAnamnesisForm(id,visitRequest) {
   });
 }
 
+let staffAnamnesisRequest = 0;
 async function staffAnamnesisForm(patient,id,action,visitRequest) {
+  const request = ++staffAnamnesisRequest;
+  const route = routeVersion;
+  const originatingView = location.hash;
   const row = id ? await api('/records/' + id) : null;
+  if (request !== staffAnamnesisRequest || route !== routeVersion || dialog.open) return;
+  const ensureOriginalView = () => {
+    if (location.hash !== originatingView) throw new Error('Die Ansicht wurde gewechselt. Kehren Sie zur ursprünglichen Ansicht zurück, um die Anamnese zu speichern. Ihre Eingaben bleiben bis dahin im Formular.');
+  };
   const path = id ? '/anamnesis/' + id + '/action' : '/anamnesis/staff';
   if (action === 'question') {
     return modal('Rückfrage zur Anamnese',area('question','Rückfrage für die betroffene Person',''),'Rückfrage im Portal anzeigen',async form => {
+      ensureOriginalView();
       await api(path,'POST',{action,version:row.version,question:form.elements.question.value});
       success('Rückfrage im Portal veröffentlicht.');
       await render();
@@ -887,6 +896,7 @@ async function staffAnamnesisForm(patient,id,action,visitRequest) {
     (correction ? area('correction','Grund der Berichtigung','') : '') +
     boolField('confirmed','Ich habe die Angaben fachlich geprüft.'),
   'Geprüfte Fassung speichern',async form => {
+    ensureOriginalView();
     const result = await api(path,'POST',{...readAnamnesisForm(form),patient,action,version:row?.version,visitRequest,
       note:form.elements.note.value,correction:form.elements.correction?.value});
     success('Geprüfte Anamnese gespeichert.');
@@ -922,7 +932,7 @@ async function scanView(row) {
       '<a class="btn" href="' + source + '">' + icon('file',17) + 'Original-STL herunterladen</a>' +
       (state.recovery ? '' : button('Scandaten berichtigen','scan-edit:' + row.id,'edit') + diagnosisStart(row))) +
     panel('3D-Ansicht','<div class="panel-copy" data-scan-placeholder>' + button('3D-Modell anzeigen','scan-open:' + row.id,'plan','primary') + '</div>') +
-    panel('Scaninformationen',detailList([['Herkunft',d.origin],['Datei',d.filename],['Format',d.format === 'binary' ? 'STL binär' : 'STL als Text'],
+    panel('Scaninformationen',imagingDateNotice(patient,d.date) + detailList([['Herkunft',d.origin],['Datei',d.filename],['Format',d.format === 'binary' ? 'STL binär' : 'STL als Text'],
       ['Dateigröße',scanSize(d.size)],['Dreiecke',count(d.triangles)],
       ...(d.degenerate ? [['Flächen ohne Ausdehnung',count(d.degenerate)]] : []),
       ['Maßeinheit laut Quelle',d.units],['Dateiausdehnung X / Y / Z',axes.join(' × ') + unitSymbol],
@@ -930,34 +940,60 @@ async function scanView(row) {
       (d.context ? '<p class="panel-copy">' + imagingSourceVersion(d.context) + '</p>' : ''),
     button('Versionen anzeigen','history:' + row.id,'clock'));
 }
+let imagingFormRequest = 0;
+function imagingFormContext() {
+  const request = ++imagingFormRequest;
+  const route = routeVersion;
+  const originView = location.hash;
+  const initialForm = dialog.querySelector('form');
+  return {
+    canOpen:() => request === imagingFormRequest && route === routeVersion && !dialog.open && dialog.querySelector('form') === initialForm,
+    checkView() {
+      if (location.hash !== originView) throw new Error('Kehren Sie zur ursprünglichen Ansicht zurück, um die Aufnahme zu speichern. Ihre Eingaben bleiben im Formular.');
+    },
+    onOriginalView:form => location.hash === originView && dialog.open && dialog.querySelector('form') === form,
+  };
+}
+const imagingPatient = patient => '<p><strong>' + esc(patient.name) + '</strong> · Akte #' + esc(patient.number) +
+  ' · geboren am ' + esc(displayDate(patient.details.birth)) + '</p>';
+const imagingDateNotice = (patient,date) => date && date < patient.details.birth ?
+  '<p class="panel-copy form-error">Das gespeicherte Aufnahmedatum liegt vor dem Geburtsdatum in der Akte. Prüfen Sie beide Angaben anhand der Originalunterlagen.</p>' : '';
+
 async function scanForm(patientId,id) {
+  const context = imagingFormContext();
   const scan = id ? await api('/records/' + id) : null;
-  const patient = scan?.patient || patientId;
-  const entries = (await list(null,patient)).filter(row => ['note','plan','parstatus','laborder'].includes(row.kind));
+  const owner = scan?.patient || patientId;
+  const [patient,records] = await Promise.all([api('/patients/' + owner),list(null,owner)]);
+  if (!context.canOpen()) return;
+  const entries = records.filter(row => ['note','plan','parstatus','laborder'].includes(row.kind));
   const d = scan?.data || {};
   const linked = [['','Ohne Zuordnung'],...entries.map(row => [row.id,kindNames[row.kind] + ' · ' + row.data.title + ' · ' + displayDate(row.data.date)])];
   const attach = '<label class="wide">STL-Datei bis 64 MiB<input name="file" type="file" accept=".stl,model/stl,application/octet-stream" required></label>';
-  modal(id ? 'Scandaten berichtigen' : 'STL-Scan zur Akte hinzufügen',grid(
+  modal(id ? 'Scandaten berichtigen' : 'STL-Scan zur Akte hinzufügen',imagingPatient(patient) + imagingDateNotice(patient,d.date) + grid(
     input('title','Scanbezeichnung',d.title,'text',true) + input('date','Aufnahmedatum',d.date || state.today,'date',true) +
     select('region','Aufnahmebereich',scanRegions,d.region) + select('origin','Herkunft',scanOrigins,d.origin) +
     select('units','Maßeinheit laut Scanquelle',scanUnits,d.units) + select('contextId','Zugehöriger Akteneintrag',linked,d.context?.id || '',false) +
     area('note','Interne Anmerkungen',d.note,false) + (id ? area('correction','Grund der Berichtigung','') : attach)),
   id ? 'Berichtigung speichern' : 'Scan prüfen und speichern',async form => {
+    context.checkView();
     if (id) {
       await api('/scans/' + id,'PUT',{...serialize(form),version:scan.version});
       success('Scandaten berichtigt.');
-      await render();
+      if (context.onOriginalView(form)) await render();
       return;
     }
     const formData = new FormData(form);
     const file = formData.get('file');
     if (!file?.size || file.size > 64*1024*1024) throw new Error('Wählen Sie eine STL-Datei bis 64 MiB.');
-    const response = await fetch('/api/patients/' + patient + '/scans',{method:'POST',body:formData});
+    const response = await fetch('/api/patients/' + owner + '/scans',{method:'POST',body:formData});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
     success(result.existing ? 'Dieses Scan-Original liegt bereits in der Akte.' : 'STL-Scan gespeichert.');
-    go('record/' + result.row.id);
+    if (context.onOriginalView(form)) return () => go('record/' + result.row.id);
   });
+  const date = dialog.querySelector('form').elements.date;
+  date.min = patient.details.birth;
+  date.max = state.today;
 }
 function radiographListing(rows,patient) {
   const groups = new Map();
@@ -1015,7 +1051,7 @@ async function radiographView(row) {
       button('Bild anzeigen','radiograph-open:' + row.id,'file','primary') + '</div>' :
       '<p class="panel-copy">Für diese Datei ist keine lokale Vorschau verfügbar. Das DICOM-Original lässt sich im geeigneten Bildsystem öffnen.</p>') +
     panel('Röntgenbefund',d.finding ? '<p class="panel-copy long-text">' + esc(d.finding) + '</p>' : empty('Noch kein Röntgenbefund dokumentiert.')) +
-    panel('Dokumentation und Originaldatei',radiographDetails(d) +
+    panel('Dokumentation und Originaldatei',imagingDateNotice(patient,d.date) + radiographDetails(d) +
       (d.context ? '<p class="panel-copy">' + imagingSourceVersion(d.context) + '</p>' : ''),
     button('Versionen anzeigen','history:' + row.id,'clock')) +
     (peers.length ? panel('Weitere Aufnahmen derselben Serie','<p class="panel-copy">' +
@@ -1044,9 +1080,11 @@ async function radiographSeriesView(id) {
 }
 
 async function radiographForm(patientId,id,batch=false) {
+  const context = imagingFormContext();
   const row = id ? await api('/records/' + id) : null;
   const [patient,records,dicom] = await Promise.all([api('/patients/' + (row?.patient || patientId)),
     list(null,row?.patient || patientId),row && radiographHeaderFor(row)]);
+  if (!context.canOpen()) return;
   const d = row?.data || {};
   const linked = [['','Ohne Zuordnung'],...records.filter(item => ['note','tooth','parstatus'].includes(item.kind))
     .map(item => [item.id,item.data.title + ' · ' + displayDate(item.data.date)])];
@@ -1063,7 +1101,7 @@ async function radiographForm(patientId,id,batch=false) {
     worker = null;
   }
   modal(id ? 'Röntgendokumentation ergänzen' : batch ? 'DICOM-Serie hinzufügen' : 'DICOM-Aufnahme hinzufügen',
-    '<p><strong>' + esc(patient.name) + '</strong> · geboren am ' + esc(displayDate(patient.details.birth)) + '</p>' +
+    imagingPatient(patient) + imagingDateNotice(patient,d.date) +
     grid((id ? '' : upload) + input('title','Aufnahmebezeichnung',d.title,'text',true) +
       input('date','Aufnahmedatum',d.date,'date',true) +
       select('type','Aufnahmeart',[['','Bitte auswählen'],...radiographTypes],d.type) +
@@ -1077,10 +1115,11 @@ async function radiographForm(patientId,id,batch=false) {
       area('exposure','Expositionsangaben laut Gerät oder Protokoll',d.exposure,false) +
       area('finding','Röntgenbefund',d.finding,false) + (id ? area('correction','Grund der Berichtigung oder Befundergänzung','') : '')),
     id ? 'Berichtigung speichern' : batch ? 'DICOM-Serie speichern' : 'DICOM-Original speichern',async form => {
+    context.checkView();
     if (row) {
       await api('/radiographs/' + id,'PUT',{...serialize(form),version:row.version});
       success('Röntgendokumentation gespeichert.');
-      await render();
+      if (context.onOriginalView(form)) await render();
       return;
     }
     const files = [...form.elements.file.files];
@@ -1098,7 +1137,7 @@ async function radiographForm(patientId,id,batch=false) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       success(data.imported + ' neue und ' + data.existing + ' bereits vorhandene DICOM-Dateien.');
-      go('dicom-series/' + data.id);
+      if (context.onOriginalView(form)) return () => go('dicom-series/' + data.id);
       return;
     }
     const body = new FormData(form);
@@ -1108,7 +1147,7 @@ async function radiographForm(patientId,id,batch=false) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
     success(result.existing ? 'Dieses DICOM-Original liegt bereits in der Akte.' : 'DICOM-Original gespeichert.');
-    go('record/' + result.row.id);
+    if (context.onOriginalView(form)) return () => go('record/' + result.row.id);
   });
   const form = dialog.querySelector('form');
   const dateReason = form.querySelector('[data-dicom-date-reason]');

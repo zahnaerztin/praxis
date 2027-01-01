@@ -519,7 +519,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const id = field(input.psiId || current?.data.psiReference?.id,'PSI-Erhebung',36,true);
       data.psiReference = {id,version:input.psiVersion ?? current?.data.psiReference?.version};
       const issues = psiBillingSourceIssues(parent,data,readRecord(id));
-      check(!issues.length,issues.join(' '),409);
+      check(!issues.length,issues.join(' '),409,'psi_billing_source_changed');
       const conflicts = psiConflicts(parent.patient,data.date,current?.id);
       check(!conflicts.length,psiConflictText(conflicts,data.date),409);
     }
@@ -4717,7 +4717,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(!['reprocessing','instrumentuse'].includes(previous.kind),'Verwenden Sie das Chargenbuch und den Behandlungseintrag.',409);
       check(!['gkvcase','gkvservice'].includes(previous.kind),'Verwenden Sie die Bearbeitung in der Kassenabrechnung.',409);
       check(previous.version === input.version,'Der Eintrag wurde zwischenzeitlich geändert.',409,
-        ({parstatus:'periodontal_record_changed',consent:'consent_record_changed'})[previous.kind]);
+        ({parstatus:'periodontal_record_changed',consent:'consent_record_changed',psi:'psi_record_changed'})[previous.kind]);
       check(!['attachment','message'].includes(previous.kind),'Dieser Eintrag ist abgeschlossen.',409);
       check(previous.kind !== 'invoice' || previous.data.status === 'Entwurf','Freigegebene Rechnungen werden storniert und neu erstellt.',409);
       check(previous.kind !== 'request','Öffnen Sie die Terminanfrage und wählen Sie eine Aktion.',409);

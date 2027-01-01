@@ -64,3 +64,55 @@ test('leaving the origin before submission blocks the write',async () => {
   await assert.rejects(h.handler(h.form),/Andere Ansicht/);
   assert.equal(h.posts.length,0);
 });
+
+test('PSI edit and BEMA preparation reject a changed visible version',async () => {
+  const actionCode = app.slice(app.indexOf('async function psiBillingForm('),app.indexOf('\nfunction readPsiForm(',app.indexOf('async function psiBillingForm(')));
+  let title,body,handler;
+  const row = {id:'psi',patient:'p',version:2,data:{date:'2027-01-01',complete:true}};
+  const globals = {clinicalRecordFormContext:() => ({canOpen:() => true}),api:async path => {
+    if (path === '/records/psi') return row;
+    if (path === '/psi/psi/billing') return {version:2,quarter:'2027-Q1',canPrepare:true,conflicts:[],cases:[]};
+    return {name:'Patient',details:{birth:'2000-01-01'}};
+  },modal:(name,content,_submit,fn) => {title = name; body = content; handler = fn;},patientFormIdentity:() => '',
+    esc:value => String(value ?? ''),quarterLabel:() => '2027-Q1',button:(label,action) => label + ':' + action};
+  const actions = runInNewContext(actionCode + '\n({psiBillingForm,psiForm})',globals);
+  await actions.psiForm('psi',null,'1');
+  assert.equal(title,'PSI-Fassung geändert');
+  assert.equal(handler,undefined);
+  await actions.psiBillingForm('psi','1');
+  assert.equal(title,'PSI-Fassung geändert');
+  assert.equal(handler,undefined);
+  await actions.psiBillingForm('psi','2');
+  assert.match(body,/danach den PSI-Befund erneut/);
+  assert.match(body,/gkv-case-new:2027-Q1:p/);
+  assert.doesNotMatch(body,/gkv-case-new:2027-Q1:p:psi/);
+});
+
+test('PSI correction retains sextant input and disabled state after a version conflict',async () => {
+  const actionCode = app.slice(app.indexOf('async function psiForm('),app.indexOf('\nfunction readPsiForm(',app.indexOf('async function psiForm(')));
+  const stop = new Error('test harness stops after capturing the modal handler');
+  const row = {id:'psi',patient:'p',version:2,data:{date:'2027-01-01',sextants:[]}};
+  const codeField = {value:'3',disabled:false}, star = {checked:true,disabled:true}, conflict = {innerHTML:''};
+  const form = {querySelector:() => conflict,querySelectorAll:() => [codeField,star]};
+  let handler,posts = [];
+  const context = {canOpen:() => true,checkView(){},onOriginalView:target => target === form};
+  const globals = {clinicalRecordFormContext:() => context,api:async (path,method,value) => {
+    if (method) {posts.push(value); throw Object.assign(new Error('Konflikt'),{code:'psi_record_changed'});}
+    return path === '/records/psi' ? row : {details:{birth:'2000-01-01'}};
+  },modal:(_title,_body,_submit,fn) => {handler = fn; throw stop;},patientFormIdentity:() => '',psiOrder:[],psiSextants:[],
+    psiChart:() => '',input:() => '',area:() => '',grid:value => value,esc:value => String(value ?? ''),
+    state:{today:'2027-01-01',account:{name:'Team'}},serialize:() => ({assessment:'Fiktiver Entwurf'}),
+    readPsiForm:() => [{id:'S1',code:codeField.value,anomaly:star.checked}],href:path => '#' + path};
+  const psiForm = runInNewContext(actionCode + '\npsiForm',globals);
+  await assert.rejects(psiForm('psi',null,'2'),error => error === stop);
+  await assert.rejects(handler(form),/Konflikt/);
+  assert.equal(posts[0].version,2);
+  assert.equal(posts[0].sextants[0].code,'3');
+  assert.equal(codeField.value,'3');
+  assert.equal(codeField.disabled,false);
+  assert.equal(star.checked,true);
+  assert.equal(star.disabled,true);
+  assert.match(conflict.innerHTML,/#record\/psi/);
+  await assert.rejects(handler(form),/Entwurf bleibt/);
+  assert.equal(posts.length,1);
+});

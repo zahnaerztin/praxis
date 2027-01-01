@@ -2092,6 +2092,11 @@ test('PSI preserves sextants, the youth method and the association of written in
   assert.equal(incomplete.data.complete,false);
   await admin('psi/' + incomplete.id + '/information',{version:incomplete.version,confirmed:true},409);
   const assessment = await admin('records/psi',input);
+  for (const version of [undefined,99]) {
+    const stale = await admin('records/' + assessment.id,{...input,version,correction:'Fiktive Berichtigung'},409,'PUT');
+    assert.equal(stale.code,'psi_record_changed');
+  }
+  assert.equal((await admin('records/' + assessment.id + '/history')).length,1);
   await admin('records/' + assessment.id,{...skippedTime,version:assessment.version,correction:'Fiktive Berichtigung'},400,'PUT');
   assert.equal((await admin('records/' + assessment.id)).version,assessment.version);
   assert.equal(assessment.data.method,'Sextanten');
@@ -2675,7 +2680,7 @@ test('BEMA 04 uses an exact PSI assessment, the Berlin quarter interval and docu
   const sextants = ['0','3','2','X','1','4'].map((code,index) => ({id:'S' + (index + 1),code,anomaly:false}));
   const psiInput = {patient:first.id,date:'2026-10-01',clinician:'Praxisleitung',sextants};
   const earlier = await admin('records/psi',{...psiInput,date:'2024-12-31'});
-  const current = await admin('records/psi',psiInput);
+  let current = await admin('records/psi',psiInput);
   const foreign = await admin('records/psi',{...psiInput,patient:other.id});
   const priorCase = await billingCase(first.id,'2024-Q4','2024-12-31');
   const parent = await billingCase(first.id,'2026-Q4','2026-10-01');
@@ -2687,6 +2692,16 @@ test('BEMA 04 uses an exact PSI assessment, the Berlin quarter interval and docu
   assert.equal(config.cases.length,1);
   assert.equal(config.cases[0].id,parent.id);
   assert.deepEqual(config.conflicts,[]);
+  const original = current;
+  current = await admin('records/' + current.id,{...psiInput,version:current.version,correction:'Fiktive Berichtigung'},200,'PUT');
+  for (const psiVersion of [undefined,original.version,99]) {
+    const conflict = await admin('gkv/services',{...source(current,parent),psiVersion},409);
+    assert.equal(conflict.code,'psi_billing_source_changed');
+  }
+  const checkDb = new DatabaseSync(database,{readOnly:true});
+  assert.equal(checkDb.prepare("SELECT count(*) AS n FROM current_records WHERE kind='gkvservice' AND json_extract(data,'$.psiReference.id')=?")
+    .get(current.id).n,0);
+  checkDb.close();
   await admin('gkv/services',{...source(current,parent),psiId:foreign.id},409);
   await admin('gkv/services',{...source(current,parent),psiVersion:99},409);
   await admin('gkv/services',{...source(current,anotherCase),context:'Fiktiver Zusammenhang'},400);

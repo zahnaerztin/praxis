@@ -7498,10 +7498,10 @@ async function psiView(row) {
     (psiBefore(entry.data,row.data) || (entry.data.date === row.data.date && !psiBefore(row.data,entry.data))));
   const comparison = previous?.data.method === d.method ? previous : null;
   const linked = billing.conflicts.find(position => position.sameSource);
-  const actions = state.recovery ? '' : button('Berichtigen','psi-edit:' + row.id,'edit') +
+  const actions = state.recovery ? '' : button('Berichtigen','psi-edit:' + row.id + ':' + row.version,'edit') +
     (d.complete ? button('PSI-Vordruck verknüpfen','psi-information:' + row.id + ':' + row.version,'file','primary') : '') +
     button('Weiteren PSI erfassen','psi-new:' + row.patient,'plus') + diagnosisStart(row) +
-    (billing.canPrepare && !billing.conflicts.length ? button('BEMA 04 vorbereiten','psi-billing:' + row.id,'file') : '');
+    (billing.canPrepare && !billing.conflicts.length ? button('BEMA 04 vorbereiten','psi-billing:' + row.id + ':' + row.version,'file') : '');
   return '<a class="text-link back" href="#patient/' + row.patient + '/par">‹ Parodontalstatus der Patientenakte</a>' +
     pageHead(d.title,displayDate(d.date) + ' · ' + d.method + ' · Fassung ' + row.version,actions) +
     panel('Sextanten und Zahnschema',psiChart(d.sextants) + psiResults(d,comparison)) +
@@ -7522,21 +7522,43 @@ async function psiView(row) {
       (billing.handoff?.record ? link('Unterlage zum Nachweis öffnen','record/' + billing.handoff.record,'file') : '') +
       (linked ? link('BEMA-Position öffnen','record/' + linked.id,'file') : ''));
 }
-async function psiBillingForm(id) {
-  const [row,billing] = await Promise.all([api('/records/' + id),api('/psi/' + id + '/billing')]);
-  if (!billing.cases.length) {
-    modal('BEMA 04 vorbereiten','<p>Für diese Akte fehlt ein KCH-Fall in ' + esc(quarterLabel(billing.quarter)) + '.</p>' +
-      button('KCH-Fall anlegen','gkv-case-new:' + billing.quarter + ':' + row.patient + ':' + id,'plus','primary'));
+async function psiBillingForm(id,visibleVersion) {
+  const context = clinicalRecordFormContext();
+  let row,billing,patient;
+  try {
+    [row,billing] = await Promise.all([api('/records/' + id),api('/psi/' + id + '/billing')]);
+    patient = await api('/patients/' + row.patient);
+  } catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
+  if (!Number.isSafeInteger(Number(visibleVersion)) || Number(visibleVersion) < 1 ||
+      row.version !== Number(visibleVersion) || billing.version !== row.version) {
+    modal('PSI-Fassung geändert',patientFormIdentity(patient) + '<p>Die zuvor angezeigte PSI-Fassung ist nicht mehr aktuell. ' +
+      'Aktualisieren und prüfen Sie die Erhebung und die Abrechnungsangaben erneut.</p>' +
+      button('PSI-Ansicht aktualisieren','psi-view-refresh','clock'));
     return;
   }
-  modal('BEMA 04 vorbereiten',grid(select('caseId','KCH-Abrechnungsfall',
+  if (!billing.canPrepare || billing.conflicts.length) {
+    modal('BEMA 04 vorbereiten',patientFormIdentity(patient) + '<p>Die Vorbereitung ist für den aktuellen Stand nicht möglich. ' +
+      esc(billing.conflictReason || 'Prüfen Sie die Vollständigkeit der PSI-Erhebung und die Abrechnungsangaben.') + '</p>' +
+      button('PSI-Ansicht aktualisieren','psi-view-refresh','clock'));
+    return;
+  }
+  if (!billing.cases.length) {
+    modal('BEMA 04 vorbereiten',patientFormIdentity(patient) + '<p>Für diese Akte fehlt ein KCH-Fall in ' + esc(quarterLabel(billing.quarter)) +
+      '. Legen Sie den Fall an und öffnen Sie danach den PSI-Befund erneut.</p>' +
+      button('KCH-Fall anlegen','gkv-case-new:' + billing.quarter + ':' + row.patient,'plus','primary'));
+    return;
+  }
+  modal('BEMA 04 vorbereiten',patientFormIdentity(patient) + '<p>PSI-Erhebung vom ' + esc(displayDate(row.data.date)) +
+    ' · Fassung ' + esc(row.version) + '</p>' + grid(select('caseId','KCH-Abrechnungsfall',
     billing.cases.map(record => [record.id,record.data.title + ' · ' + record.data.payer]),billing.cases[0].id)),
   'Leistungsdaten öffnen',async form => {
+    context.checkView();
     const caseId = form.elements.caseId.value;
-    return () => gkvServiceForm(caseId,null,row).catch(displayError);
+    if (context.onOriginalView(form)) return () => gkvServiceForm(caseId,null,row).catch(displayError);
   });
 }
-async function psiForm(id,patient) {
+async function psiForm(id,patient,visibleVersion) {
   const context = clinicalRecordFormContext();
   let row;
   try { row = id ? await api('/records/' + id) : null; }
@@ -7547,6 +7569,12 @@ async function psiForm(id,patient) {
   try { person = await api('/patients/' + patientId); }
   catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
+  if (row && (!Number.isSafeInteger(Number(visibleVersion)) || Number(visibleVersion) < 1 || row.version !== Number(visibleVersion))) {
+    modal('PSI-Fassung geändert',patientFormIdentity(person) + '<p>Die zuvor angezeigte PSI-Fassung ' +
+      esc(visibleVersion || 'ist nicht dokumentiert') + ' ist nicht mehr aktuell. Aktualisieren und prüfen Sie die Erhebung erneut.</p>' +
+      button('PSI-Ansicht aktualisieren','psi-view-refresh','clock'));
+    return;
+  }
   const birth = person.details.birth;
   const d = row?.data || {};
   const items = new Map((d.sextants || []).map(entry => [entry.id,entry]));
@@ -7559,18 +7587,34 @@ async function psiForm(id,patient) {
       boolField('anomaly-' + key,'Klinische Auffälligkeit ' + key + ' (*)',existing.anomaly) +
       area('note-' + key,'Anmerkung ' + key,existing.note,false)) + '</fieldset>';
   }).join('');
+  let psiChanged = false;
   modal(id ? 'PSI-Erhebung berichtigen' : 'PSI erfassen',
-    patientFormIdentity(person) + grid(input('date','Untersuchungsdatum',d.date || state.today,'date',true) + input('examinationTime','Uhrzeit',d.examinationTime,'time') +
+    patientFormIdentity(person) + (row ? '<p>Zu berichtigende PSI-Fassung ' + esc(row.version) + '</p><div data-psi-edit-conflict></div>' : '') +
+    grid(input('date','Untersuchungsdatum',d.date || state.today,'date',true) + input('examinationTime','Uhrzeit',d.examinationTime,'time') +
       input('clinician','Untersuchende Person',d.clinician || state.account.name,'text',true)) + psiChart(d.sextants || [],true) +
     '<p class="panel-copy" data-psi-method></p><div class="psi-result-grid">' + fields + '</div>' +
     grid(area('assessment','Fachliche Einordnung und weiteres Vorgehen',d.assessment,false) +
       (row ? area('correction','Grund der Berichtigung','') : '')),'PSI speichern',async form => {
     context.checkView();
+    if (psiChanged) throw new Error('Prüfen Sie die aktuelle PSI-Fassung; Ihr Entwurf bleibt hier erhalten.');
     const values = serialize(form);
-    const result = await api('/records/' + (id || 'psi'),id ? 'PUT' : 'POST',
-      {...values,patient:patientId,version:row?.version,sextants:readPsiForm(form)});
-    success('PSI-Erhebung gespeichert.');
-    if (context.onOriginalView(form)) return () => id ? render() : go('record/' + result.id);
+    const sextants = readPsiForm(form);
+    const controls = [...form.querySelectorAll('input,select,textarea,button')].map(control => [control,control.disabled]);
+    controls.forEach(([control]) => { control.disabled = true; });
+    try {
+      const result = await api('/records/' + (id || 'psi'),id ? 'PUT' : 'POST',
+        {...values,patient:patientId,version:row?.version,sextants});
+      success('PSI-Erhebung gespeichert.');
+      if (context.onOriginalView(form)) return () => id ? render() : go('record/' + result.id);
+    } catch (error) {
+      if (row && error.code === 'psi_record_changed' && context.onOriginalView(form)) {
+        psiChanged = true;
+        form.querySelector('[data-psi-edit-conflict]').innerHTML =
+          '<p>Die PSI-Erhebung wurde geändert. Ihre Eingaben bleiben hier erhalten. Prüfen Sie die aktuelle Fassung und übertragen Sie Ihre Angaben bewusst.</p>' +
+          '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + href('record/' + id) + '">Aktuellen PSI-Befund in neuem Tab öffnen</a>';
+      }
+      throw error;
+    } finally { controls.forEach(([control,disabled]) => { control.disabled = disabled; }); }
   });
   const form = dialog.querySelector('form');
   const chart = form.querySelector('[data-psi-editor-chart]');
@@ -10143,17 +10187,22 @@ async function gkvCaseForm(id,quarter,patientId,psiId,treatment) {
   });
 }
 async function gkvServiceForm(caseId,id,initialPsi,treatment) {
-  const row = id ? await api('/records/' + id) : null;
-  const d = row?.data || {};
-  const [parent,catalog,psi] = await Promise.all([api('/records/' + (d.caseId || caseId)),api('/gkv/catalog'),
-    initialPsi || (d.psiReference ? clinical() ? api('/records/' + d.psiReference.id) :
-      {...d.psiReference,data:{date:d.date,clinician:d.provider}} : null)]);
-  const [approvals,courses] = parent.data.department === 'PAR' ? await Promise.all([
-    api('/gkv/cases/' + parent.id + '/upt-approvals'),api('/gkv/cases/' + parent.id + '/upt-courses'),
-  ]) : [[],[]];
-  const ipHalf = ipHalfForCase(parent.data.quarter);
-  const ipEntries = parent.data.quarter.slice(0,4) >= '2027' ?
-    (await api(ipInquiryPath(parent.patient,ipHalf))).current.filter(entry => entry.data.status === 'Dokumentiert') : [];
+  const psiContext = initialPsi ? clinicalRecordFormContext() : null;
+  let row,d,parent,catalog,psi,approvals,courses,ipHalf,ipEntries;
+  try {
+    row = id ? await api('/records/' + id) : null;
+    d = row?.data || {};
+    [parent,catalog,psi] = await Promise.all([api('/records/' + (d.caseId || caseId)),api('/gkv/catalog'),
+      initialPsi || (d.psiReference ? clinical() ? api('/records/' + d.psiReference.id) :
+        {...d.psiReference,data:{date:d.date,clinician:d.provider}} : null)]);
+    [approvals,courses] = parent.data.department === 'PAR' ? await Promise.all([
+      api('/gkv/cases/' + parent.id + '/upt-approvals'),api('/gkv/cases/' + parent.id + '/upt-courses'),
+    ]) : [[],[]];
+    ipHalf = ipHalfForCase(parent.data.quarter);
+    ipEntries = parent.data.quarter.slice(0,4) >= '2027' ?
+      (await api(ipInquiryPath(parent.patient,ipHalf))).current.filter(entry => entry.data.status === 'Dokumentiert') : [];
+  } catch (error) { if (!psiContext || psiContext.canOpen()) throw error; return; }
+  if (psiContext && !psiContext.canOpen()) return;
   const chosenApproval = d.uptApproval ? d.uptApproval.id + ':' + d.uptApproval.version : '';
   const approvalOptions = approvals.map(a => [a.id + ':' + a.version,
     a.reference + ' · ' + displayDate(a.validFrom) + ' bis ' + displayDate(a.validUntil) + ' · Fassung ' + a.version]);
@@ -10167,8 +10216,10 @@ async function gkvServiceForm(caseId,id,initialPsi,treatment) {
   const date = psi?.data.date || treatment?.data.date || d.date || (quarter === currentQuarter() ? state.today : (quarterEnd < state.today ? quarterEnd : ''));
   const partOptions = (currentPart === '1' ? [currentPart] : [currentPart,'1']).map(p => [p,'BEMA-Teil ' + p]);
   const overridden = !!row && !d.catalog;
+  let psiChanged = false;
   modal(id ? 'BEMA-Leistung berichtigen' : 'BEMA-Leistung erfassen',
     (psi ? '<p>PSI-Erhebung vom ' + esc(displayDate(psi.data.date)) + ' · Fassung ' + esc(psi.version) + '</p>' : '') +
+    (initialPsi ? '<div data-gkv-psi-conflict></div>' : '') +
     (treatment ? '<p>' + esc(treatment.data.title) + ' · ' + esc(displayDate(treatment.data.date)) + ' · Fassung ' + treatment.version + '</p>' :
       d.treatmentSource ? '<p>Behandlungsbezug · Fassung ' + d.treatmentSource.version + '</p>' : '') +
     grid(input('date','Leistungsdatum',date,'date',true) + input('session','Sitzung am Leistungstag',d.session || '1','number',true) +
@@ -10202,20 +10253,40 @@ async function gkvServiceForm(caseId,id,initialPsi,treatment) {
       area('body','Interne Dokumentation',d.body,false) + (row ? area('correction','Grund der Berichtigung','') : '') +
       (treatment ? '<div class="wide">' + boolField('treatmentConfirmed','Die Leistung stimmt mit der angezeigten Behandlungsfassung überein.') + '</div>' : '')),
     'Leistung speichern',async form => {
+      psiContext?.checkView();
+      if (psiContext && psiChanged) throw new Error('Prüfen Sie die aktuelle PSI-Fassung; Ihr Leistungsentwurf bleibt hier erhalten.');
       const {uptApproval,ipChoice,...values} = serialize(form);
       const [uptApprovalId,uptApprovalVersion] = (uptApproval || '').split(':');
       const [inquiryId,inquiryVersion] = (ipChoice || '').split(':');
-      const saved = await api('/gkv/services' + (id ? '/' + id : ''),id ? 'PUT' : 'POST',{
-        ...values,caseId:parent.id,caseVersion:parent.version,...(row ? {version:row.version} : {}),
-        ...(psi ? {psiId:psi.id,psiVersion:psi.version,part:'1'} : {}),
-        ...(treatment ? {treatmentSource:{id:treatment.id,version:treatment.version},treatmentConfirmed:form.elements.treatmentConfirmed.checked} : {}),
-        uptApprovalId,uptApprovalVersion:uptApprovalVersion ? Number(uptApprovalVersion) : undefined,
-        ...(inquiryId ? {ipInquiry:{id:inquiryId,version:Number(inquiryVersion)}} : {}),
-        overridePoints:form.elements.overridePoints.checked,
-      });
-      success('BEMA-Leistung gespeichert.');
-      if (location.hash === '#record/' + saved.id) await render();
-      else go('record/' + saved.id);
+      const controls = psiContext ? [...form.querySelectorAll('input,select,textarea,button')].map(control => [control,control.disabled]) : [];
+      const overridePoints = form.elements.overridePoints.checked;
+      const treatmentConfirmed = treatment ? form.elements.treatmentConfirmed.checked : false;
+      controls.forEach(([control]) => { control.disabled = true; });
+      try {
+        const saved = await api('/gkv/services' + (id ? '/' + id : ''),id ? 'PUT' : 'POST',{
+          ...values,caseId:parent.id,caseVersion:parent.version,...(row ? {version:row.version} : {}),
+          ...(psi ? {psiId:psi.id,psiVersion:psi.version,part:'1'} : {}),
+          ...(treatment ? {treatmentSource:{id:treatment.id,version:treatment.version},treatmentConfirmed} : {}),
+          uptApprovalId,uptApprovalVersion:uptApprovalVersion ? Number(uptApprovalVersion) : undefined,
+          ...(inquiryId ? {ipInquiry:{id:inquiryId,version:Number(inquiryVersion)}} : {}),
+          overridePoints,
+        });
+        success('BEMA-Leistung gespeichert.');
+        if (psiContext) {
+          if (psiContext.onOriginalView(form)) return () => location.hash === '#record/' + saved.id ? render() : go('record/' + saved.id);
+          return;
+        }
+        if (location.hash === '#record/' + saved.id) await render();
+        else go('record/' + saved.id);
+      } catch (error) {
+        if (psiContext && error.code === 'psi_billing_source_changed' && psiContext.onOriginalView(form)) {
+          psiChanged = true;
+          form.querySelector('[data-gkv-psi-conflict]').innerHTML =
+            '<p>Die PSI-Erhebung wurde geändert. Ihr Leistungsentwurf bleibt hier erhalten. Prüfen Sie die aktuelle Fassung und übertragen Sie Ihre Angaben bewusst.</p>' +
+            '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + href('record/' + initialPsi.id) + '">Aktuellen PSI-Befund in neuem Tab öffnen</a>';
+        }
+        throw error;
+      } finally { controls.forEach(([control,disabled]) => { control.disabled = disabled; }); }
     });
   const form = dialog.querySelector('form');
   form.elements.overridePoints.checked = overridden;
@@ -15398,10 +15469,10 @@ async function runAction(action, target) {
     case 'diagnosis-action': await diagnosisAction(a,b,c); break;
     case 'diagnosis-view-refresh': dialog.close(); await render(); break;
     case 'psi-new': await psiForm(null,a); break;
-    case 'psi-edit': await psiForm(a); break;
+    case 'psi-edit': await psiForm(a,null,b); break;
     case 'psi-information': await psiInformationForm(a,b); break;
     case 'psi-view-refresh': dialog.close(); await render(); break;
-    case 'psi-billing': await psiBillingForm(a); break;
+    case 'psi-billing': await psiBillingForm(a,b); break;
     case 'psi-source': {
       const versions = await api('/records/' + a + '/history');
       const snapshot = versions.find(row => row.version === Number(b) && Array.isArray(row.data.sextants));

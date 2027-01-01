@@ -1179,6 +1179,7 @@ function radiographDetails(d) {
     ['DICOM-Bildtyp',d.dicom.classLabel],['Bildmatrix',d.dicom.width + ' × ' + d.dicom.height + ' Pixel'],
     ['Bildebenen',String(d.dicom.frames)],['Gespeicherte Bittiefe',String(d.dicom.stored)],
     ['Berichtigungsgrund',d.correction],
+    ['Erneut geprüft am',d.identityReview?.at && timestamp(d.identityReview.at)],
     ['Nachweis zum erneuten Identitätsabgleich',d.identityReview?.reason],
   ]);
 }
@@ -1199,7 +1200,9 @@ async function radiographView(row) {
       button('Bild anzeigen','radiograph-open:' + row.id,'file','primary') + '</div>' :
       '<p class="panel-copy">Für diese Datei ist keine lokale Vorschau verfügbar. Das DICOM-Original lässt sich im geeigneten Bildsystem öffnen.</p>') +
     panel('Röntgenbefund',d.finding ? '<p class="panel-copy long-text">' + esc(d.finding) + '</p>' : empty('Noch kein Röntgenbefund dokumentiert.')) +
-    panel('Dokumentation und Originaldatei',imagingDateNotice(patient,d.date) + radiographIdentityNotice(dicom) + radiographDetails(d) +
+    panel('Dokumentation und Originaldatei',imagingDateNotice(patient,d.date) + radiographIdentityNotice(dicom) +
+      (dicom.birthReviewRequired && !state.recovery ? '<div class="panel-copy">' +
+        button('Identitätsabgleich dokumentieren','radiograph-identity:' + row.id,'shield') + '</div>' : '') + radiographDetails(d) +
       (d.context ? '<p class="panel-copy">' + imagingSourceVersion(d.context) + '</p>' : ''),
     button('Versionen anzeigen','history:' + row.id,'clock')) +
     (peers.length ? panel('Weitere Aufnahmen derselben Serie','<p class="panel-copy">' +
@@ -1389,6 +1392,22 @@ async function radiographFindingForm(id) {
       await api('/radiographs/' + id,'PUT',{action:'finding',version:row.version,
         finding:form.elements.finding.value,correction:form.elements.correction.value,...radiographIdentityValues(form,patient)});
       success('Röntgenbefund ergänzt.');
+      if (context.onOriginalView(form)) await render();
+    });
+}
+async function radiographIdentityForm(id) {
+  const context = imagingFormContext();
+  const row = await api('/records/' + id);
+  const [patient,dicom] = await Promise.all([api('/patients/' + row.patient),radiographHeaderFor(row)]);
+  if (!context.canOpen()) return;
+  if (!dicom.birthReviewRequired) throw new Error('Für diese Aufnahme ist derzeit kein Identitätsabgleich offen.');
+  modal('Identitätsabgleich dokumentieren',imagingPatient(patient) + radiographIdentityNotice(dicom) +
+    '<p>Halten Sie fest, mit welchen Unterlagen Sie die Aufnahme der Patientenakte zugeordnet haben.</p>' +
+    grid(radiographIdentityFields(dicom)),'Abgleich dokumentieren',async form => {
+      context.checkView();
+      if (!form.elements.confirmIdentityReview.checked) throw new Error('Bestätigen Sie den erneuten Identitätsabgleich.');
+      await api('/radiographs/' + id,'PUT',{action:'identity',version:row.version,...radiographIdentityValues(form,patient)});
+      success('Identitätsabgleich dokumentiert.');
       if (context.onOriginalView(form)) await render();
     });
 }
@@ -9093,6 +9112,7 @@ async function runAction(action, target) {
     case 'radiograph-series-add': await radiographForm(a,null,true); break;
     case 'radiograph-edit': await radiographForm(null,a); break;
     case 'radiograph-finding': await radiographFindingForm(a); break;
+    case 'radiograph-identity': await radiographIdentityForm(a); break;
     case 'radiograph-open': {
       const placeholder = target.closest('[data-radiograph-placeholder]');
       await import('./radiograph-viewer.js');

@@ -2624,7 +2624,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   async function prepareDiagnosisSource(patient,input,previous) {
     if (input == null || (previous?.id === input.id && previous.version === input.version)) return null;
     const source = currentDiagnosisSource(patient,input);
-    return source.kind === 'radiograph' ? radiographReview(source) : null;
+    return source.kind === 'radiograph' ? radiographBirthEvidence(source) : null;
   }
   function diagnosisSource(patient,input,previous,review) {
     if (input == null) return null;
@@ -2769,14 +2769,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(asset?.content.length === row.data.size && sha(asset.content) === asset.digest,'Die gespeicherte DICOM-Datei ist beschädigt.',503);
     return asset.content;
   }
+  async function radiographBirthEvidence(row,cache=new Map()) {
+    const saved = row.data.dicom;
+    const key = row.patient + '\0' + saved.series;
+    if (!cache.has(key)) cache.set(key,(async () => {
+      const stored = readDicomSeriesIdentity(saved.series);
+      const inspection = stored ? null : await inspectArchivedDicomSeries(saved,row.patient);
+      return {birthSignature:stored ? JSON.parse(stored.signatures).birth : inspection?.signatures.birth};
+    })());
+    return cache.get(key);
+  }
   async function radiographReview(row) {
     const saved = row.data.dicom;
-    const stored = readDicomSeriesIdentity(saved.series);
     const needsDate = !Object.hasOwn(saved,'acquisitionInvalid') && !saved.acquisition;
     const original = needsDate ? await validateDicom(radiographOriginal(row)) : null;
-    const inspection = stored ? null : await inspectArchivedDicomSeries(saved,row.patient);
-    const birthSignature = stored ? JSON.parse(stored.signatures).birth : inspection?.signatures.birth;
-    return {dicom:needsDate ? original.info : saved,birthSignature};
+    const evidence = await radiographBirthEvidence(row);
+    return {dicom:needsDate ? original.info : saved,...evidence};
   }
   function radiographBirthConflict(row,patient,{birthSignature}) {
     const stored = readDicomSeriesIdentity(row.data.dicom.series);
@@ -2999,19 +3007,29 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const input = await requestBody(req);
     const initial = radiographRecord(account,match[1]);
     check(initial.version === input.version,'Der Röntgeneintrag wurde zwischenzeitlich geändert.',409);
-    const correction = field(input.correction,'Grund der Berichtigung oder Befundergänzung',1500,true);
-    const review = await radiographReview(initial);
-    const {dicom} = review;
+    const identityOnly = input.action === 'identity';
     const findingOnly = input.action === 'finding';
+    check(input.action === undefined || identityOnly || findingOnly,'Diese Aktion zur Röntgenaufnahme ist ungültig.');
+    if (identityOnly) check(Object.keys(input).every(key =>
+      ['action','version','identityConfirmedBirth','identityReason'].includes(key)),
+      'Für den eigenständigen Identitätsabgleich verwenden Sie nur die Bestätigung und ihren Nachweis.');
     if (findingOnly) check(Object.keys(input).every(key =>
       ['action','version','finding','correction','identityConfirmedBirth','identityReason'].includes(key)),
       'Für einen Befundnachtrag verwenden Sie nur Befund, Begründung und Identitätsabgleich.');
+    const correction = identityOnly ? null : field(input.correction,'Grund der Berichtigung oder Befundergänzung',1500,true);
+    const review = identityOnly ? await radiographBirthEvidence(initial) : await radiographReview(initial);
     return transaction(db,() => {
       check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const row = radiographRecord(account,match[1]);
       check(row.version === input.version,'Der Röntgeneintrag wurde zwischenzeitlich geändert.',409);
       const patient = readPatient(row.patient);
       const identityReview = reviewRadiographIdentity(input,row,patient,review);
+      if (identityOnly) {
+        check(identityReview && identityReview !== row.data.identityReview,
+          'Für diese Aufnahme ist derzeit kein erneuter Identitätsabgleich erforderlich.',409);
+        return saveRecord(row.kind,row.patient,{...row.data,identityReview},account.id,row);
+      }
+      const {dicom} = review;
       const details = findingOnly ? {finding:field(input.finding,'Röntgenbefund',8000,true)} :
         radiographMetadata(input,patient,dicom,row.data);
       return saveRecord(row.kind,row.patient,{
@@ -3957,7 +3975,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   async function prepareLetterRadiographs(patient,sources,previous=[]) {
     check(Array.isArray(sources),'Die Aktenbezüge sind ungültig.');
     const reviews = new Map();
-    const series = new Map();
+    const cache = new Map();
     for (const source of sources) {
       const retained = previous.some(item => item.id === source?.id && item.version === source?.version);
       if (retained) continue;
@@ -3966,9 +3984,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(row?.patient === patient && letterSourceKinds.includes(row.kind),
         'Ein Aktenbezug gehört zu einer anderen Akte oder wurde nicht gefunden.');
       if (row.kind !== 'radiograph') continue;
-      const key = row.data.dicom.series || row.id;
-      if (!series.has(key)) series.set(key,await radiographReview(row));
-      reviews.set(id,{series:row.data.dicom.series,review:series.get(key)});
+      reviews.set(id,{series:row.data.dicom.series,review:await radiographBirthEvidence(row,cache)});
     }
     return reviews;
   }

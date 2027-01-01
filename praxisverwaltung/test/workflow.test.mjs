@@ -3182,7 +3182,20 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   await req(reviewEndpoint,{cookie:admin,method:'PUT',body:{...verifiedFinding,date:'2025-01-04'},status:400});
   await req(reviewEndpoint,{cookie:admin,method:'PUT',body:{...meta,version:corrected.version,correction:pendingFinding.correction,
     identityConfirmedBirth:correctedBirth,identityReason:verifiedFinding.identityReason},status:400});
-  const supplemented = (await req(reviewEndpoint,{cookie:admin,method:'PUT',body:verifiedFinding})).data;
+  const identity = {action:'identity',version:corrected.version,identityConfirmedBirth:correctedBirth,
+    identityReason:verifiedFinding.identityReason};
+  await req(reviewEndpoint,{cookie:office,method:'PUT',body:identity,status:403});
+  await req(reviewEndpoint,{cookie:admin,method:'PUT',body:{...identity,identityConfirmedBirth:'1991-01-05'},status:409});
+  await req(reviewEndpoint,{cookie:admin,method:'PUT',body:{...identity,identityReason:''},status:400});
+  await req(reviewEndpoint,{cookie:admin,method:'PUT',body:{...identity,finding:'Unzulässige Änderung'},status:400});
+  const identityReviewed = (await req(reviewEndpoint,{cookie:admin,method:'PUT',body:identity})).data;
+  assert.equal(identityReviewed.version,corrected.version+1);
+  const {identityReview,...unchanged} = identityReviewed.data;
+  assert.deepEqual(unchanged,corrected.data);
+  assert.equal(identityReview.birth,correctedBirth);
+  assert.equal(identityReview.reason,identity.identityReason);
+  await req(reviewEndpoint,{cookie:admin,method:'PUT',body:{...identity,version:identityReviewed.version},status:409});
+  const supplemented = (await req(reviewEndpoint,{cookie:admin,method:'PUT',body:{...pendingFinding,version:identityReviewed.version}})).data;
   assert.equal(supplemented.data.finding,pendingFinding.finding);
   assert.equal(supplemented.data.date,saved.data.date);
   assert.equal(supplemented.data.identityReview.birth,correctedBirth);
@@ -3198,6 +3211,8 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   await req(reviewEndpoint,{cookie:admin,method:'PUT',body:verifiedFinding,status:409});
   assert.deepEqual((await req(file,{cookie:admin})).data,original);
   const revisions = (await req('records/' + saved.id + '/history',{cookie:admin})).data;
+  assert.deepEqual(revisions.map(revision => revision.version),[supplemented.version,identityReviewed.version,corrected.version,saved.version]);
+  assert.deepEqual(revisions.find(revision => revision.version === identityReviewed.version).data,identityReviewed.data);
   assert.equal(revisions.at(-1).data.finding,saved.data.finding);
   assert.equal(revisions.at(-1).data.identityReview,undefined);
   const archive = unzipSync((await req('patients/' + first.id + '/archive',{cookie:admin})).data);

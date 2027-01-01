@@ -196,12 +196,15 @@ async function overview() {
   const backupAlert = d.backup && ['missing','unreadable','failure','stale','overdue'].includes(d.backup.state) ?
     panel('Datensicherung','<p class="panel-copy">' + esc(backupStatusLabel(d.backup.state)) + '</p>',
       link('Sicherungsstatus öffnen','settings','shield')) : '';
+  const auditAlert = d.auditArchive && ['waiting','stale','error','conflict'].includes(d.auditArchive.state) ?
+    panel('Archiv des Zugriffsprotokolls','<p class="panel-copy">' + esc(auditArchiveStatusLabel(d.auditArchive.state)) + '</p>',
+      link('Archivstatus öffnen','settings','shield')) : '';
   const current = new Date(d.date + 'T12:00:00').toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
   return '<section class="welcome"><div><div class="today">' + icon('calendar',16) + esc(current) + '</div><h1>Praxisübersicht</h1><p>' + esc(d.practice || 'Ihr Überblick über den heutigen Praxistag') + '</p></div><div class="actions">' +
     link('Besuchsliste öffnen','visits','people','welcome-secondary') +
     button('Patient aufnehmen','new-patient','people','welcome-secondary') + button('Termin anlegen','add:appointment','plus','primary') +
     (d.websiteCallbacks ? link('Rückrufanfragen · ' + d.websiteCallbacks,'website-callbacks','calendar','welcome-secondary') : '') + '</div></section>' +
-    backupAlert + (d.ipQuestionnairePending ? panel('Individualprophylaxe',
+    backupAlert + auditAlert + (d.ipQuestionnairePending ? panel('Individualprophylaxe',
       '<p class="panel-copy">' + esc(d.ipQuestionnairePending) + ' zur Prüfung eingegangene Antworten</p>',
       link('Prüfeingang öffnen','ip-questionnaire-inbox','file')) : '') +
     (d.pendingCaseCopies ? panel('Aktenkopien','<p class="panel-copy">Offene Anfragen (' + esc(d.pendingCaseCopies) + ')</p>',
@@ -8185,6 +8188,20 @@ function backupStatusPanel(backup) {
   ]) + (alert ? '<p class="panel-copy">Prüfen Sie den Sicherungsdienst und das Sicherungsmedium.</p>' : '') +
     (backup.state === 'disabled' ? '' : '<p class="panel-copy">Die Wiederherstellungsprobe wird separat mit dem privaten Schlüssel durchgeführt.</p>'));
 }
+function auditArchiveStatusLabel(state) {
+  return ({disabled:'Separates Archiv nicht eingerichtet',waiting:'Erste Statusmeldung steht aus',
+    ok:'Archivdienst aktiv',stale:'Archivdienst meldet keinen aktuellen Stand',
+    error:'Archivierung oder Statusprüfung fehlgeschlagen',conflict:'Praxisdatenbank und Archiv weichen voneinander ab'})[state];
+}
+function auditArchivePanel(report) {
+  return panel('Zugriffsprotokoll',detailList([
+    ['Archivstatus',auditArchiveStatusLabel(report.state)],
+    ['Letzte Statusmeldung',report.checkedAt ? timestamp(report.checkedAt) : ''],
+    ['Archivierte Einträge',report.archived === undefined ? '' : String(report.archived)],
+    ['Ausstehende Einträge',report.pending === undefined ? '' : String(report.pending)],
+  ]) + (report.state === 'conflict' ? '<p class="panel-copy">Lassen Sie Praxisdatenbank und Archiv prüfen. Bewahren Sie das vorhandene Archiv auf.</p>' : '') +
+    '<p class="panel-copy">Bis zu 200 aktuelle Zugriffe und Änderungen ansehen.</p>',button('Protokoll öffnen','audit','file'));
+}
 async function settings() {
   const accountPanel = panel('Mein Konto',detailList([['Name',state.account.name],['Anmeldename',state.account.login],['Rolle',roleNames[state.account.role]]]),button('Passwort ändern','password'));
   const mfaPanel = state.mfa?.available ? panel('Zwei-Faktor-Anmeldung',
@@ -8221,7 +8238,9 @@ async function settings() {
         'Auf Wunsch erhalten Sie einen allgemeinen Hinweis, wenn die Praxis eine Aufklärungsunterlage, einen Praxisbrief oder einen Kostenvoranschlag im Portal bereitstellt. Die Unterlage finden Sie nach der Anmeldung.','Hinweise zu Patientenunterlagen');
   }
   if (!admin()) return pageHead('Einstellungen','Verwalten Sie Ihr Benutzerkonto.') + accountPanel + mfaPanel;
-  const [accounts,profile,mail,backup] = await Promise.all([api('/accounts'),api('/profile'),api('/appointment-mail/summary'),api('/backup-status')]);
+  const [accounts,profile,mail,backup,auditArchive] = await Promise.all([
+    api('/accounts'),api('/profile'),api('/appointment-mail/summary'),api('/backup-status'),api('/audit-archive-status'),
+  ]);
   return pageHead('Einstellungen','Praxisanschrift, Benutzerkonten und Zugriffsprotokoll.') + accountPanel + mfaPanel +
     panel('Praxisprofil',detailList([['Praxisname',profile.name],['Anschrift',[profile.street,profile.city].filter(Boolean).join(', ')],['E-Mail',profile.email],
       ['Kontoinhaber',profile.accountHolder || (profile.iban ? profile.name : '')],['IBAN',profile.iban],['BIC',profile.bic],['Steuernummer',profile.tax]]),
@@ -8238,7 +8257,7 @@ async function settings() {
         ['Hinweise zu Zahlungsschreiben',mail.paymentCounts],['Hinweise zu Patientenunterlagen',mail.documentCounts]].map(([label,counts]) =>
         [label,String((counts.pending || 0)+(counts.sending || 0)),String(counts.sent || 0),String(counts.failed || 0)])),
     button('Erinnerungszeit ändern','reminder-policy','edit')) +
-    backupStatusPanel(backup) + panel('Zugriffsprotokoll','<p class="panel-copy">Bis zu 200 aktuelle Zugriffe und Änderungen ansehen.</p>',button('Protokoll öffnen','audit','file'));
+    backupStatusPanel(backup) + auditArchivePanel(auditArchive);
 }
 function mfaSetupScreen() {
   const copy = state.mfa.recovering ? 'Verbinden Sie eine neue Authenticator-App, um wieder auf Ihr Konto zuzugreifen.' :

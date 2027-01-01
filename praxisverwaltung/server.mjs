@@ -48,6 +48,7 @@ import { createAppointmentMail,mailAddress } from './appointment-mail.mjs';
 import { smtpForEnvironment } from './smtp.mjs';
 import { isRecoveryCopy,recoveryKey } from './backup.mjs';
 import { backupMonitor } from './backup-scheduler.mjs';
+import { readAuditArchiveStatus } from './audit-archive-worker.mjs';
 import { createMfa } from './mfa.mjs';
 import { draftLabOrder,applyLabOrderAction } from './lab-order.mjs';
 import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invoice.mjs';
@@ -166,7 +167,7 @@ async function requestBody(req) {
   return value;
 }
 
-export function createApp({ database = ':memory:', origin = 'http://localhost:3080', demo = false, adminPassword, setupToken, mail, mfa = {}, portalScanner, backupStatusFile } = {}) {
+export function createApp({ database = ':memory:', origin = 'http://localhost:3080', demo = false, adminPassword, setupToken, mail, mfa = {}, portalScanner, backupStatusFile, auditStatusFile } = {}) {
   const canonicalOrigin = new URL(origin);
   check(canonicalOrigin.origin === origin && ['http:','https:'].includes(canonicalOrigin.protocol), 'PRAXIS_ORIGIN muss eine vollständige Adresse ohne Pfad sein.');
   const db = openDatabase(database);
@@ -215,6 +216,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   const databaseMode = get("SELECT data FROM settings WHERE key='mode'")?.data;
   const expectedMode = demo ? 'demo' : 'test';
   const recovery = Boolean(get('SELECT 1 FROM settings WHERE key=?',recoveryKey));
+  async function auditArchiveStatus() {
+    const report = await readAuditArchiveStatus(recovery ? undefined : auditStatusFile);
+    if (report.state !== 'ok') return report;
+    const {latest} = get('SELECT coalesce(max(id),0) AS latest FROM audits');
+    return report.latestId > latest ? {...report,state:'conflict'} : {...report,pending:latest - report.latestId};
+  }
   const loopback = ['localhost','127.0.0.1','[::1]'].includes(canonicalOrigin.hostname);
   if (recovery && !loopback) {
     db.close();
@@ -1517,7 +1524,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         WHERE coalesce((SELECT action FROM case_copy_events e WHERE e.request=q.id ORDER BY e.version DESC LIMIT 1),'reopen')='reopen'`).total} : {}),
       openInvoices:balances.length, openAmount:balances.reduce((sum,balance) => sum + balance.open,0),
       patients:get('SELECT count(*) AS total FROM patients').total, names:Object.fromEntries(all('SELECT id,name FROM patients').map(p => [p.id,p.name])), practice:profile().name,
-      ...(account.role === 'admin' && backupStatusFile ? {backup:await backupMonitor(backupStatusFile)} : {}) };
+      ...(account.role === 'admin' && backupStatusFile ? {backup:await backupMonitor(backupStatusFile)} : {}),
+      ...(account.role === 'admin' && auditStatusFile && !recovery ? {auditArchive:await auditArchiveStatus()} : {}) };
   });
   route('GET', /^\/api\/patients$/, staffRoles, ({ account,url }) => {
     const value = patientSearchKey(field(url.searchParams.get('q'),'Suchbegriff',120));
@@ -5964,6 +5972,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
 
   route('GET', /^\/api\/profile$/, staffRoles, () => profile());
   route('GET', /^\/api\/backup-status$/, ['admin'], () => backupMonitor(backupStatusFile));
+  route('GET', /^\/api\/audit-archive-status$/, ['admin'], auditArchiveStatus);
   route('GET', /^\/api\/practice-website$/, ['admin'], () => readWebsite());
   route('PUT', /^\/api\/practice-website$/, ['admin'], async ({req,account}) => {
     const input = await requestBody(req);
@@ -7964,6 +7973,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const server = createApp({ database,
     origin,demo,adminPassword:process.env.PRAXIS_ADMIN_PASSWORD,setupToken:process.env.PRAXIS_SETUP_TOKEN,mail:{transport},portalScanner,
     backupStatusFile:recovering ? undefined : process.env.PRAXIS_BACKUP_STATUS_FILE,
+    auditStatusFile:recovering ? undefined : process.env.PRAXIS_AUDIT_STATUS_FILE,
     mfa:demo ? undefined : {key:process.env.PRAXIS_MFA_KEY,required:!recovering && process.env.PRAXIS_MFA_REQUIRED === '1'} });
   server.listen(port,host,() => console.log('Praxisverwaltung · ' + origin + (recovering ? ' · Wiederherstellungsprobe' : demo ? ' · Beispieldaten' : '')));
   process.on('SIGTERM', () => server.close());

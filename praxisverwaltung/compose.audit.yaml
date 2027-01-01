@@ -1,0 +1,38 @@
+services:
+  praxiszimmer:
+    depends_on:
+      audit-archive:
+        condition: service_started
+    environment:
+      PRAXIS_AUDIT_STATUS_FILE: /var/lib/praxis-audit-status/status.json
+    volumes:
+      - audit_status:/var/lib/praxis-audit-status:ro
+  audit-archive:
+    build:
+      context: .
+      dockerfile: audit-archive.Dockerfile
+    network_mode: none
+    environment:
+      PRAXIS_DB: /app/data/test.sqlite
+      PRAXIS_AUDIT_ARCHIVE: /archives/audit.sqlite
+      PRAXIS_AUDIT_STATUS_FILE: /var/lib/praxis-audit-status/status.json
+      PRAXIS_AUDIT_INTERVAL_SECONDS: "${PRAXIS_AUDIT_INTERVAL_SECONDS:-60}"
+    volumes:
+      - praxis_data:/app/data:ro
+      - audit_status:/var/lib/praxis-audit-status
+      - type: bind
+        source: "${PRAXIS_AUDIT_DESTINATION:?Absoluten Pfad zum Protokollarchiv setzen}"
+        target: /archives
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  audit_status:

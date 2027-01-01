@@ -63,6 +63,7 @@ import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invo
 import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
 import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsSourceLimit } from './sws-patient-import.mjs';
+import { swsParMeasurement } from './sws-par.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -2671,13 +2672,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const total = events.length;
     const findingsCount = events.filter(event => event.recordType === 'L002').length;
     const psiCount = events.filter(event => event.recordType === 'L006').length;
+    const parCount = events.filter(event => event.recordType === 'P001').length;
     const pages = Math.max(1,Math.ceil(total / swsHistoryPageSize));
     check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
     const offset = (page - 1) * swsHistoryPageSize;
-    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,supplements,...event}) =>
-      event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields),
-        ...(supplements ? {supplements:supplements.map(({recordType,fields,line}) => ({recordType,fields,line}))} : {})}),
-      page,pages,total,findingsCount,psiCount,servicesCount:total-findingsCount-psiCount,
+    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,supplements,parRecords,...event}) => {
+      if (event.recordType === 'P001') return {...event,planFields:fields,parRecords:parRecords.map(({recordType,fields,line}) =>
+        ({recordType,fields,line,measurement:swsParMeasurement(recordType,fields)}))};
+      return event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields),
+        ...(supplements ? {supplements:supplements.map(({recordType,fields,line}) => ({recordType,fields,line}))} : {})};
+    }),page,pages,total,findingsCount,psiCount,parCount,servicesCount:total-findingsCount-psiCount-parCount,
       from:events[0]?.date || '',to:events.at(-1)?.date || ''};
   };
   function checkSwsHistory(draft,page) {
@@ -2696,9 +2700,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const batches = all(`SELECT c.id,c.timestamp AS recorded,json_extract(c.data,'$.count') AS count,
       json_extract(c.data,'$.from') AS "from",json_extract(c.data,'$.to') AS "to",
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='L002') AS findingsCount,
-      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='L006') AS psiCount
+      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='L006') AS psiCount,
+      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='P001') AS parCount
       FROM current_records c WHERE c.patient=? AND c.kind='swshistory' ORDER BY c.timestamp DESC,c.id`,patient.id)
-      .map(batch => ({...batch,servicesCount:batch.count-batch.findingsCount-batch.psiCount}));
+      .map(batch => ({...batch,servicesCount:batch.count-batch.findingsCount-batch.psiCount-batch.parCount}));
     return {linked:Boolean(swsHistoryLink(patient.id)),batches};
   });
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/preview$/, ['admin'], async ({req,account,url,token,match}) => {
@@ -2718,13 +2723,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(history.every(event => (!current.details.birth || event.date >= current.details.birth) && event.date <= localDay()),
         'Mindestens ein Leistungs- oder Befunddatum liegt außerhalb der plausiblen Zeitspanne dieser Akte.');
       const occurrences = new Map();
+      const withSourceDigests = rows => rows.map(row => ({...row,rawDigest:sha(Buffer.from(row.raw,'base64'))}));
       const events = history.map(event => {
         const canonical = JSON.stringify(swsHistoryFingerprintInput(event,0));
         const occurrence = (occurrences.get(canonical) || 0) + 1;
         occurrences.set(canonical,occurrence);
         return {...event,occurrence,fingerprint:sha(JSON.stringify(swsHistoryFingerprintInput(event,occurrence))),
           rawDigest:sha(Buffer.from(event.raw,'base64')),
-          ...(event.supplements ? {supplements:event.supplements.map(extra => ({...extra,rawDigest:sha(Buffer.from(extra.raw,'base64'))}))} : {})};
+          ...(event.supplements ? {supplements:withSourceDigests(event.supplements)} : {}),
+          ...(event.parRecords ? {parRecords:withSourceDigests(event.parRecords)} : {})};
       }).sort((a,b) => a.date.localeCompare(b.date) || a.line - b.line);
       return {purpose:'history',patient:patient.id,events,fileDigest,stamp,format,hasClosingCounts,patientVersion:current.version};
     });
@@ -2772,7 +2779,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     if (requestedLine !== null) {
       check(/^\d+$/.test(requestedLine),'Die Zeilennummer ist ungültig.');
       const line = Number(requestedLine);
-      const index = row.data.events.findIndex(event => event.line === line || event.supplements?.some(extra => extra.line === line));
+      const index = row.data.events.findIndex(event => event.line === line ||
+        (event.supplements || event.parRecords)?.some(extra => extra.line === line));
       check(index >= 0,'Die Zeile gehört nicht zu diesem Verlauf.',404);
       pageNumber = Math.floor(index / swsHistoryPageSize) + 1;
     }
@@ -2839,6 +2847,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',patient.id,pageSize,(page-1)*pageSize)
       .map(({sextants,...event}) => ({...event,recordType:'L006',sextants:JSON.parse(sextants)}));
     audit(account.id,'sws.psi.read',patient.id);
+    return {events,total,page,pages};
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-par$/, clinicalRoles, ({account,match,url}) => {
+    const patient = readPatient(match[1]);
+    const page = Number(url.searchParams.get('page') ?? 1);
+    const from = ` FROM current_records c, json_each(c.data,'$.events') e
+      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType')='P001'`;
+    const {total} = get('SELECT count(*) AS total' + from,patient.id);
+    const pageSize = 30;
+    const pages = Math.max(1,Math.ceil(total/pageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    const events = all(`SELECT c.id,json_extract(e.value,'$.date') AS date,json_extract(e.value,'$.line') AS line,
+      json_extract(e.value,'$.planReference') AS planReference,json_array_length(e.value,'$.parRecords') AS recordCount` + from +
+      ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',patient.id,pageSize,(page-1)*pageSize);
+    audit(account.id,'sws.par.read',patient.id);
     return {events,total,page,pages};
   });
   route('POST', /^\/api\/patients$/, staffRoles, async ({ req,account }) => {

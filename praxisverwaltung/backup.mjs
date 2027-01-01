@@ -1,5 +1,6 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,swsServiceSupplementLimit,swsServiceSupplementTotalLimit} from './sws-patient-import.mjs';
+import {readSwsHistoryRecord,readSwsParRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+  swsParPerPlanLimit,swsParRecordLimit,swsServiceSupplementLimit,swsServiceSupplementTotalLimit} from './sws-patient-import.mjs';
 import {existsSync} from 'node:fs';
 import {chmod,link,lstat,mkdir,mkdtemp,open,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
@@ -108,6 +109,18 @@ function summary(db) {
   if (tables.has('sws_history_items')) {
     const index = db.prepare('SELECT patient,fingerprint FROM sws_history_items WHERE record=?');
     const invalid = 'Ein übernommener SWS-Behandlungsverlauf stimmt nicht mit seinem Importnachweis überein.';
+    function verifySourceRow(extra,line,sourceLines,format,read) {
+      assert(extra && Number.isSafeInteger(line) && extra.line === line && !sourceLines.has(line) &&
+        typeof extra.raw === 'string' && extra.raw.length <= 1368,invalid);
+      sourceLines.add(line);
+      const original = Buffer.from(extra.raw,'base64');
+      let decoded;
+      try { decoded = read(original,format); }
+      catch { throw new Error(invalid); }
+      assert(decoded.recordType === extra.recordType && JSON.stringify(decoded.fields) === JSON.stringify(extra.fields) &&
+        original.toString('base64') === extra.raw && createHash('sha256').update(original).digest('hex') === extra.rawDigest,invalid);
+      return decoded;
+    }
     let indexedTotal = 0;
     for (const {id,patient,data:raw,versions} of db.prepare(`SELECT r.id,r.patient,v.data,
       (SELECT count(*) FROM revisions history WHERE history.record=r.id) AS versions
@@ -121,6 +134,7 @@ function summary(db) {
       assert(indexed.length === data.count && indexed.every(row => row.patient === patient),invalid);
       const sourceLines = new Set();
       let supplementCount = 0;
+      let parRecordCount = 0;
       let priorDate = '';
       for (const event of data.events) {
         assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
@@ -136,23 +150,22 @@ function summary(db) {
           assert(supplementCount <= swsServiceSupplementTotalLimit,invalid);
           const uniqueTypes = new Set();
           projected.supplements = event.supplements.map((extra,index) => {
-            const line = event.line + index + 1;
-            assert(extra && Number.isSafeInteger(line) && extra.line === line && !sourceLines.has(line) &&
-              typeof extra.raw === 'string' && extra.raw.length <= 1368,invalid);
-            sourceLines.add(line);
-            const original = Buffer.from(extra.raw,'base64');
-            let decoded;
-            try { decoded = readSwsServiceSupplement(original,data.format); }
-            catch { throw new Error(invalid); }
-            assert(decoded.recordType === extra.recordType && JSON.stringify(decoded.fields) === JSON.stringify(extra.fields) &&
-              (decoded.recordType === 'L007' || !uniqueTypes.has(decoded.recordType)) && original.toString('base64') === extra.raw &&
-              createHash('sha256').update(original).digest('hex') === extra.rawDigest,invalid);
+            const decoded = verifySourceRow(extra,event.line + index + 1,sourceLines,data.format,readSwsServiceSupplement);
+            assert(decoded.recordType === 'L007' || !uniqueTypes.has(decoded.recordType),invalid);
             uniqueTypes.add(decoded.recordType);
             return decoded;
           });
         }
+        if (projected.recordType === 'P001') {
+          assert(Array.isArray(event.parRecords) && event.parRecords.length <= swsParPerPlanLimit,invalid);
+          parRecordCount += event.parRecords.length;
+          assert(parRecordCount <= swsParRecordLimit,invalid);
+          projected.parRecords = event.parRecords.map((extra,index) =>
+            verifySourceRow(extra,event.line + index + 1,sourceLines,data.format,readSwsParRecord));
+        } else assert(event.parRecords === undefined,invalid);
         assert(event.date >= priorDate && event.recordType === projected.recordType &&
-          Object.entries(projected).every(([key,value]) => key === 'supplements' || JSON.stringify(event[key]) === JSON.stringify(value)) &&
+          Object.entries(projected).every(([key,value]) => ['supplements','parRecords'].includes(key) ||
+            JSON.stringify(event[key]) === JSON.stringify(value)) &&
           bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&
           createHash('sha256').update(JSON.stringify(swsHistoryFingerprintInput(projected,event.occurrence))).digest('hex') === event.fingerprint &&

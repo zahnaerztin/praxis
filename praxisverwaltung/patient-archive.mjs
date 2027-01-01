@@ -4,6 +4,7 @@ import { Zip,ZipPassThrough } from 'fflate';
 import { check } from './domain.mjs';
 import { diagnosisSourceDate } from './diagnosis.mjs';
 import { swsServiceDetails } from './sws-patient-import.mjs';
+import { swsParMeasurement } from './sws-par.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
 import { kfo120Assessment } from './public/kfo-assessment.mjs';
@@ -199,6 +200,18 @@ const swsSupplementColumns = {
 function swsArchiveSupplement({recordType,line,fields}) {
   return {'Quellzeile':line,'Satzart':recordType,...Object.fromEntries(
     swsSupplementColumns[recordType].map((label,index) => [label,fields[index]]).filter(([,value]) => value))};
+}
+
+const swsParMillimetres = new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2});
+
+function swsArchiveParRecord({recordType,line,fields}) {
+  const measurement = swsParMeasurement(recordType,fields);
+  if (!measurement) return {'Quellzeile':line,'Satzart':recordType,'Originalfelder':fields};
+  const {label,date,method,site,unit,values} = measurement;
+  return {'Quellzeile':line,'Satzart':recordType,'Messgröße':label,'Befunddatum':date,'Untersuchungsart (Code)':method,
+    'Messstelle':site,'Messwerte nach Zahn':values.map(({tooth,value}) =>
+      tooth + ' · ' + swsParMillimetres.format(Number(value) / 100) + ' ' + unit + ' (Original ' + value + ')'),
+    'Originalfelder':fields};
 }
 
 const versionAnchor = (record,version) => 'eintrag-' + record + '-fassung-' + version;
@@ -448,6 +461,10 @@ function overview(archive,files) {
       'PSI aus Altsystem':data.events.filter(event => event.recordType === 'L006').map(event => ({
         'Befunddatum':event.date,'Originalwerte nach Sextant':event.sextants.map(({id,code}) =>
           id + ' · ' + (code === 'x' ? 'x (zahnlos)' : code || 'Ohne Angabe')),
+      })),
+      'PAR-Pläne aus Altsystem':data.events.filter(event => event.recordType === 'P001').map(event => ({
+        'Quellzeile':event.line,'Planreferenz im Altsystem':event.planReference,'Anlagedatum':event.date,
+        'Originalfelder des Planstamms':event.fields,'Zugehörige Originalzeilen':event.parRecords.map(swsArchiveParRecord),
       })),
       'Zeichensatz der Originalzeilen in Akte.json':data.format?.encoding,
       'Abschlusszählung':data.hasClosingCounts ? 'Vorhanden' : 'Im Export fehlt die Abschlusszählung',

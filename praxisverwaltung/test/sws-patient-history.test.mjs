@@ -13,7 +13,9 @@ import {createApp} from '../server.mjs';
 const header = ['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
   'X005 987654321^Testpraxis','X015 n^1^1000'];
 const bytes = lines => Buffer.from([...header,...lines,
-  'X006 0^0^0^0^1^0^' + lines.filter(line => line.startsWith('L001 ')).length + '^' + lines.filter(line => line.startsWith('L002 ')).length + '^0^0^0^0^0^0',''].join('\n'),'latin1');
+  'X006 ' + [0,0,0,0,1,0,lines.filter(line => line.startsWith('L001 ')).length,
+    lines.filter(line => line.startsWith('L002 ')).length,0,0,0,0,
+    lines.filter(line => line.startsWith('P001 ')).length,0].join('^'),''].join('\n'),'latin1');
 const patientFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980']);
 const service = i => {
   const code = i === 2 ? 'PMMaterial' : i === 3 ? 'PXUnbekannt' : 'KN01';
@@ -385,6 +387,78 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const storedGroup = groupedArchive.entries.find(entry => entry.id === groupedBatch.id).versions[0].data.events[0];
   assert.deepEqual(storedGroup.supplements.map(item => Buffer.from(item.raw,'base64').toString('latin1')),supplementLines);
   assert.ok(storedGroup.supplements.every(item => /^[a-f0-9]{64}$/.test(item.rawDigest)));
+  const measurementValues = ['0000','0125','    ','0450',...Array(27).fill('    '),'0600'].join('');
+  const parChildren = [
+    `P013 ${measurementValues}^03012020^1^1`,
+    `P013 ${measurementValues}^03012020^1^2`,
+    `P014 ${measurementValues}^03012020^1^1`,
+    `P014 ${measurementValues}^03012020^1^2`,
+    `P015 ${measurementValues}^03012020^1`,
+    `P016 ${measurementValues}^03012020^1`,
+    `P017 ${measurementValues}^03012020^1`,
+    `P015 ${measurementValues}`,
+    `P013 xxxx${measurementValues.slice(4)}^03012020^1^1`,
+    'P044 Fiktive Anmerkung',
+  ];
+  const parHeader = 'P001 PLAN-PAR^02012020^1^2^5';
+  const parFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
+    'P000 2','P001 FREMD^02012020^1^2^5','P044 Fremde Anmerkung',
+    'P000 1',parHeader,...parChildren]);
+  const parPreview = (await preview(parFile)).result;
+  assert.equal(parPreview.total,1);
+  const parEvent = parPreview.events[0];
+  assert.equal(parEvent.recordType,'P001');
+  assert.equal(parEvent.date,'2020-01-02');
+  assert.equal(parEvent.planReference,'PLAN-PAR');
+  assert.deepEqual(parEvent.parRecords.map(item => item.recordType),['P013','P013','P014','P014','P015','P016','P017','P015','P013','P044']);
+  assert.deepEqual(parEvent.parRecords.map(item => item.line),parChildren.map((_,index) => parEvent.line + index + 1));
+  const sites = ['Mesial-vestibulär','Mesial-lingual','Distal-vestibulär','Distal-lingual','Vestibulär','Lingual',''];
+  for (const [index,item] of parEvent.parRecords.slice(0,7).entries()) {
+    assert.equal(item.measurement.label,index === 6 ? 'Rezession' : 'Sondierungstiefe');
+    assert.equal(item.measurement.site,sites[index]);
+    assert.equal(item.measurement.unit,'mm');
+    assert.equal(item.measurement.date,'2020-01-03');
+    assert.equal(item.measurement.method,'1');
+    assert.deepEqual(item.measurement.values,[{tooth:'18',value:'0000'},{tooth:'17',value:'0125'},
+      {tooth:'15',value:'0450'},{tooth:'48',value:'0600'}]);
+    assert.equal(Object.hasOwn(item,'raw'),false);
+    assert.equal(Object.hasOwn(item,'rawDigest'),false);
+  }
+  assert.equal(parEvent.parRecords[7].measurement.date,'');
+  assert.equal(parEvent.parRecords[7].measurement.method,'');
+  assert.equal(Object.hasOwn(parEvent.parRecords[8],'measurement'),false);
+  assert.equal(parEvent.parRecords[8].fields[0],`xxxx${measurementValues.slice(4)}`);
+  assert.deepEqual(parEvent.parRecords[9].fields,['Fiktive Anmerkung']);
+  const parBatch = (await request(base,{cookie:admin,body:{draft:parPreview.id,token:parPreview.token,confirmed:true}})).result;
+  assert.equal(parBatch.created,1);
+  assert.deepEqual((await request(`${base}/${parBatch.id}`,{cookie:clinical})).result.events,[parEvent]);
+  for (const child of parEvent.parRecords) {
+    const referenced = (await request(`${base}/${parBatch.id}?line=${child.line}`,{cookie:clinical})).result;
+    assert.equal(referenced.events[0].line,parEvent.line);
+  }
+  const parPath = `patients/${patient}/sws-par?page=1`;
+  const parList = (await request(parPath,{cookie:clinical})).result;
+  assert.equal(parList.total,1);
+  assert.equal(parList.page,1);
+  assert.equal(parList.pages,1);
+  assert.deepEqual(parList.events,[{id:parBatch.id,line:parEvent.line,date:'2020-01-02',planReference:'PLAN-PAR',recordCount:10}]);
+  for (const cookie of [office,portal]) await request(parPath,{cookie,status:403});
+  assert.equal((await request(`patients/${otherPatient}/sws-par?page=1`,{cookie:clinical})).result.total,0);
+  await request(`patients/${patient}/sws-par?page=0`,{cookie:clinical,status:400});
+  const repeatPar = (await preview(parFile)).result;
+  assert.equal(repeatPar.total,0);
+  assert.equal(repeatPar.duplicates,1);
+  const afterParImport = new DatabaseSync(database,{readOnly:true});
+  try { assert.deepEqual(afterParImport.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
+  finally { afterParImport.close(); }
+  const parZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(parZip.status,200);
+  const parFiles = unzipSync(new Uint8Array(await parZip.arrayBuffer()));
+  const parArchive = JSON.parse(new TextDecoder().decode(parFiles['Akte.json']));
+  const storedPar = parArchive.entries.find(entry => entry.id === parBatch.id).versions[0].data.events[0];
+  assert.equal(Buffer.from(storedPar.raw,'base64').toString('latin1'),parHeader);
+  assert.deepEqual(storedPar.parRecords.map(item => Buffer.from(item.raw,'base64').toString('latin1')),parChildren);
+  assert.ok(storedPar.parRecords.every(item => /^[a-f0-9]{64}$/.test(item.rawDigest)));
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});
@@ -399,6 +473,14 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     const savedPsi = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(psiImported.id).data);
     assert.equal(Buffer.from(savedPsi.events[0].raw,'base64').toString('latin1'),psi);
   } finally { backup.close(); }
+  const damagedPar = join(directory,'par-damaged.sqlite');
+  await saveBackup(database,damagedPar);
+  const alteredPar = new DatabaseSync(damagedPar);
+  try {
+    alteredPar.exec('DROP TRIGGER revision_no_update');
+    alteredPar.prepare("UPDATE revisions SET data=json_set(data,'$.events[0].parRecords[0].fields[0]','verändert') WHERE record=?").run(parBatch.id);
+  } finally { alteredPar.close(); }
+  await assert.rejects(saveBackup(damagedPar,join(directory,'invalid-par.sqlite')),/Importnachweis/);
   for (const [suffix,path,value] of [['fields','fields[0]','verändert'],['raw','raw','TE9OTw==']]) {
     const damaged = join(directory,`group-${suffix}.sqlite`);
     await saveBackup(database,damaged);

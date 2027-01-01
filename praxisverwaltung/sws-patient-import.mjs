@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { check } from './domain.mjs';
 
 export const swsSourceLimit = 128 * 1024 * 1024;
+export const swsParRecordLimit = 2500;
+export const swsParPerPlanLimit = 250;
 export const swsServiceSupplementLimit = 64;
 export const swsServiceSupplementTotalLimit = 2500;
 const swsPatientLimit = 25_000;
@@ -42,6 +44,7 @@ function date(value) {
   const parsed = new Date(iso + 'T00:00:00Z');
   return value.slice(4) !== '0000' && Number.isFinite(+parsed) && parsed.toISOString().slice(0,10) === iso ? iso : '';
 }
+export {date as readSwsDate};
 function swsPayload(raw,separator,characterParameter = false) {
   const payload = Array.from(raw.subarray(4),byte => String.fromCharCode(byte)).join('');
   if (payload.startsWith(separator) && !(characterParameter && payload.length === 1)) return payload.slice(1);
@@ -53,10 +56,16 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'P001') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    const planDate = date(fields[1] || '');
+    check(fields[0]?.trim() && planDate,'Ein PAR-Plan enthält keine gültige Planidentifikation oder kein gültiges Aufnahmedatum.');
+    return {recordType,date:planDate,planReference:fields[0],fields};
+  }
   if (recordType === 'L006') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     check(fields.slice(7).every(field => field === ''), 'Ein PSI-Satz enthält überzählige Angaben.');
@@ -86,6 +95,14 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
 }
+export function readSwsParRecord(raw,{encoding,separator,escape}) {
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && /^P\d{3}$/.test(recordType) &&
+    recordType !== 'P000' && recordType !== 'P001' && ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische PAR-Zusatzsatz ist ungültig.');
+  return {recordType,fields:swsFields(swsPayload(raw,separator),separator,escape,encoding,false)};
+}
 export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
   check(raw instanceof Uint8Array && raw.length <= 1024 && ['L003','L004','L005','L007'].includes(recordType) &&
@@ -111,6 +128,14 @@ export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   return {recordType,fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.recordType === 'P001') {
+    const canonicalFields = fields => {
+      const result = fields.slice();
+      while (result.at(-1) === '') result.pop();
+      return result;
+    };
+    return ['P001',canonicalFields(event.fields),event.parRecords.map(({recordType,fields}) => [recordType,canonicalFields(fields)]),occurrence];
+  }
   if (event.supplements?.length) {
     const supplements = event.supplements.map(({recordType,fields}) => {
       const canonicalFields = fields.slice();
@@ -161,6 +186,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let patientCount=0, declaredPatientCount=null, keyFormat=null;
   let historySelected=false, historyScope=false, matchedSourceId=null;
   let serviceGroup=null, supplementCount=0;
+  let parScope=false, parSelected=false, parGroup=null, parRecordCount=0;
+  let parPlanCount=0, declaredParPlanCount=null;
   let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
@@ -185,9 +212,14 @@ function createSwsParser(name, billingNumber, historyMatch) {
       historySelected=false;
       historyScope=false;
     }
+    if (code[0]!=='P') {
+      parScope=false;
+      parSelected=false;
+      parGroup=null;
+    }
     if (code[0]!=='S' && code[0]!=='X') current=null;
     if (!['L001','L003','L004','L005','L007'].includes(code)) serviceGroup=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && ['L000','L001','L002','L003','L004','L005','L006','L007'].includes(code))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code[0] === 'P' || ['L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -220,8 +252,41 @@ function createSwsParser(name, billingNumber, historyMatch) {
         declaredServiceCount=Number(f[6]);
         check(/^\d{1,15}$/.test(f[7] || '') && Number.isSafeInteger(Number(f[7])), 'Der Befundzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
         declaredFindingCount=Number(f[7]);
+        check(/^\d{1,15}$/.test(f[12] || '') && Number.isSafeInteger(Number(f[12])), 'Der PAR-Planzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+        declaredParPlanCount=Number(f[12]);
       }
       ended=true; current=null;
+    } else if (code==='P000') {
+      parScope=false; parSelected=false; parGroup=null;
+      check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den PAR-Plandaten.');
+      const f=fields();
+      check(f.length===1 && f[0], 'Eine Patientenidentifikation für PAR-Plandaten fehlt oder ist mehrdeutig.');
+      const sourceId=sourcePatientKey(f[0],keyFormat);
+      parScope=true;
+      const matches=historyMatch(stamp,sourceId);
+      check(typeof matches === 'boolean', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
+      if (matches) {
+        check(matchedSourceId === null || matchedSourceId === sourceId, 'Der Behandlungsverlauf darf nur für eine Patientenidentifikation ausgewählt werden.');
+        matchedSourceId=sourceId;
+        parSelected=true;
+      }
+    } else if (code==='P001') {
+      check(parScope,'Ein PAR-Plan steht außerhalb eines zugeordneten Patientenblocks.');
+      parPlanCount++;
+      parGroup={event:null};
+      if (parSelected) {
+        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.',413);
+        parGroup.event={line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64'),parRecords:[]};
+        history.push(parGroup.event);
+      }
+    } else if (code[0]==='P') {
+      check(parScope && parGroup,'Ein PAR-Satz steht ohne zugeordneten PAR-Plan.');
+      if (parSelected) {
+        check(parGroup.event.parRecords.length < swsParPerPlanLimit,'Ein PAR-Plan enthält mehr als 250 Zusatzsätze.',413);
+        check(parRecordCount < swsParRecordLimit,'Der Behandlungsverlauf enthält mehr als 2.500 PAR-Zusatzsätze.',413);
+        parGroup.event.parRecords.push({...readSwsParRecord(raw,{encoding,separator,escape}),line,raw:Buffer.from(raw).toString('base64')});
+        parRecordCount++;
+      }
     } else if (code==='L000') {
       historySelected=false;
       check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Leistungsdaten.');
@@ -305,6 +370,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       'Der Leistungszähler im SWS-Abschlusssatz stimmt nicht mit den Leistungssätzen überein.');
     check(declaredFindingCount === null || declaredFindingCount === findingCount,
       'Der Befundzähler im SWS-Abschlusssatz stimmt nicht mit den Befundsätzen überein.');
+    check(declaredParPlanCount === null || declaredParPlanCount === parPlanCount,
+      'Der PAR-Planzähler im SWS-Abschlusssatz stimmt nicht mit den PAR-Plänen überein.');
     const filename = typeof name === 'string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
     check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
     check(Number(filename[1]) === stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');

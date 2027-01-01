@@ -511,21 +511,24 @@ async function swsHistoryPage(id,patient,selected) {
   const data = await api('/patients/' + encodeURIComponent(id) + '/sws-history');
   const toothFilter = selected?.startsWith('tooth-') ? selected.slice(6) : '';
   const psiFilter = selected === 'psi';
+  const parFilter = selected === 'par';
   const serviceFilter = selected === 'services';
-  const [selectedBatch,selectedLine] = toothFilter || psiFilter || serviceFilter ? ['',''] : (selected || '').split('~',2);
+  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter ? ['',''] : (selected || '').split('~',2);
   const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryCounts(batch) || '–'),esc(swsHistoryPeriod(batch.from,batch.to)),
     '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
   return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selectedBatch) +
-    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
+    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
     panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
       esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
       (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
       table(['Übernommen am','Einträge','Satzarten','Zeitraum',''],rows,'Noch kein historischer Verlauf übernommen.','Übernommene Verläufe') +
       '<div class="panel-copy actions">' + link('Historische Leistungen suchen','patient/' + id + '/sws-history/services','file') +
-      link('Historische PSI-Befunde ansehen','patient/' + id + '/sws-history/psi','file') + '</div>' +
+      link('Historische PSI-Befunde ansehen','patient/' + id + '/sws-history/psi','file') +
+      link('Historische PAR-Pläne ansehen','patient/' + id + '/sws-history/par','file') + '</div>' +
       '<div class="panel-copy" data-history-batch-result></div>') +
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
+    (parFilter ? panel('Historische PAR-Pläne','<div class="panel-copy" data-history-par-result aria-live="polite"></div>') : '') +
     (serviceFilter ? panel('Historische Leistungen suchen','<div class="panel-copy"><p>Filtern Sie nach vollständigem Leistungscode, Planidentifikation oder Rechnungsnummer aus dem Altsystem. Leere Felder zeigen alle Leistungen.</p>' +
       '<form data-history-service-form>' + grid(input('code','Leistungscode') + input('plan','Planidentifikation') + input('invoice','Rechnungsnummer im Altsystem')) +
       '<div class="actions"><button class="btn" type="submit">Leistungen suchen</button></div></form>' +
@@ -544,6 +547,7 @@ function swsHistoryCounts(data) {
   if (data.servicesCount != null) parts.push(data.servicesCount === 1 ? '1 Leistungssatz' : data.servicesCount + ' Leistungssätze');
   if (data.findingsCount != null) parts.push(data.findingsCount === 1 ? '1 01-Befund' : data.findingsCount + ' 01-Befunde');
   if (data.psiCount != null) parts.push(data.psiCount === 1 ? '1 PSI-Befund' : data.psiCount + ' PSI-Befunde');
+  if (data.parCount != null) parts.push(data.parCount === 1 ? '1 PAR-Plan' : data.parCount + ' PAR-Pläne');
   return parts.join(' · ');
 }
 // SWS 2.0, Abschnitt 0.2.1. Die Bedeutung gilt jeweils für das vollständige Symbol.
@@ -587,6 +591,37 @@ function swsHistoryPsiEvent(event) {
     '<div data-history-psi-chart-host data-sextants="' + esc(JSON.stringify(sextants)) + '"></div>' +
     '<p data-history-psi-chart-detail>Wählen Sie einen Zahn, um den Originalwert seines Sextanten zu sehen.</p></details>';
 }
+function swsParMillimeters(value) {
+  return /^\d{4}$/.test(value) ? String(Number(value.slice(0,2))) + ',' + value.slice(2) + ' mm' : '–';
+}
+function swsHistoryParEvent(event) {
+  const planLabels = ['Planidentifikation','Aufnahme- oder Anlagedatum','Planstatus (Code)','Währung (Code)',
+    'Kassen- oder Privatkennzeichen','Planbezug bei Therapieergänzung','Datum des zugehörigen Plans','Fallkennzeichen',
+    'Behandlerkennung','PA-Punktwert (Hunderttausendstel)','Gutachterliche Befürwortung (Code)','Datum der Begutachtung',
+    'Kennzeichnung der Röntgendiagnostik'];
+  const originalFields = (fields,labels = []) => table(['Feld','Originalwert'],fields.map((field,index) => [
+    esc(String(index + 1).padStart(2,'0') + (labels[index] ? ' · ' + labels[index] : '')),
+    '<span class="long-text">' + esc(field || '–') + '</span>',
+  ]),'Keine Feldangaben vorhanden.','Originalfelder');
+  const records = (event.parRecords || []).map(record => {
+    const measurement = record.measurement;
+    const values = measurement?.values || [];
+    const measurementDetails = measurement ? detailList([
+      ['Messreihe',measurement.label],['Befunddatum',measurement.date ? displayDate(measurement.date) : 'Ohne Angabe'],
+      ['Befundart im Export',measurement.method || 'Ohne Angabe'],['Messpunktlage',measurement.site || 'Ohne Angabe'],
+    ]) + (values.length ? '<div data-history-par-chart-host data-values="' + esc(JSON.stringify(values)) + '"></div>' +
+      '<p data-history-par-chart-detail>Wählen Sie einen markierten Zahn, um seinen Originalwert zu sehen.</p>' : '') +
+      table(['Zahn','Originalwert','Messwert'],values.map(item => [esc(item.tooth),esc(item.value),esc(swsParMillimeters(item.value))]),
+        'In dieser Messreihe sind keine Einzelwerte angegeben.','Messwerte dieser Originalzeile') : '';
+    return '<details class="qm-review" data-history-entry="' + esc(record.line) + '" data-history-par-record><summary>' +
+      esc(record.recordType + (measurement?.label ? ' · ' + measurement.label : '') + ' · Zeile ' + record.line) + '</summary>' +
+      measurementDetails + originalFields(record.fields) + '</details>';
+  }).join('');
+  return '<details class="qm-review" data-history-entry="' + esc(event.line) + '" data-history-par><summary>' +
+    esc(displayDate(event.date) + ' · Archivierter PAR-Plan · ' + event.planReference + ' · Zeile ' + event.line) + '</summary>' +
+    detailList([['Planidentifikation im Altsystem',event.planReference],['Plandatum',displayDate(event.date)]]) +
+    '<details><summary>Originalfelder des Plans</summary>' + originalFields(event.planFields,planLabels) + '</details>' + records + '</details>';
+}
 function swsHistoryEvents(events) {
   if (!events?.length) return empty('Keine Einträge vorhanden.');
   const value = item => Array.isArray(item) ? item.join(', ') : item;
@@ -604,6 +639,7 @@ function swsHistoryEvents(events) {
   const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
     '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
+    if (event.recordType === 'P001') return swsHistoryParEvent(event);
     if (event.recordType === 'L006') return swsHistoryPsiEvent(event);
     if (event.recordType === 'L002') {
       const findings = Array.isArray(event.findings) ? event.findings : [];
@@ -731,6 +767,19 @@ function setupSwsHistory(screen) {
       '<button class="btn" type="button" data-history-psi-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
       '<button class="btn" type="button" data-history-psi-page="' + (data.page + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
+  async function loadPar(page) {
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-par?' + new URLSearchParams({page:String(page)}));
+    if (!screen.isConnected) return;
+    const target = screen.querySelector('[data-history-par-result]');
+    target.innerHTML = '<p>' + esc(data.total) + ' historische PAR-Pläne aus der Systemwechseldatei.</p>' +
+      table(['Plandatum','Planidentifikation','Originalzeilen',''],data.events.map(item => [
+        esc(displayDate(item.date)),esc(item.planReference),esc(item.recordCount),
+        link('Plan öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file'),
+      ]),'Keine historischen PAR-Pläne vorhanden.','Historische PAR-Pläne') +
+      '<nav aria-label="Seiten der historischen PAR-Pläne"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
+      '<button class="btn" type="button" data-history-par-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-history-par-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+  }
   async function loadServices(page) {
     const query = new URLSearchParams({...serviceFilters,page:String(page)});
     const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-services?' + query);
@@ -776,6 +825,8 @@ function setupSwsHistory(screen) {
     });
   }
   screen.addEventListener('click',event => {
+    const parPage = event.target.closest('[data-history-par-page]');
+    if (parPage) return run(() => loadPar(Number(parPage.dataset.historyParPage)));
     const servicePage = event.target.closest('[data-history-service-page]');
     if (servicePage) return run(() => loadServices(Number(servicePage.dataset.historyServicePage)));
     const psiPage = event.target.closest('[data-history-psi-page]');
@@ -807,11 +858,26 @@ function setupSwsHistory(screen) {
   });
   if (screen.dataset.toothFilter) run(() => loadTooth(1));
   else if (screen.dataset.psiFilter) run(() => loadPsi(1));
+  else if (screen.dataset.parFilter) run(() => loadPar(1));
   else if (screen.dataset.serviceFilter) run(() => loadServices(1));
   else if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1,screen.dataset.selectedLine));
 }
 root.addEventListener('toggle',event => {
   const details = event.target;
+  if (details.matches?.('[data-history-par-record]')) {
+    const host = details.querySelector('[data-history-par-chart-host]');
+    if (!host) return;
+    if (!details.open) { host.replaceChildren(); return; }
+    if (host.firstElementChild) return;
+    const values = JSON.parse(host.dataset.values);
+    const marks = new Map(values.map(({tooth}) => [tooth,{accent:'documented',detail:'Messwert in dieser Originalzeile'}]));
+    const chart = document.createElement('dental-chart');
+    chart.dataset.historyParChart = '';
+    chart.dataset.values = host.dataset.values;
+    chart.dataset.chartStates = JSON.stringify([...marks]);
+    host.append(chart);
+    return;
+  }
   if (details.matches?.('[data-history-psi]')) {
     const host = details.querySelector('[data-history-psi-chart-host]');
     if (!details.open) { host.replaceChildren(); return; }
@@ -5650,6 +5716,7 @@ function parListing(rows,patient,gkvCase) {
       esc(row.data.teeth.reduce((n,tooth) => n + Object.keys(tooth.sites || {}).length,0)),recordLink(row)]),
     'Für diese Akte sind noch keine Parodontalwerte erfasst.'),
   '<div class="actions">' + (rows.length >= 2 ? link('PAR-Verlauf vergleichen','par-trend/' + patient,'file') : '') +
+    (clinical() ? link('Historische PAR-Pläne ansehen','patient/' + patient + '/sws-history/par','file') : '') +
     (state.recovery ? '' : button('Parodontalstatus erfassen','par-new:' + patient + (gkvCase ? ':' + gkvCase : ''),'plus','primary')) + '</div>');
 }
 function uptApprovalListing(rows,patient) {
@@ -12392,6 +12459,15 @@ document.addEventListener('click',e => {
 root.addEventListener('tooth-pick',event => {
   const observation = event.target.closest('[data-par-observation]');
   const {tooth,site} = event.detail;
+  const historyParChart = event.target.closest('[data-history-par-chart]');
+  if (historyParChart) {
+    historyParChart.setState(historyParChart.states,tooth);
+    const value = JSON.parse(historyParChart.dataset.values).find(item => item.tooth === tooth);
+    historyParChart.closest('[data-history-par-record]').querySelector('[data-history-par-chart-detail]').textContent = value ?
+      'Zahn ' + tooth + ' · Originalwert ' + value.value + ' · ' + swsParMillimeters(value.value) :
+      'Für Zahn ' + tooth + ' ist in dieser Zeile kein Messwert angegeben.';
+    return;
+  }
   const historyPsiChart = event.target.closest('[data-history-psi-chart]');
   if (historyPsiChart) {
     historyPsiChart.setState(historyPsiChart.states,tooth);

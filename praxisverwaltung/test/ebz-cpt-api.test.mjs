@@ -90,7 +90,11 @@ test('CPT test notices stay separate from PAR and UPT and retain their origin an
   await call(cptPath,{...cptInput,originId:first.id},409);
   await call(cptPath,{...cptInput,aitCompleted:false},400);
   await call(cptPath,{...cptInput,referral:'1',referralDocuments:false},400);
-  const notice = await call(cptPath,cptInput);
+  const [notice,repeat] = await Promise.all([
+    call(cptPath,cptInput),call(cptPath,{...cptInput,teeth:[...cptInput.teeth].reverse()}),
+  ]);
+  assert.equal(repeat.id,notice.id);
+  assert.deepEqual([notice.existing,repeat.existing].sort(),[false,true]);
   assert.match(notice.orderNumber,/^0300000012701PA[A-Za-z0-9]{15}$/);
   assert.notEqual(notice.orderNumber,amended.orderNumber);
   const xml = await call('ebz/' + notice.id + '/download');

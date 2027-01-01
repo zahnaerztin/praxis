@@ -24,7 +24,7 @@ export function buildEbzTestCpt({source,patient,practice,input,original,previous
     const finding = source.data.teeth.find(entry => entry.tooth === tooth && entry.status === 'Zahn');
     check(finding,'CPT benötigt einen in der Befundevaluation erfassten natürlichen Zahn.');
     return {tooth,code:one(row.code,['CPTa','CPTb'],'CPT-Leistung')};
-  });
+  }).sort((a,b) => a.tooth.localeCompare(b.tooth));
   check(new Set(teeth.map(row => row.tooth)).size === teeth.length,'Jeder Zahn darf nur einmal in der CPT-Testmitteilung stehen.');
   const number = original.orderNumber || '';
   const parties = original.parties || null;

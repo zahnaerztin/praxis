@@ -235,6 +235,18 @@ function overview(archive,files) {
     return valueHtml({...fields,event:details},'followup') + '<dl><dt>Terminbezug</dt><dd>' +
       revisionReference(appointment,appointmentVersion,'Zugeordnete Terminfassung ' + appointmentVersion) + '</dd></dl>';
   }
+  function visitAnamnesisFields(requests) {
+    return '<ol>' + requests.map(({appointment,appointment_version,record,linked_version,linked_appointment_version,...fields}) => {
+      const requested = appointment && appointment_version ? '<dt>Terminfassung bei Anforderung</dt><dd>' +
+        revisionReference(appointment,appointment_version,'Terminfassung ' + appointment_version) + '</dd>' : '';
+      const linkedForm = record && linked_version ? '<dt>Zugeordnete Anamnesefassung</dt><dd>' +
+        revisionReference(record,linked_version,'Anamnesefassung ' + linked_version) + '</dd>' : '';
+      const linkedAppointment = record && appointment ? '<dt>Terminfassung bei Zuordnung</dt><dd>' +
+        (linked_appointment_version ? revisionReference(appointment,linked_appointment_version,
+          'Terminfassung ' + linked_appointment_version) : 'Nicht dokumentiert') + '</dd>' : '';
+      return '<li>' + valueHtml(fields) + '<dl>' + requested + linkedForm + linkedAppointment + '</dl></li>';
+    }).join('') + '</ol>';
+  }
   function intakeFields(data,kind) {
     const {attachment,attachmentVersion,sourceIntake,sourceIntakeVersion,...fields} = data;
     const incoming = kind === 'incomingdocument';
@@ -313,7 +325,8 @@ function overview(archive,files) {
       (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + versions + '</article>';
   }).join('');
   const metadata = Object.entries(additional).filter(([key]) => archive[key]?.length).map(([key,label]) =>
-    '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' + valueHtml(archive[key]) + '</details>').join('');
+    '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' +
+    (key === 'visitAnamnesisRequests' ? visitAnamnesisFields(archive[key]) : valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +
     'h2{margin-top:2rem}article{border-top:1px solid #bac9cc;padding:.6rem 0}details{padding:.35rem 0}summary{cursor:pointer}' +

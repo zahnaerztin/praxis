@@ -171,5 +171,13 @@ test('KFO completion and abandonment notices follow the effective approved chain
     const corrected = await call(path,input);
     assert.notEqual(corrected.id,created.id);
     assert.notEqual(corrected.orderNumber,created.orderNumber);
+    await call('ebz/replies',answer(corrected.orderNumber,'2031-01-03','2'),422);
+    const correctionDispatch = await call('ebz/' + corrected.id + '/test-dispatches',{date:'2031-01-03',synthetic:true,
+      messageId:'ending-corrected-' + kind + '@praxis.invalid',reference:'Fiktive korrigierte Übergabe'});
+    assert.equal((await call('ebz/replies',answer(corrected.orderNumber,'2031-01-03','2'))).entry,corrected.id);
+    const correctedDetail = await call('ebz/' + corrected.id);
+    assert.equal(correctedDetail.kfoEnding.status,'Fehlende Versicherung');
+    assert.equal(correctedDetail.replies[0].message.dispatchId,correctionDispatch.id);
+    assert.equal((await call('kfo/plans/' + changed.id)).endingEligible,null);
   }
 });

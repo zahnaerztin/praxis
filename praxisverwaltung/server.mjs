@@ -9485,15 +9485,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return all(kfoEndingLinks + ' WHERE n.original_export=? ORDER BY e.rowid DESC',originalId).map(row => {
       const current = ebzCaseTestHistory(row.basis_plan,'MIT').find(entry => entry.id === row.notice);
       const revoked = !current.dispatch && get('SELECT 1 FROM ebz_test_dispatches WHERE export=? AND revoked_at IS NOT NULL',row.notice);
-      const status = current.technical_rejection ? 'Technisch zurückgewiesen' : current.dispatch ? 'Testübergabe dokumentiert' :
-        revoked ? 'Testübergabe aufgehoben' : 'Entwurf';
+      const status = current.answer?.outcome === 'Fehlende Versicherung' ? 'Fehlende Versicherung' :
+        current.technical_rejection ? 'Technisch zurückgewiesen' : current.dispatch ? 'Testübergabe dokumentiert' :
+          revoked ? 'Testübergabe aufgehoben' : 'Entwurf';
       return {id:row.notice,orderNumber:row.order_number,kind:row.kind,eventDate:row.event_date,status,originalId:row.original_export,
         originalOrderNumber:row.original_order_number,basisId:row.basis_export,basisOrderNumber:row.basis_order_number,
         reasons:JSON.parse(row.reasons),explanation:row.explanation,dispatchDate:current.dispatch_date,
         technicalRejection:Boolean(current.technical_rejection)};
     });
   }
-  const kfoEndingHandedOff = history => history.some(entry => entry.status === 'Testübergabe dokumentiert');
+  const kfoEndingHandedOff = history => history.some(entry => ['Testübergabe dokumentiert','Fehlende Versicherung'].includes(entry.status));
   function kfoPlanAccess(account,id) {
     const row = recordAccess(account,id);
     check(row.kind === 'kfoplan','KFO-Behandlungsplan nicht gefunden.',404);
@@ -10826,11 +10827,19 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db, () => {
       const existing = get('SELECT id,export FROM ebz_test_replies WHERE digest=?',digest);
       if (existing) return {id:existing.id,entry:existing.export,existing:true};
-      const {request,dispatch} = resolveEbzTestReply(message);
+      const {request,dispatch:matchedDispatch} = resolveEbzTestReply(message);
+      let dispatch = matchedDispatch;
       check(!withdrawnTherapyExport(request.id),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       const originalHeader = readEbzTestExportHeader(request.xml);
       if (originalHeader.type === 'MIT' && get('SELECT 1 FROM ebz_kfo_endings WHERE notice=?',request.id)) {
-        check(message.type === 'FEH','Für diese KFO-Testmitteilung ist keine fachliche Kassenantwort vorgesehen.',422);
+        if (message.type === 'ANW') {
+          check(message.code === '10' && message.decision === '2',
+            'Zu dieser KFO-Testmitteilung ist als Kassenantwort nur fehlender Versicherungsschutz vorgesehen.',422);
+          dispatch = get(`SELECT id,simulated_date FROM ebz_test_dispatches WHERE export=? AND revoked_at IS NULL
+            ORDER BY simulated_date DESC,rowid DESC LIMIT 1`,request.id);
+          check(dispatch && dispatch.simulated_date <= message.decided,
+            'Für die Kassenantwort fehlt eine zeitlich passende Testübergabe der KFO-Mitteilung.',422);
+        }
         check(dispatch,'Erfassen Sie zuerst die Testübergabe dieser KFO-Mitteilung mit passender KIM-Message-ID.',422);
       }
       if (message.type === 'ANW' && originalHeader.type === 'KFO' && message.code === '10') {

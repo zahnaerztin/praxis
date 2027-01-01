@@ -11400,11 +11400,14 @@ function updateInvoiceItem(item) {
   const bemaBasis = completion?.value === 'Teilleistung' ? partialBasis.value.trim() : number;
   const jawHint = type.value === 'BEMA' && /^98h\/[12]$/i.test(bemaBasis) ?
     'Geben Sie für BEMA 98h OK oder UK an. Je Kiefer ist insgesamt eine Position möglich.' : '';
+  const bema22Hint = type.value === 'BEMA' && completion && (number === '22' || /^(?:18[ab]|20(?:[ab]i?|c))$/i.test(bemaBasis)) ?
+    (number === '22' && completion.value !== 'Teilleistung' ? 'Wählen Sie für BEMA 22 den Leistungsstand Teilleistung. ' : '') +
+    'Geben Sie einen einzelnen FDI-Zahn und Anzahl 1 an. Jede Grundleistung ist je Zahn einmal ansetzbar.' : '';
   item.querySelector('.catalog-status').textContent = official ? official.description +
     (calculate ? ' · ' + official.points + ' Punkte' : ' · Betrag für die Bezugsleistung prüfen') + factorInfo +
     (minimum ? ' · Mindestens ' + minimum + ' Minuten je Leistung' : '') +
     (type.value === 'GOÄ analog' ? ' · Vergleichsleistung nach § 6 GOZ bei fehlender gleichwertiger GOZ-Leistung' : '') :
-    goae && number ? 'Die Nummer ist im GOÄ-Katalog für die Zahnmedizin nicht enthalten.' : jawHint;
+    goae && number ? 'Die Nummer ist im GOÄ-Katalog für die Zahnmedizin nicht enthalten.' : jawHint || bema22Hint;
 }
 function positionValues(fieldset) {
   const invoiceLine = fieldset.classList.contains('line-item');

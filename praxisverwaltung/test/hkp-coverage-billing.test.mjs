@@ -138,6 +138,34 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
   await updatePartial([{...partialItem,date:end}]);
   assert.equal((await releasePartial(200)).data.status,'Freigegeben');
 
+  await t.test('BEMA 22 cannot bill the same underlying position twice for one tooth',async () => {
+    const crowns = await setup({planDetails:{
+      teeth:[...planInput.teeth,{tooth:'17',finding:'ww',standard:'K',therapy:'K'}],
+      findings:[{number:'1.1',regions:'16 17',count:'2'}],
+      bema:[{number:'18b',count:'2'},{number:'20a',count:'2'}]}});
+    const crownNote = await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date:today,
+      title:'Abbruch nach Kronenpräparation',body:'Fiktiv',treatmentPlan:{id:crowns.plan.id,version:crowns.accepted.version}});
+    const crownReview = await team(crowns.path + '/partial-review',{...reviewInput,version:crowns.accepted.version,
+      payer:crowns.payer.id,payerVersion:crowns.approval.version,note:crownNote.id,noteVersion:crownNote.version});
+    const draft = await team(crowns.path + '/partial-invoice',{
+      version:crowns.accepted.version,reviewVersion:crownReview.version,confirmed:true});
+    let crownInvoice = await team('records/' + draft.id);
+    const unfinishedCrown = {...partialItem,date:end};
+    const finishedCrown = {...unfinishedCrown,code:'20a',partialBasis:'',completion:'Vollständig'};
+    const post = {...finishedCrown,code:'18b',description:'Stiftaufbau'};
+    const releaseCrowns = async (positions,status) => {
+      crownInvoice = await team('records/' + draft.id,{...crownInvoice.data,version:crownInvoice.version,items:positions},200,'PUT');
+      return team('invoices/' + draft.id + '/action',{version:crownInvoice.version,action:'Freigeben',
+        partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'},status);
+    };
+    assert.match((await releaseCrowns([unfinishedCrown,unfinishedCrown],409)).error,/20A für Zahn 16.*nur einmal/);
+    assert.match((await releaseCrowns([unfinishedCrown,finishedCrown],409)).error,/20A für Zahn 16.*nur einmal/);
+    assert.match((await releaseCrowns([unfinishedCrown,post,{...unfinishedCrown,partialBasis:'18b'}],409)).error,/18 für Zahn 16.*nur einmal/);
+    assert.match((await releaseCrowns([{...unfinishedCrown,quantity:'2'}],409)).error,/Anzahl 1/);
+    assert.match((await releaseCrowns([{...unfinishedCrown,tooth:'16 17'}],409)).error,/FDI-Zahnnummer/);
+    assert.equal((await releaseCrowns([unfinishedCrown,post,{...finishedCrown,tooth:'17'}],200)).data.status,'Freigegeben');
+  });
+
   await t.test('98h can be released at most once per jaw across BEMA partial and full positions',async () => {
     const denture = await setup({planDetails:{findings:[{number:'3.1',regions:'OK UK',count:'2'}],
       bema:[{number:'96a',count:'2'},{number:'98h/1',count:'2'},{number:'98h/2',count:'1'}]}});

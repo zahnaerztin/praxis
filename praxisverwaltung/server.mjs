@@ -1698,6 +1698,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ...(record.kind === 'scan' ? { download:'/api/scans/' + record.id + '/file' } : {}),
       ...(record.kind === 'radiograph' ? { download:'/api/radiographs/' + record.id + '/file' } : {}),
     }));
+    const instrumentBatchEvidence = caseInstrumentBatchEvidence(entries);
     const ebz = all(`SELECT e.id,e.plan,e.plan_version,e.created,e.simulated_date,e.order_number,e.schema_version,e.filename,e.message_type,
       EXISTS (SELECT 1 FROM ebz_hkp_extensions h WHERE h.notice=e.id) AS hkp_extension
       FROM ebz_exports e JOIN records r ON r.id=e.plan WHERE r.patient=? ORDER BY e.created,e.id`,patient.id)
@@ -1831,12 +1832,38 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,ebzKfoEndings,ebzKfoResumptions,pmbBases,pmbAmendments,parTransferReviews,hkpTransferReviews,swsParEbzFiles,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
-      consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,
+      consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
       estimateInvoices,estimateDocuments,fillingBenefits,fillingDocuments,fillingInvoices,labInvoices,publications,messageReads,messageWorkflow,visitAnamnesisRequests};
   }
+  function caseInstrumentBatchEvidence(entries) {
+    const batches = new Map();
+    for (const entry of entries) {
+      if (entry.kind !== 'instrumentuse') continue;
+      for (const {data:{batch}} of entry.versions) {
+        if (!batch?.id) continue;
+        if (!batches.has(batch.id)) batches.set(batch.id,new Set());
+        if (Number.isSafeInteger(batch.version) && batch.version > 0) batches.get(batch.id).add(batch.version);
+      }
+    }
+    return [...batches].flatMap(([id,versions]) => {
+      const batch = readRecord(id);
+      if (batch?.kind !== 'reprocessing') return [];
+      const releases = [...versions].sort((a,b) => a-b).flatMap(version => {
+        const {data} = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',id,version)) || {};
+        return data?.status === 'Freigegeben' && data.release?.version === version && data.release.at ?
+          [{version,date:data.release.at}] : [];
+      });
+      const {number,status,blockage} = batch.data;
+      const origin = blockage?.upstream ? readRecord(blockage.upstream) : null;
+      const current = {version:batch.version,status};
+      if (status === 'Gesperrt' && blockage) current.blockage = {date:blockage.at,reason:blockage.reason,
+        ...(origin?.kind === 'reprocessing' ? {origin:{id:origin.id,number:origin.data.number}} : {})};
+      return [{id,number,releases,current}];
+    });
+  }
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/export$/, clinicalRoles, ({ res,account,match }) => {
-    const data = patientCase(readPatient(match[1]));
+    const data = transaction(db,() => patientCase(readPatient(match[1])));
     audit(account.id,'patient.export',data.patient.id);
     res.setHeader('Content-Disposition','attachment; filename="akte-' + data.patient.number + '.json"');
     json(res,data);
@@ -4202,6 +4229,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (previous.kind === 'note' && previous.data.visitAppointment) {
         check(data.date === previous.data.date,'Der Behandlungstag des verknüpften Besuchs bleibt erhalten.');
         data.visitAppointment = previous.data.visitAppointment;
+      }
+      if (previous.kind === 'note' && data.date !== previous.data.date) {
+        check(!instrumentUses('note',previous.id).some(row => row.data.status === 'Dokumentiert'),
+          'Heben Sie zuerst die aktiven Instrumentenzuordnungen mit einem Berichtigungsgrund auf, bevor Sie den Behandlungstag ändern.',409);
       }
       if (previous.kind === 'note') prepareTreatmentLinks(data,values,previous.patient,previous);
       if (previous.kind === 'tooth') {
@@ -9237,7 +9268,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/records\/([0-9a-f-]+)\/instrument-uses$/, clinicalRoles, ({account,match}) => {
     const note = instrumentTreatment(account,match[1]);
     audit(account.id,'instrumentuse.list',note.id);
-    return instrumentUses('note',note.id).map(row => ({...row,batchStatus:readRecord(row.data.batch.id)?.data.status}));
+    return instrumentUses('note',note.id).map(row => ({...row,batchStatus:readRecord(row.data.batch.id)?.data.status,
+      noteChanged:row.data.noteVersion !== note.version,dateChanged:row.data.date !== note.data.date,
+      currentNoteVersion:note.version,currentNoteDate:note.data.date}));
   });
   route('POST', /^\/api\/records\/([0-9a-f-]+)\/instrument-uses$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -9247,6 +9280,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const data = batch.data;
       check(note.version === input.version && data.release?.version === input.batchVersion,
         'Behandlungseintrag oder Freigabefassung wurden geändert.',409);
+      check(batch.version === input.batchStateVersion,
+        'Der Stand der Charge hat sich geändert. Prüfen Sie die Charge erneut.',409,'instrument_batch_changed');
       check(data.release && data.scope === 'Anwendung','Die Charge besitzt keine Freigabefassung zur Anwendung.',409);
       const usedAt = time(input.time,'Uhrzeit der tatsächlichen Anwendung');
       validateRecordedTime(note.data.date,usedAt);

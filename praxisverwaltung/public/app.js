@@ -3938,8 +3938,16 @@ async function instrumentUsePanel(note) {
   const uses = await api('/records/' + note.id + '/instrument-uses');
   return panel('Instrumentenanwendungen',table(['Anwendung','Charge','Packstück','Stand',''],uses.map(row => [
     esc(displayDate(row.data.date) + ' · ' + row.data.time),esc(row.data.batch.number),esc(row.data.package || '—'),
-    status(row.data.status) + (row.batchStatus === 'Gesperrt' ? '<small>Charge gesperrt</small>' : ''),
-    link('Zuordnung ansehen','record/' + row.id,'file'),
+    status(row.data.status) + (row.batchStatus === 'Gesperrt' ? '<small>Charge gesperrt</small>' : '') +
+      (row.noteChanged ? '<small>Behandlungsfassung seit Zuordnung geändert: ' + esc(row.data.noteVersion) +
+        ' → ' + esc(row.currentNoteVersion) + '</small>' : '') +
+      (row.dateChanged ? '<small>Anwendungstag ' + esc(displayDate(row.data.date)) +
+        ' weicht vom aktuellen Behandlungstag ' + esc(displayDate(row.currentNoteDate)) + ' ab.</small>' : ''),
+    link('Zuordnung ansehen','record/' + row.id,'file') +
+      button('Zugeordnete Behandlungsfassung ' + row.data.noteVersion + ' ansehen',
+        'history:' + note.id + ':' + row.data.noteVersion,'clock','quiet') +
+      button('Zugeordnete Chargenfreigabe ' + row.data.batch.version + ' ansehen',
+        'history:' + row.data.batch.id + ':' + row.data.batch.version,'clock','quiet'),
   ]),'Keine Chargen mit diesem Behandlungseintrag verknüpft.'),
   !state.recovery ? button('Verwendete Charge zuordnen','instrument-use:' + note.id,'plus') : '');
 }
@@ -3953,28 +3961,68 @@ function instrumentUseRecord(row) {
       '<div class="panel-copy">' + link('Zum Chargenprotokoll','batch/' + data.batch.id,'file') + '</div>');
 }
 
-function instrumentUseForm(noteId) {
-  modal('Verwendete Charge zuordnen',input('number','Chargennummer vom Protokoll oder Packstück','','text',true),'Charge prüfen',async form => {
+function instrumentUseForm(noteId,context=clinicalRecordFormContext(),draft={}) {
+  modal('Verwendete Charge zuordnen',input('number','Chargennummer vom Protokoll oder Packstück',draft.number || '','text',true) +
+    (draft.number ? '<p>Prüfen Sie die Charge erneut. Die zuvor eingegebenen Angaben zur Anwendung bleiben erhalten.</p>' : ''),
+  'Charge prüfen',async form => {
+    context.checkView();
     const [note,batch] = await Promise.all([api('/records/' + noteId),
       api('/reprocessing/candidate?' + new URLSearchParams({number:form.elements.number.value.trim()}))]);
+    context.checkView();
+    if (!context.onOriginalView(form)) return;
+    const patient = await api('/patients/' + note.patient);
+    context.checkView();
+    if (!context.onOriginalView(form)) return;
     if (!batch.data.release || batch.data.scope !== 'Anwendung') throw new Error('Diese Charge hat keine dokumentierte Anwendungsfreigabe.');
-    return () => instrumentUseConfirm(note,batch);
+    return () => instrumentUseConfirm(note,batch,patient,context,{...draft,number:form.elements.number.value.trim()});
   });
 }
 
-function instrumentUseConfirm(note,batch) {
+function instrumentUseConfirm(note,batch,patient,context,draft={}) {
   const data = batch.data;
-  modal('Anwendung dokumentieren','<p>' + esc(data.number + ' · ' + data.load) + '</p><p>Behandlung am ' +
-    esc(displayDate(note.data.date)) + ' · Charge freigegeben am ' + esc(timestamp(data.release.at)) + '.</p>' +
+  modal('Anwendung dokumentieren',patientFormIdentity(patient) + detailList([
+    ['Behandlung',note.data.title],['Behandlungstag',displayDate(note.data.date)],
+    ['Behandlungsfassung',String(note.version)],['Charge',data.number],['Beladung',data.load],
+    ['Chargenfreigabe',timestamp(data.release.at)],['Freigabefassung',String(data.release.version)],
+    ['Aktueller Chargenstatus',data.status],['Gesichtete Statusfassung',String(batch.version)]]) +
     (data.status === 'Gesperrt' ? '<p>Diese Charge ist gesperrt. Es können nur tatsächliche Anwendungen vor der Sperre nachgetragen werden.</p>' : '') +
-    grid(input('time','Tatsächliche Anwendungsuhrzeit','','time',true) + (data.packages.length ?
-      select('package','Packstück',[['','Bitte auswählen'],...data.packages]) : '')) +
-    (data.status === 'Gesperrt' ? area('retrospective','Grund für den Nachtrag einer Anwendung vor der Sperre','') : '') +
+    grid(input('time','Tatsächliche Anwendungsuhrzeit',draft.time || '','time',true) + (data.packages.length ?
+      select('package','Packstück',[['','Bitte auswählen'],...data.packages],draft.package || '') : '')) +
+    (data.status === 'Gesperrt' ? area('retrospective','Grund für den Nachtrag einer Anwendung vor der Sperre',draft.retrospective || '') : '') +
+    '<p role="status" aria-live="polite" data-instrument-status hidden></p>' +
+    '<button type="button" class="btn quiet" data-instrument-recheck>Charge erneut prüfen</button>' +
     boolField('confirmed','Ich habe die tatsächlich verwendete Charge und das Packstück geprüft.'),'Anwendung speichern',async form => {
-    const changed = await api('/records/' + note.id + '/instrument-uses','POST',{...serialize(form),version:note.version,
-      batch:batch.id,batchVersion:data.release.version,confirmed:form.elements.confirmed.checked});
-    success('Instrumentenanwendung dokumentiert.');
-    go('record/' + changed.id);
+    context.checkView();
+    recheck.disabled = true;
+    try {
+      const changed = await api('/records/' + note.id + '/instrument-uses','POST',{...serialize(form),version:note.version,
+        batch:batch.id,batchVersion:data.release.version,batchStateVersion:batch.version,confirmed:form.elements.confirmed.checked});
+      success('Instrumentenanwendung dokumentiert.');
+      if (context.onOriginalView(form)) return () => go('record/' + changed.id);
+    } catch (error) {
+      if (error.code === 'instrument_batch_changed' && context.onOriginalView(form)) {
+        notice.hidden = false;
+        notice.textContent = 'Der Chargenstatus wurde geändert. Prüfen Sie die Charge erneut; Ihre Anwendungseingaben bleiben erhalten.';
+      }
+      throw error;
+    } finally {
+      recheck.disabled = false;
+      if (!notice.hidden && context.onOriginalView(form)) recheck.focus();
+    }
+  });
+  const form = dialog.querySelector('form');
+  const recheck = form.querySelector('[data-instrument-recheck]');
+  const notice = form.querySelector('[data-instrument-status]');
+  recheck.addEventListener('click',() => {
+    try {
+      context.checkView();
+      const values = serialize(form);
+      instrumentUseForm(note.id,context,{...draft,...values,number:data.number});
+      dialog.querySelector('form').elements.number.focus();
+    } catch (error) {
+      notice.hidden = false;
+      notice.textContent = error.message;
+    }
   });
 }
 

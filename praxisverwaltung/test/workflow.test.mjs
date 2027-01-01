@@ -3357,13 +3357,28 @@ test('reprocessing ties released batches to qualified staff, original protocols 
   const newNote = async p => (await req('records/note',{cookie:clinical,body:{patient:p.id,date:day,title:'Fiktive Behandlung',body:'Testbehandlung'}})).data;
   const note = await newNote(first);
   const otherNote = await newNote(other);
-  const useBody = {version:note.version,batch:finished.id,batchVersion:finished.data.release.version,time:'09:20',package:'P01',confirmed:true};
+  const useBody = {version:note.version,batch:finished.id,batchVersion:finished.data.release.version,batchStateVersion:finished.version,
+    time:'09:20',package:'P01',confirmed:true};
   const use = (record,body,status=200,cookie=clinical) => req('records/' + record.id + '/instrument-uses',{cookie,body,status});
   await use(note,{...useBody,batch:intermediate.id,batchVersion:intermediate.version},409);
   await use(note,{...useBody,time:'09:09'},409);
   await use(note,{...useBody,package:'P99'},409);
   const used = (await use(note,useBody)).data;
   await use(otherNote,{...useBody,package:'p01'},409);
+  const refusedDate = (await req('records/' + note.id,{cookie:clinical,method:'PUT',status:409,
+    body:{...note.data,date:'2025-01-02',version:note.version,correction:'Fiktive Datumskorrektur'}})).data;
+  assert.match(refusedDate.error,/Instrumentenzuordnung/);
+  const correctedNote = (await req('records/' + note.id,{cookie:clinical,method:'PUT',
+    body:{...note.data,body:'Fiktive Textergänzung',version:note.version,correction:'Fiktive Textkorrektur'}})).data;
+  const [linked] = (await req('records/' + note.id + '/instrument-uses',{cookie:clinical})).data;
+  assert.equal(linked.data.noteVersion,note.version);
+  assert.equal(linked.currentNoteVersion,correctedNote.version);
+  assert.equal(linked.noteChanged,true);
+  assert.equal(linked.dateChanged,false);
+  const archivePath = 'patients/' + first.id + '/export';
+  const priorArchive = (await req(archivePath,{cookie:clinical})).data;
+  assert.deepEqual(priorArchive.instrumentBatchEvidence,[{id:finished.id,number:finished.data.number,
+    releases:[{version:finished.version,date:finished.data.release.at}],current:{version:finished.version,status:'Freigegeben'}}]);
   const upstreamBlocked = (await action(intermediate,'block',{reason:'Fiktive Abweichung im Prozessnachweis'})).data;
   assert.equal(upstreamBlocked.data.status,'Gesperrt');
   const affected = (await req('reprocessing/' + finished.id,{cookie:clinical})).data;
@@ -3373,12 +3388,36 @@ test('reprocessing ties released batches to qualified staff, original protocols 
   const trace = (await req('reprocessing/' + intermediate.id,{cookie:clinical})).data;
   assert.equal(trace.downstream[0].id,finished.id);
   assert.equal(trace.uses[0].patient,first.id);
-  await use(otherNote,{...useBody,package:'P02',time:'09:30',retrospective:'Fiktiver Nachtrag'},409);
-  const retrospective = (await use(otherNote,{...useBody,package:'P02',retrospective:'Fiktive Anwendung vor der Sperre nachgetragen'})).data;
+  const staleState = (await use(otherNote,{...useBody,package:'P02',retrospective:'Fiktiver Nachtrag'},409)).data;
+  assert.equal(staleState.code,'instrument_batch_changed');
+  const updatedUse = {...useBody,batchStateVersion:affected.row.version,package:'P02'};
+  await use(otherNote,{...updatedUse,time:'09:30',retrospective:'Fiktiver Nachtrag'},409);
+  const retrospective = (await use(otherNote,{...updatedUse,retrospective:'Fiktive Anwendung vor der Sperre nachgetragen'})).data;
   assert.equal(retrospective.data.batch.version,finished.version);
+  const caseExport = (await req(archivePath,{cookie:clinical})).data;
+  assert.deepEqual(caseExport.instrumentBatchEvidence,[{id:finished.id,number:finished.data.number,
+    releases:[{version:finished.version,date:finished.data.release.at}],current:{version:affected.row.version,status:'Gesperrt',
+      blockage:{date:affected.row.data.blockage.at,reason:affected.row.data.blockage.reason,
+        origin:{id:intermediate.id,number:intermediate.data.number}}}}]);
+  assert.ok(!JSON.stringify(caseExport.instrumentBatchEvidence).includes(other.id));
+  assert.ok(!JSON.stringify(caseExport.instrumentBatchEvidence).includes('P02'));
+  assert.ok(!caseExport.entries.some(row => row.id === retrospective.id));
+  const zip = unzipSync((await req('patients/' + first.id + '/archive',{cookie:clinical})).data);
+  const archiveHtml = Buffer.from(zip['Akte.html']).toString();
+  assert.ok(archiveHtml.includes('href="#eintrag-' + note.id + '-fassung-' + note.version + '"'));
+  assert.ok(archiveHtml.includes('Fiktive Abweichung im Prozessnachweis'));
+  assert.ok(!archiveHtml.includes('Fiktive Anwendung vor der Sperre nachgetragen'));
+  await req(archivePath,{cookie:portal,status:403});
   const voided = (await req('instrument-uses/' + used.id + '/void',{cookie:clinical,body:{version:used.version,reason:'Fiktive Zuordnung berichtigt'}})).data;
   assert.equal(voided.data.status,'Aufgehoben');
-  const revised = (await req('patients/' + first.id + '/export',{cookie:clinical})).data.entries.find(row => row.id === used.id);
+  const changedDay = (await req('records/' + note.id,{cookie:clinical,method:'PUT',body:{...correctedNote.data,date:'2025-01-02',
+    version:correctedNote.version,correction:'Fiktive Datumskorrektur nach Aufhebung'}})).data;
+  const [historicalUse] = (await req('records/' + note.id + '/instrument-uses',{cookie:clinical})).data;
+  assert.equal(historicalUse.data.noteVersion,note.version);
+  assert.equal(historicalUse.data.date,day);
+  assert.equal(historicalUse.currentNoteDate,changedDay.data.date);
+  assert.equal(historicalUse.dateChanged,true);
+  const revised = (await req(archivePath,{cookie:clinical})).data.entries.find(row => row.id === used.id);
   assert.equal(revised.versions.length,2);
   assert.equal(revised.versions[0].data.noteVersion,note.version);
   await req('records/' + used.id,{cookie:portal,status:404});

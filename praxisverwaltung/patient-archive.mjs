@@ -131,6 +131,7 @@ const additional = {
   eebDocuments:'Elektronische Ersatzbescheinigungen im Test',eebCaseLinks:'Zuordnungen der eEB-Testbescheinigungen',
   eebReceivedDocuments:'Extern empfangene eEB-Nutzdaten',eebReceivedCaseLinks:'Fallzuordnung der empfangenen Ersatzbescheinigungen',
   consentEvents:'Aufklärungsentscheidungen',informationReceipts:'Empfangsbestätigungen zu Patientenunterlagen',
+  instrumentBatchEvidence:'Chargenstatus zu Instrumentenanwendungen',
   informationHandouts:'Festgeschriebene Patienten-PDFs',informationHandoffs:'Übergaben von Patientenunterlagen',
   psiInlineHandoffCorrections:'Berichtigte ältere PSI-Übergabevermerke',
   invoiceMovements:'Zahlungen und Rückzahlungen',invoiceCancellations:'Stornobelege',invoiceReplacements:'Ersatzrechnungen',
@@ -296,6 +297,7 @@ function kfoPlanFields(data,revisionReference) {
 
 function overview(archive,files) {
   const entries = new Map(archive.entries.map(entry => [entry.id,entry]));
+  const instrumentBatches = new Map((archive.instrumentBatchEvidence || []).map(item => [item.id,item]));
   function revisionReference(record,version,label) {
     return entries.get(record)?.versions.some(item => item.version === version) ?
       '<a href="#' + escape(versionAnchor(record,version)) + '">' + escape(label) + '</a>' :
@@ -319,6 +321,36 @@ function overview(archive,files) {
     const {id,version} = visitAppointment;
     return valueHtml(fields,'note') + '<dl><dt>Behandlungsbesuch</dt><dd>' +
       revisionReference(id,version,'Zugeordnete Terminfassung ' + version) + '</dd></dl>';
+  }
+  function instrumentUseFields(data) {
+    const {note,noteVersion,batch,...fields} = data;
+    const noteRef = note && Number.isSafeInteger(noteVersion) && noteVersion > 0 ?
+      revisionReference(note,noteVersion,'Behandlungseintrag · Fassung ' + noteVersion) :
+      (note && entries.has(note) ? '<a href="#eintrag-' + escape(note) + '">Behandlungseintrag öffnen</a> · Fassung nicht dokumentiert' :
+        'Behandlungseintrag · Fassung nicht dokumentiert' + (note ? ' (Eintrag im Paket nicht enthalten)' : ''));
+    const batchEvidence = instrumentBatches.get(batch?.id);
+    const batchLabel = batch?.number ? 'Charge ' + batch.number : 'Aufbereitungscharge';
+    const batchRef = batchEvidence ? '<a href="#charge-' + escape(batch.id) + '">' + escape(batchLabel) + '</a>' : escape(batchLabel);
+    const release = Number.isSafeInteger(batch?.version) && batch.version > 0 ? ' · Freigabefassung ' + batch.version +
+      (batchEvidence?.releases?.some(item => item.version === batch.version) ? '' : ' (im Paket nicht enthalten)') :
+      ' · Freigabefassung nicht dokumentiert';
+    return valueHtml(fields,'instrumentuse') + '<dl><dt>Behandlungsbezug</dt><dd>' + noteRef +
+      '</dd><dt>Dokumentierte Aufbereitungscharge</dt><dd>' + batchRef + escape(release) +
+      (batch?.issued ? ' · freigegeben am ' + escape(batch.issued) : '') +
+      (!batchEvidence ? ' · Chargenstatus im Paket nicht enthalten' : '') + '</dd></dl>';
+  }
+  function instrumentBatchEvidenceFields(items) {
+    return '<ol>' + items.map(item => {
+      const current = item.current || {};
+      const blockage = current.blockage || {};
+      const origin = blockage.origin || {};
+      return '<li id="charge-' + escape(item.id) + '"><strong>' + escape('Charge ' + (item.number || '')) + '</strong>' +
+        valueHtml({'Fassungen der Freigabe':(item.releases || []).map(release => ({
+          'Fassung':release.version,'Freigabedatum':release.date,
+        })), 'Stand zum Zeitpunkt des Aktenexports':current.status,'Aktuelle Chargenfassung':current.version,
+        ...(blockage.date ? {'Sperrdatum':blockage.date} : {}),...(blockage.reason ? {'Sperrgrund':blockage.reason} : {}),
+        ...(origin.number ? {'Ursprung der Sperre':origin.number} : {})}) + '</li>';
+    }).join('') + '</ol>';
   }
   function consentEventFields(events) {
     const eventLabels = {decision:'Entscheidung',date:'Datum',time:'Uhrzeit',personType:'Rolle der entscheidenden Person',
@@ -503,7 +535,7 @@ function overview(archive,files) {
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
-    ['parstatus',periodontalFields],['scan',scanFields],
+    ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],
     ['swshistory',data => valueHtml({
@@ -554,6 +586,7 @@ function overview(archive,files) {
     (key === 'visitAnamnesisRequests' ? visitAnamnesisFields(archive[key]) : key === 'psiInlineHandoffCorrections' ?
       psiInlineHandoffCorrectionFields(archive[key]) : key === 'labInvoices' ? labInvoiceFields(archive[key]) :
         key === 'consentEvents' ? consentEventFields(archive[key]) :
+        key === 'instrumentBatchEvidence' ? instrumentBatchEvidenceFields(archive[key]) :
         key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) :
         key === 'ebzKfoResumptions' ? kfoResumptionFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');

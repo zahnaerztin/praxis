@@ -550,6 +550,14 @@ export function openDatabase(path) {
       FOREIGN KEY(plan,plan_version) REFERENCES revisions(record,version), CHECK(approval_reply<>coverage_end_reply)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS ebz_hkp_transfer_reviews_original ON ebz_hkp_transfer_reviews(original_export);
+    CREATE TABLE IF NOT EXISTS ebz_hkp_transfer_artifacts (
+      review TEXT PRIMARY KEY REFERENCES ebz_hkp_transfer_reviews(id),
+      order_number TEXT NOT NULL UNIQUE,
+      schema_version TEXT NOT NULL CHECK(schema_version IN ('2.1.0','3.0.0')),
+      filename TEXT NOT NULL, xml TEXT NOT NULL CHECK(length(xml)>0),
+      digest TEXT NOT NULL CHECK(length(digest)=64), source_digest TEXT NOT NULL CHECK(length(source_digest)=64),
+      created TEXT NOT NULL, actor TEXT NOT NULL REFERENCES accounts(id)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS ebz_pmb_basis (
       notice TEXT PRIMARY KEY REFERENCES ebz_exports(id),
       entitlement TEXT NOT NULL CHECK(entitlement IN ('care_grade','integration_assistance','both')),
@@ -1150,7 +1158,7 @@ export function openDatabase(path) {
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Ungültige Aktenkopie nach Schemaänderung.');
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
-    'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_par_transfer_reviews','ebz_hkp_transfer_reviews','ebz_pmb_basis','ebz_pmb_amendments',
+    'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_par_transfer_reviews','ebz_hkp_transfer_reviews','ebz_hkp_transfer_artifacts','ebz_pmb_basis','ebz_pmb_amendments',
     'ebz_cpt_origins','ebz_cpt_amendments','ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_additional_services',
     'ebz_kfo_paper_notices','ebz_kfo_paper_endings','ebz_kfo_paper_followups',
     'ebz_hkp_therapy_groups','ebz_hkp_therapy_members',

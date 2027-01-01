@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {buildEbzTestHkp,buildEbzTestHkpExtension,hkpFirstIssueDate,prepareHkp} from '../ebz.mjs';
-import {readEbzHkpParties} from '../ebz-reply.mjs';
+import {buildEbzHkpTransferArtifact,verifyEbzHkpTransferArtifact} from '../ebz-hkp-transfer.mjs';
+import {readEbzHkpParties,readEbzHkpTransferApplication} from '../ebz-reply.mjs';
 
 const person={details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Ada',last:'Beispiel',birth:'1990-01-05'}};
 const practice={street:'Musterweg 1',email:''};
@@ -17,6 +18,47 @@ const data={title:'Fiktiver HKP',date:'2026-12-01',body:'Versorgung',subsidy:'75
 const input={synthetic:true,patientAgreement:true,payerId:'100000001',billingNumber:'030000001',dentistNumber:'000000191',
   dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',practicePhone:'030 000000',patientStreet:'Musterweg',
   patientHouse:'2',patientPostal:'10115',patientCity:'Berlin',country:'DE',insuredType:'1',personGroup:'00'};
+
+test('ZER transfer XML preserves the original issue date, clinical fields and subsidy key in both official schemas',async t=>{
+  const schemaRoot=process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const directory=schemaRoot ? await mkdtemp(join(tmpdir(),'ebz-zer-transfer-')) : null;
+  if (directory) t.after(()=>rm(directory,{recursive:true,force:true}));
+  const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  const previous=buildEbzTestHkp({plan:{data:prepareHkp({...data,remarks:'Kontrolle & Nachsorge'})},patient:person,practice,
+    input:{...input,submissionDate:'2026-12-02',cardDate:'2026-12-02',replacementNumber:'123456789'}});
+  const source=readEbzHkpTransferApplication(previous.xml);
+  const base={original_order_number:source.orderNumber,payerName:'Testkasse & Partner',payerId:'100000002',
+    newCoverageStart:'2026-12-10'};
+  const newInsured={insuredType:'3',personGroup:'00',insuredNumber:'X000000001'};
+  assert.throws(()=>buildEbzHkpTransferArtifact({source,review:{...base,submissionDate:'2026-12-11'},
+    input:{...newInsured,insuredNumber:''}}),/Krankenversichertennummer erforderlich/);
+  for (const [schemaVersion,submissionDate] of [['2.1.0','2026-12-11'],['3.0.0','2027-01-02']]) {
+    const review={...base,submissionDate};
+    const artifact=buildEbzHkpTransferArtifact({source,review,input:newInsured,now:new Date(submissionDate+'T09:00:00Z')});
+    assert.equal(artifact.schema,schemaVersion);
+    const parsed=verifyEbzHkpTransferArtifact(source,review,{...artifact,schemaVersion});
+    assert.equal(parsed.parties.insured.Ersatznummer,undefined);
+    assert.equal(parsed.parties.insured.Karteneinlesedatum,undefined);
+    assert.equal(parsed.parties.insured.Krankenkasse,base.payerName);
+    assert.equal(parsed.parties.insured.Krankenversichertennummer,newInsured.insuredNumber);
+    assert.equal(parsed.processing,'10');
+    assert.equal(parsed.issued,'2026-12-01');
+    assert.equal(parsed.orderNumber.slice(9,13),'2612');
+    assert.match(artifact.xml,/<zer:Zuschusshoehe>0<\/zer:Zuschusshoehe>/);
+    assert.throws(()=>verifyEbzHkpTransferArtifact(source,review,{...artifact,schemaVersion,
+      xml:artifact.xml.replace('Kontrolle &amp; Nachsorge','Andere Behandlung')}),/passt nicht/);
+    assert.throws(()=>verifyEbzHkpTransferArtifact(source,review,{...artifact,schemaVersion,
+      xml:artifact.xml.replace('</zer:Herstellungsort>','</zer:Herstellungsort><zer:Unerwartet>0</zer:Unerwartet>')}));
+    if (directory) {
+      const file=join(directory,schemaVersion+'.xml');
+      await writeFile(file,artifact.xml);
+      const validate=spawnSync('pwsh',['-NoProfile','-File',validator,join(schemaRoot,schemaVersion),file],
+        {encoding:'utf8',timeout:15000});
+      assert.ifError(validate.error);
+      assert.equal(validate.status,0,validate.stderr + validate.stdout);
+    }
+  }
+});
 
 test('ZER test corrections bind the approved original and validate under both official schemas',async t=>{
   const schemaRoot=process.env.PRAXIS_EBZ_SCHEMA_DIR;

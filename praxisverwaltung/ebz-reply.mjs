@@ -374,6 +374,49 @@ export function readEbzHkpParties(xml) {
   return readEbzApplicationParties(root,header);
 }
 
+export function readEbzHkpTransferApplication(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'ZER','Die Kassenwechselprüfung benötigt einen Zahnersatz-Testantrag.');
+  const ant = messageNamespace('ANT','2.0');
+  const zer = messageNamespace('ZER','2.0');
+  const [application] = root.children;
+  const {Leistung:payload} = fields(application,ant,[
+    ['Versicherter',1,1,node => node],['Zahnarzt',1,1,node => node],
+    ['Leistung',1,1,node => fields(node,ant,[['ZER',1,1,item => item]]).ZER],
+  ]);
+  const clinical = [];
+  function clinicalNode(node) {
+    identity(node,node.local,zer);
+    check(!node.attributes.length && !(node.children.length && node.text.trim()),
+      'Ein ZER-Planfeld enthält unerwartete Attribute oder Text.');
+    return {name:node.local,value:node.children.length ? node.children.map(clinicalNode) : node.text};
+  }
+  const keep = (name,min = 1) => [name,min,1,node => clinical.push(clinicalNode(node))];
+  const data = fields(payload,zer,[
+    scalar('Verarbeitungskennzeichen',v => one(v,['10','21'],'Verarbeitungskennzeichen')),
+    scalar('Antragsnummer',v => pattern(v,applications,'Antragsnummer')),
+    scalar('Ausstellungsdatum',v => date(v,'Ausstellungsdatum')),
+    keep('Art_des_Behandlungsplans'),
+    scalar('Krankenkassenwechsel_Behandlerwechsel',v => one(v,['0','3'],'Kennzeichen des Kassenwechsels')),
+    scalar('Antragsnummer_urspruenglicher_Behandlungsplan',v => pattern(v,applications,'Ursprüngliche Antragsnummer'),0),
+    keep('Befund_des_Gesamtgebisses'),keep('Befunde_fuer_Festzuschuesse'),keep('Kostenplanung'),
+    keep('Zuschusshoehe'),keep('Haertefall',0),keep('Herstellungsort',0),
+    ['Krankenkassenwechsel',0,1,node => fields(node,zer,[
+      scalar('Antragsnummer_vorherige_Krankenkasse',v => pattern(v,applications,'Antragsnummer der vorherigen Kasse')),
+      scalar('IK_vorherige_Krankenkasse',v => pattern(v,/^(?:10|95)\d{7}$/,'IK der vorherigen Kasse')),
+    ])],
+  ]);
+  const {Antragsnummer:orderNumber,Ausstellungsdatum:issued,Verarbeitungskennzeichen:processing,
+    Krankenkassenwechsel_Behandlerwechsel:change,Antragsnummer_urspruenglicher_Behandlungsplan:amended,
+    Krankenkassenwechsel:previous} = data;
+  const parties = readEbzApplicationParties(root,header);
+  check(orderNumber.startsWith(parties.provider.Abrechnungsnummer + issued.slice(2,7).replace('-','') + 'ZE') &&
+    Boolean(previous) === (change === '3') && Boolean(amended) === (processing === '21'),
+  'Die Antragsnummer oder der ZER-Bezug im Testantrag ist widersprüchlich.');
+  return {...header,parties,issued,orderNumber,processing,change,amended,previous,clinical};
+}
+
 export function readEbzKfoParties(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);

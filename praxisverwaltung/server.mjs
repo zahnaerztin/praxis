@@ -12,11 +12,12 @@ import {
   qmChecklist,qmDocumentCategories,qmNextReview,qmReviewOutcomes,consentDecisions,consentRecipients,time,
 } from './domain.mjs';
 import { applicationParties,buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,hkpFirstIssueDate,prepareHkp } from './ebz.mjs';
+import {buildEbzHkpTransferArtifact,hkpTransferArtifactMatches,hkpTransferXmlDigest,verifyEbzHkpTransferArtifact} from './ebz-hkp-transfer.mjs';
 import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
-import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply,readSwsKbrEbz,readSwsKfoEbz,readSwsKglEbz,readSwsParEbz,readSwsProstheticEbz } from './ebz-reply.mjs';
+import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzHkpTransferApplication,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply,readSwsKbrEbz,readSwsKfoEbz,readSwsKglEbz,readSwsParEbz,readSwsProstheticEbz } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { ebzKimEnvelopeLimit,readEbzTestEnvelope } from './ebz-kim-envelope.mjs';
 import { buildEbzTestCpt } from './ebz-cpt.mjs';
@@ -2035,6 +2036,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ' · Fassung ' + entry.revision,entry.labor,'lab_invoices','xml','id=?',[entry.id],true));
     for (const entry of data.ebz) files.push(file('EBZ-Test/' + (entry.hkp_extension ? 'Mitteilung-' : 'Antrag-') + entry.id + '.xml',entry.filename,entry.plan,
       'ebz_exports','xml','id=?',[entry.id],false));
+    for (const review of data.hkpTransferReviews.filter(row => row.artifact)) {
+      files.push(versioned(review.plan_version,'EBZ-Test/ZER-Kassenwechsel-' + review.id + '.xml',
+        review.artifact.filename,review.plan,'ebz_hkp_transfer_artifacts','xml','review=?',[review.id],true));
+    }
     const ebzPlans = new Map(data.ebz.map(entry => [entry.id,entry.plan]));
     for (const entry of data.ebzReplies) files.push(file('EBZ-Test/' + entry.kind + '-' + entry.id + '.xml','EBZ-Testantwort ' + entry.kind,
       ebzPlans.get(entry.export),'ebz_test_replies','xml','id=?',[entry.id],true));
@@ -11556,11 +11561,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   const ebzParAmendmentLinks = `SELECT m.*,o.order_number AS original_order_number,o.plan_version AS original_version
     FROM ebz_par_amendments m JOIN ebz_exports o ON o.id=m.original_export`;
-  const hkpTransferReviewRows = `SELECT t.*,e.xml AS original_xml,e.order_number AS original_order_number,json_extract(r.message,'$.ended') AS old_coverage_end
-    FROM ebz_hkp_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export JOIN ebz_test_replies r ON r.id=t.coverage_end_reply`;
-  function parseHkpTransferReview({data,original_xml,...review}) {
+  const hkpTransferReviewRows = `SELECT t.*,e.xml AS original_xml,e.order_number AS original_order_number,
+    json_extract(r.message,'$.ended') AS old_coverage_end,
+    a.order_number AS artifact_number,a.schema_version AS artifact_schema,a.filename AS artifact_filename
+    FROM ebz_hkp_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export JOIN ebz_test_replies r ON r.id=t.coverage_end_reply
+    LEFT JOIN ebz_hkp_transfer_artifacts a ON a.review=t.id`;
+  function parseHkpTransferReview({data,original_xml,artifact_number,artifact_schema,artifact_filename,...review}) {
     const parties = readEbzHkpParties(original_xml);
-    return {...review,old_payer_id:parties.payerId,old_payer_name:parties.insured.Krankenkasse,...JSON.parse(data)};
+    const artifact = artifact_number ? {orderNumber:artifact_number,schemaVersion:artifact_schema,filename:artifact_filename} : null;
+    return {...review,old_payer_id:parties.payerId,old_payer_name:parties.insured.Krankenkasse,...JSON.parse(data),artifact};
   }
   function hkpTransferBasis(plan) {
     if (hkpTherapyMember(plan.id)) return null;
@@ -11616,6 +11625,48 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       audit(account.id,'ebz.hkp.transfer-review.create',id);
       return {id,existing:false};
     });
+  });
+  function hkpTransferReviewAccess(account,original,review) {
+    const row = get(hkpTransferReviewRows + ' WHERE t.id=? AND t.original_export=?',review,original);
+    check(row,'Zahnersatz-Kassenwechselprüfung nicht gefunden.',404);
+    return {row,plan:hkpAmendmentPlan(account,row.plan)};
+  }
+  const hkpTransferArtifactPath = '^/api/ebz/([0-9a-f-]+)/hkp-transfer-reviews/([0-9a-f-]+)/artifact';
+  route('POST',new RegExp(hkpTransferArtifactPath + '$'),clinicalRoles,async ({req,account,match}) => {
+    const input = await requestBody(req);
+    return transaction(db,() => {
+      const {row,plan} = hkpTransferReviewAccess(account,match[1],match[2]);
+      const basis = hkpTransferBasis(plan);
+      check(plan.version === row.plan_version && plan.data.status === 'Angenommen' && basis?.id === row.original_export &&
+        basis.approval.id === row.approval_reply && basis.termination.id === row.coverage_end_reply,
+      'Die Grundlage der fiktiven Kassenwechselprüfung hat sich geändert. Prüfen Sie den Vorgang erneut.',409);
+      const source = readEbzHkpTransferApplication(row.original_xml);
+      const review = parseHkpTransferReview(row);
+      if (review.artifact) {
+        const {xml} = get('SELECT xml FROM ebz_hkp_transfer_artifacts WHERE review=?',row.id);
+        const parsed = verifyEbzHkpTransferArtifact(source,review,{...review.artifact,xml});
+        check(hkpTransferArtifactMatches(source,review,parsed,input),
+          'Diese Prüfung hat bereits eine Testdatei mit anderen Stammdaten.',409);
+        return review.artifact;
+      }
+      const {orderNumber,schema:schemaVersion,filename,xml} = buildEbzHkpTransferArtifact({source,review,input});
+      const artifact = {orderNumber,schemaVersion,filename};
+      verifyEbzHkpTransferArtifact(source,review,{...artifact,xml});
+      run(`INSERT INTO ebz_hkp_transfer_artifacts
+        (review,order_number,schema_version,filename,xml,digest,source_digest,created,actor) VALUES (?,?,?,?,?,?,?,?,?)`,
+      row.id,orderNumber,schemaVersion,filename,xml,hkpTransferXmlDigest(xml),hkpTransferXmlDigest(row.original_xml),now(),account.id);
+      audit(account.id,'ebz.hkp.transfer-artifact.create',row.id);
+      return artifact;
+    });
+  });
+  route('GET',new RegExp(hkpTransferArtifactPath + '/download$'),clinicalRoles,({res,account,match}) => {
+    const {row} = hkpTransferReviewAccess(account,match[1],match[2]);
+    const artifact = get('SELECT filename,xml FROM ebz_hkp_transfer_artifacts WHERE review=?',row.id);
+    check(artifact,'ZER-Kassenwechsel-Testdatei nicht gefunden.',404);
+    audit(account.id,'ebz.hkp.transfer-artifact.download',row.id);
+    res.writeHead(200,{'Content-Type':'application/xml; charset=utf-8','Content-Disposition':'attachment; filename="' + artifact.filename + '"',
+      'Cache-Control':'private, no-store'});
+    res.end(artifact.xml);
   });
   const parTransferReviewRows = `SELECT t.*,e.order_number AS original_order_number,json_extract(r.message,'$.ended') AS old_coverage_end
     FROM ebz_par_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export JOIN ebz_test_replies r ON r.id=t.coverage_end_reply`;

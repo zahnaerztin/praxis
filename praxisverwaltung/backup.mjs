@@ -16,7 +16,8 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
-import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz,readSwsKfoEbz,readSwsKbrEbz,readSwsKglEbz} from './ebz-reply.mjs';
+import {hkpTransferXmlDigest,verifyEbzHkpTransferArtifact} from './ebz-hkp-transfer.mjs';
+import {readEbzHkpParties,readEbzHkpTransferApplication,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz,readSwsKfoEbz,readSwsKbrEbz,readSwsKglEbz} from './ebz-reply.mjs';
 import {swsParEbzReference,swsProstheticEbzReference,swsKfoEbzReference,swsKbrEbzReference,swsKglEbzReference} from './sws-par.mjs';
 import {readSwsLabIdentity,swsLabReference} from './sws-labor.mjs';
 import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
@@ -1282,6 +1283,17 @@ function summary(db) {
       FROM ebz_hkp_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export
       JOIN ebz_test_replies a ON a.id=t.approval_reply`).iterate()) {
       assert(readEbzHkpParties(row.xml).payerId === row.payer,'Eine Zahnersatz-Kassenwechselprüfung verweist auf ein falsches Kassen-IK.');
+    }
+  }
+  if (tables.has('ebz_hkp_transfer_artifacts')) {
+    for (const {original,original_order_number,data,digest,source_digest,...artifact} of db.prepare(`
+      SELECT e.xml AS original,e.order_number AS original_order_number,t.data,
+        a.order_number AS orderNumber,a.schema_version AS schemaVersion,a.filename,a.xml,a.digest,a.source_digest
+      FROM ebz_hkp_transfer_artifacts a JOIN ebz_hkp_transfer_reviews t ON t.id=a.review
+      JOIN ebz_exports e ON e.id=t.original_export`).iterate()) {
+      assert(hkpTransferXmlDigest(original) === source_digest && hkpTransferXmlDigest(artifact.xml) === digest,
+        'Eine Prüfsumme des ZER-Kassenwechsel-Testantrags oder seines Bezugsantrags stimmt nicht.');
+      verifyEbzHkpTransferArtifact(readEbzHkpTransferApplication(original),{...JSON.parse(data),original_order_number},artifact);
     }
   }
   if (tables.has('ebz_pmb_basis')) {

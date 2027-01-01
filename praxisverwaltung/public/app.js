@@ -5505,8 +5505,15 @@ async function ebzDetail(id) {
       (review.current ? '<p>Aktuelle Testgrundlage</p>' : '<p><strong>Überholt:</strong> ' + esc(review.problem) + '</p>') +
       detailList([['Neue fiktive Krankenkasse',review.payerName],['Haupt-IK',review.payerId],
         ['Neuer Leistungsanspruch ab',displayDate(review.newCoverageStart)],['Simuliertes Erstellungsdatum',displayDate(review.submissionDate)],
-        ['Prüfvermerk',review.evidence]]) + '</section>').join('') +
-      '<p class="panel-copy">Die Angaben sind als lokale Testprüfung dokumentiert. Es wurde keine EBZ-Datei erstellt und keine Kostenübernahme bestätigt.</p>') : '') +
+        ['Prüfvermerk',review.evidence],
+        ...(review.artifact ? [['Test-Antragsnummer',review.artifact.orderNumber],['Schema',review.artifact.schemaVersion],
+          ['Datei',review.artifact.filename]] : [])]) +
+      (review.artifact ? '<div class="panel-copy"><a class="text-link" href="/api/ebz/' + encodeURIComponent(entry.id) +
+        '/hkp-transfer-reviews/' + encodeURIComponent(review.id) + '/artifact/download">ZER-Testantrag herunterladen</a></div>' :
+        review.current && !state.recovery ? '<div class="panel-copy">' +
+          button('ZER-Testantrag erstellen','ebz-hkp-transfer-artifact:' + entry.id + ':' + review.id,'file') + '</div>' : '') +
+      '</section>').join('') +
+      '<p class="panel-copy">Die Prüfung und eine gegebenenfalls erstellte XML-Datei dienen ausschließlich dem Test. Es erfolgt kein Versand und keine Bestätigung der Kostenübernahme.</p>') : '') +
     (parTransferReviews.length ? panel('Vorbereitete PAR-Kassenwechsel',parTransferReviews.map(review =>
       '<section class="ebz-reply"><div class="panel-heading"><h3>Prüfung vom ' + esc(timestamp(review.created)) + '</h3></div>' +
       detailList([['Neue fiktive Krankenkasse',review.payerName],['Haupt-IK',review.payerId],
@@ -10688,6 +10695,37 @@ async function hkpTransferReviewForm(original) {
   form.elements.newCoverageStart.addEventListener('change',sync);
   sync();
 }
+async function hkpTransferArtifactForm(original,reviewId) {
+  const view = clinicalRecordFormContext();
+  const {entry,hkpTransferReviews = []} = await api('/ebz/' + original);
+  if (!view.canOpen()) return;
+  const review = hkpTransferReviews.find(item => item.id === reviewId);
+  if (entry.message_type !== 'ZER' || !review?.current || review.artifact) {
+    throw new Error('Die Testprüfung wurde geändert oder die Testdatei bereits erstellt. Laden Sie den Testvorgang erneut.');
+  }
+  modal('ZER-Testantrag zum Kassenwechsel erstellen',
+    '<p>Die unsignierte XML-Datei verwendet ausschließlich fiktive Daten aus dieser Testprüfung. Sie wird nicht versendet und bestätigt keine Kostenübernahme.</p>' +
+    '<p>Eine fiktive Krankenversichertennummer ist nur zusätzlich erforderlich, wenn der ursprüngliche Testantrag eine Ersatznummer statt einer Krankenversichertennummer enthält.</p>' +
+    detailList([['Neue fiktive Krankenkasse',review.payerName],['Haupt-IK',review.payerId],
+      ['Neuer Leistungsanspruch ab',displayDate(review.newCoverageStart)],['Simuliertes Erstellungsdatum',displayDate(review.submissionDate)]]) +
+    grid(select('insuredType','Fiktive Versichertenart',[['','Bitte auswählen'],['1','Mitglied'],
+      ['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'') +
+      select('personGroup','Besondere Personengruppe',[['','Bitte auswählen'],'00','04','06','07','08','09'],'') +
+      input('cardReadDate','Fiktives Karteneinlesedatum (optional)','','date') +
+      input('insuredNumber','Fiktive Versichertennummer (optional)','','text')),
+    'ZER-Testantrag erstellen',async form => {
+      view.checkView();
+      await api('/ebz/' + original + '/hkp-transfer-reviews/' + reviewId + '/artifact','POST',serialize(form));
+      if (!view.onOriginalView(form)) return;
+      success('ZER-Testantrag erstellt. Es wurde nichts versendet.');
+      return () => render();
+    },{focusErrors:true});
+  const form = dialog.querySelector('form');
+  form.elements.insuredType.required = form.elements.personGroup.required = true;
+  form.elements.cardReadDate.min = review.newCoverageStart;
+  form.elements.cardReadDate.max = review.submissionDate;
+  form.elements.insuredNumber.maxLength = 10;
+}
 async function kfoTransferReviewForm(id) {
   const {entry,kfoTransferCandidate:candidate} = await api('/ebz/' + id);
   if (!candidate || entry.source_kind !== 'kfoplan' || entry.message_type !== 'KFO') {
@@ -15309,6 +15347,7 @@ async function runAction(action, target) {
     case 'ebz-par-transfer': await parTransferReviewForm(a); break;
     case 'ebz-kfo-transfer': await kfoTransferReviewForm(a); break;
     case 'ebz-hkp-transfer': await hkpTransferReviewForm(a); break;
+    case 'ebz-hkp-transfer-artifact': await hkpTransferArtifactForm(a,b); break;
     case 'ebz-pmb': await ebzPmbForm(a); break;
     case 'ebz-pmb-amendment': {
       const {entry} = await api('/ebz/' + a);

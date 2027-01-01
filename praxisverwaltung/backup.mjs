@@ -858,6 +858,12 @@ function summary(db) {
     LEFT JOIN records previous ON previous.id=json_extract(v.data,'$.continuation.previous.id')
     LEFT JOIN revisions previous_version ON previous_version.record=previous.id
       AND previous_version.version=json_extract(v.data,'$.continuation.previous.version')
+    LEFT JOIN revisions replaced_version ON replaced_version.record=json_extract(v.data,'$.correction.previous.id')
+      AND replaced_version.version=json_extract(v.data,'$.correction.previous.version')
+    LEFT JOIN records replaced ON replaced.id=replaced_version.record
+    LEFT JOIN revisions reviewed_version ON reviewed_version.record=json_extract(v.data,'$.earlierStartReview.previous.id')
+      AND reviewed_version.version=json_extract(v.data,'$.earlierStartReview.previous.version')
+    LEFT JOIN records reviewed ON reviewed.id=reviewed_version.record
     WHERE r.kind='hkpstart' AND (
       p.kind IS NOT 'plan' OR p.patient IS NOT r.patient OR json_extract(pv.data,'$.type') IS NOT 'HKP' OR
       json_extract(pv.data,'$.status') IS NOT 'Angenommen' OR
@@ -882,6 +888,17 @@ function summary(db) {
         coalesce(json_extract(previous_version.data,'$.plan.version'),0)>=pv.version OR
         coalesce(json_extract(previous_version.data,'$.date'),'') > json_extract(v.data,'$.date') OR
         coalesce(trim(json_extract(v.data,'$.continuation.reference')),'')='')) OR
+      (json_type(v.data,'$.correction') IS NOT NULL AND (
+        replaced.kind IS NOT 'hkpstart' OR replaced.patient IS NOT r.patient OR replaced.id IS r.id OR
+        json_extract(replaced_version.data,'$.status') IS NOT 'Aufgehoben' OR
+        json_extract(replaced_version.data,'$.plan.id') IS NOT p.id OR json_extract(replaced_version.data,'$.plan.version') IS NOT pv.version OR
+        replaced_version.timestamp > v.timestamp OR coalesce(trim(json_extract(v.data,'$.correction.reason')),'')='')) OR
+      (json_type(v.data,'$.earlierStartReview') IS NOT NULL AND (
+        reviewed.kind IS NOT 'hkpstart' OR reviewed.patient IS NOT r.patient OR
+        json_extract(reviewed_version.data,'$.status') IS NOT 'Aufgehoben' OR json_extract(reviewed_version.data,'$.plan.id') IS NOT p.id OR
+        coalesce(json_extract(reviewed_version.data,'$.plan.version'),0)>=pv.version OR
+        coalesce(json_extract(reviewed_version.data,'$.plan.version'),0)<=coalesce(json_extract(previous_version.data,'$.plan.version'),0) OR
+        reviewed_version.timestamp > v.timestamp OR coalesce(trim(json_extract(v.data,'$.earlierStartReview.reason')),'')='')) OR
       json_extract(v.data,'$.approvalAvailableBeforeStart') IS NOT 1 OR json_extract(v.data,'$.confirmed') IS NOT 1 OR
       coalesce(json_extract(v.data,'$.status'),'') NOT IN ('Aktiv','Aufgehoben') OR
       (json_extract(v.data,'$.status')='Aufgehoben' AND
@@ -892,6 +909,10 @@ function summary(db) {
     WHERE kind='hkpstart' AND json_extract(data,'$.status')='Aktiv'
     GROUP BY plan,json_extract(data,'$.plan.version') HAVING count(*)>1 LIMIT 1`).get();
   assert(!duplicateHkpStart,'Eine HKP-Fassung hat mehrere aktive Nachweise des Behandlungsbeginns.');
+  const duplicateHkpStartReplacement = db.prepare(`SELECT json_extract(v.data,'$.correction.previous.id') AS replaced
+    FROM revisions v JOIN records r ON r.id=v.record WHERE r.kind='hkpstart' AND v.version=1
+      AND json_type(v.data,'$.correction')='object' GROUP BY replaced HAVING count(*)>1 LIMIT 1`).get();
+  assert(!duplicateHkpStartReplacement,'Ein aufgehobener HKP-Beginnnachweis wurde mehrfach ersetzt.');
   const invalidHkpStartHistory = db.prepare(`SELECT v.record FROM revisions v JOIN records r ON r.id=v.record
     LEFT JOIN revisions prior ON prior.record=v.record AND prior.version=v.version-1
     WHERE r.kind='hkpstart' AND (

@@ -6235,11 +6235,19 @@ function hkpTreatmentStartPanel(plan,starts,overview) {
         ...(data.continuation ? [['Früherer Beginn derselben Versorgung',previous ? displayDate(previous.data.date) +
           ' · Planfassung ' + previous.data.plan.version + ' · Nachweisfassung ' + data.continuation.previous.version :
           'Nachweisfassung ' + data.continuation.previous.version],['Beleg der Fortsetzung',data.continuation.reference]] : []),
+        ...(data.correction ? [['Grund der Berichtigung',data.correction.reason]] : []),
+        ...(data.earlierStartReview ? [['Begründung zum tatsächlichen Behandlungsverlauf',data.earlierStartReview.reason]] : []),
         ...(data.revocation ? [['Aufgehoben am',displayDate(data.revocation.date)],['Grund der Aufhebung',data.revocation.reason]] : [])]) +
       '<div class="actions">' + button('Behandlungseintrag · Fassung ' + data.treatment.version + ' ansehen',
         'letter-source:' + data.treatment.id + ':' + data.treatment.version,'clock','quiet') +
       button('Bewilligung · Fassung ' + data.payer.approvalVersion + ' ansehen',
         'letter-source:' + data.payer.id + ':' + data.payer.approvalVersion,'clock','quiet') +
+      (data.correction ? button('Ersetzten Nachweis ansehen','letter-source:' + data.correction.previous.id + ':' +
+        data.correction.previous.version,'clock','quiet') : '') +
+      (data.earlierStartReview ? button('Aufgehobenen Nachweis ansehen','letter-source:' + data.earlierStartReview.previous.id + ':' +
+        data.earlierStartReview.previous.version,'clock','quiet') : '') +
+      (!state.recovery && starts.replaceable.includes(record.id) ? button('Beginnnachweis berichtigen',
+        'hkp-treatment-start:' + plan.id + ':' + record.id,'edit','quiet') : '') +
       (!state.recovery && data.status === 'Aktiv' && !overview.invoice ? button('Beginn aufheben',
         'hkp-treatment-start-revoke:' + plan.id + ':' + record.id,'close','quiet') : '') + '</div></article>';
   }).join('') : issued ? '<p>Für die bereits freigegebene Rechnung liegt kein Beginnnachweis in diesem Verfahren vor.</p>' :
@@ -6247,43 +6255,66 @@ function hkpTreatmentStartPanel(plan,starts,overview) {
   return panel('Behandlungsbeginn',content + (starts.problem ? '<p>' + esc(starts.problem) + '</p>' +
     (overview.invoice?.status === 'Entwurf' ? '<p>Verwerfen Sie zunächst den zugehörigen Rechnungsentwurf, um den Beginnnachweis aufzuheben und erneut zu dokumentieren.</p>' : '') : '') +
     '<p>Dokumentieren Sie den ersten tatsächlich durchgeführten prothetischen Behandlungsschritt der jeweiligen angenommenen Planfassung. Die ursprüngliche Bewilligung muss bereits vorher vorgelegen haben. Frühere Nachweise bleiben unverändert; datieren Sie den ursprünglichen Beginn nicht neu.</p>',
-    !state.recovery && plan.data.status === 'Angenommen' && !active && !issued ?
+    !state.recovery && plan.data.status === 'Angenommen' && !active && !issued &&
+      !history.some(record => record.data.plan.version === plan.version && starts.replaceable.includes(record.id)) ?
       button('Behandlungsbeginn dokumentieren','hkp-treatment-start:' + plan.id,'file') : '');
 }
-async function hkpTreatmentStartForm(id) {
+async function hkpTreatmentStartForm(id,replacementId) {
   const [plan,overview,starts] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions'),
     api('/hkp/' + id + '/treatment-start')]);
+  const replacement = replacementId && starts.history.find(record => record.id === replacementId && starts.replaceable.includes(record.id));
+  if (replacementId && !replacement) throw new Error('Der aufgehobene Beginnnachweis kann inzwischen nicht mehr ersetzt werden.');
+  const targetVersion = replacement?.data.plan.version || plan.version;
+  const title = replacement ? 'Beginnnachweis berichtigen' : 'Behandlungsbeginn dokumentieren';
   const notes = await list('note',plan.patient);
-  const matching = notes.filter(note => note.patient === plan.patient && note.data.treatmentPlan?.id === id && note.data.treatmentPlan.version === plan.version);
-  const previousStarts = starts.history.filter(record => record.data.status === 'Aktiv' && record.data.plan.version < plan.version);
+  const matching = notes.filter(note => note.patient === plan.patient && note.data.treatmentPlan?.id === id && note.data.treatmentPlan.version === targetVersion);
+  const previousStarts = starts.history.filter(record => record.data.status === 'Aktiv' && record.data.plan.version < targetVersion);
   const lastVersion = Math.max(0,...previousStarts.map(record => record.data.plan.version));
   const predecessors = previousStarts.filter(record => record.data.plan.version === lastVersion);
-  const approvals = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt' &&
-    (entry.decision.approvalProof || entry.decision.proof || entry.decision.reference));
-  if (starts.active) throw new Error('Der Behandlungsbeginn ist bereits dokumentiert.');
+  const revoked = starts.history.filter(record => record.data.status === 'Aufgehoben' && record.data.plan.version < targetVersion &&
+    record.data.plan.version > lastVersion &&
+    !starts.history.some(other => other.data.correction?.previous.id === record.id));
+  const lastRevokedVersion = Math.max(0,...revoked.map(record => record.data.plan.version));
+  const reviewed = revoked.filter(record => record.data.plan.version === lastRevokedVersion);
+  const approvals = overview.items.filter(entry => entry.planVersion === targetVersion && entry.decision?.status === 'Genehmigt' &&
+    (entry.decision.approvalProof || entry.decision.approvalReference));
+  if (!replacement && (starts.active || plan.data.status !== 'Angenommen')) throw new Error('Prüfen Sie den aktuellen Stand des Behandlungsbeginns in der Planansicht.');
   if (!approvals.length || !matching.length) {
-    modal('Behandlungsbeginn dokumentieren',
-      (!approvals.length ? '<p>Für diese Planfassung wird zunächst eine dokumentierte Bewilligung mit Nachweis benötigt.</p>' : '') +
+    modal(title,
+      (!approvals.length ? '<p>Für Planfassung ' + esc(targetVersion) + ' wird eine dokumentierte Bewilligung mit Nachweis benötigt.</p>' : '') +
       (!matching.length ? '<p>Legen Sie zuerst einen Behandlungseintrag zum ersten Schritt mit Bezug auf diese angenommene Planfassung an.</p>' +
-        button('Behandlung dokumentieren','note-plan:' + id,'plus') : ''),'');
+        button('Behandlung dokumentieren','note-plan:' + id + ':' + targetVersion,'plus') : ''),'');
     return;
   }
-  modal('Behandlungsbeginn dokumentieren',
-    '<p>Wählen Sie den Eintrag des ersten tatsächlich durchgeführten prothetischen Behandlungsschritts für Planfassung ' + esc(plan.version) +
-      ' und die damals zugängliche Bewilligung. Der Behandlungstag stammt aus dem Eintrag. Ein früherer Beginn einer anderen Planfassung wird dadurch nicht geändert.</p>' + grid(
+  const recordOption = record => [record.id + ':' + record.version,displayDate(record.data.date) + ' · Planfassung ' +
+    record.data.plan.version + ' · ' + record.data.measure];
+  const note = matching.find(item => item.id === replacement?.data.treatment.id);
+  const approval = approvals.find(item => item.id === replacement?.data.payer.id);
+  modal(title,
+    '<p>Wählen Sie den Eintrag des ersten tatsächlich durchgeführten prothetischen Behandlungsschritts für Planfassung ' + esc(targetVersion) +
+      ' und die damals zugängliche Bewilligung. Der Behandlungstag stammt aus dem Eintrag.</p>' +
+    (replacement ? '<p>Der neue Nachweis wird mit dem aufgehobenen Beginn vom ' + esc(displayDate(replacement.data.date)) +
+      ' verknüpft. Prüfen Sie die vorbelegten Angaben anhand der Akte.</p>' : '') + grid(
       select('treatment','Behandlungseintrag zum ersten Schritt',[['','Bitte auswählen'],...matching.map(note => [note.id + ':' + note.version,
-        displayDate(note.data.date) + ' · ' + note.data.title + ' · Fassung ' + note.version])],'') +
+        displayDate(note.data.date) + ' · ' + note.data.title + ' · Fassung ' + note.version])],note ? note.id + ':' + note.version : '') +
       select('approval','Schriftliche Bewilligung',[['','Bitte auswählen'],...approvals.map(entry => [entry.id + ':' + entry.decision.version,
         entry.insurer + ' · Bescheid vom ' + displayDate(entry.decision.noticeDate) +
-          (entry.decision.validUntil ? ' · gültig bis ' + displayDate(entry.decision.validUntil) : '')])],'') +
-      area('measure','Erster prothetischer Behandlungsschritt dieser Planfassung','') +
-      input('approvalAvailableOn','Bewilligung tatsächlich zugegangen am','','date',true) +
-      area('availabilityReference','Nachweis für den tatsächlichen Zugang der Bewilligung','')) +
+          (entry.decision.validUntil ? ' · gültig bis ' + displayDate(entry.decision.validUntil) : '')])],approval ? approval.id + ':' + approval.decision.version : '') +
+      area('measure','Erster prothetischer Behandlungsschritt dieser Planfassung',replacement?.data.measure || '') +
+      input('approvalAvailableOn','Bewilligung tatsächlich zugegangen am',replacement?.data.approvalAvailableOn || '','date',true) +
+      area('availabilityReference','Nachweis für den tatsächlichen Zugang der Bewilligung',replacement?.data.availabilityReference || '') +
+      (replacement ? area('correctionReason','Grund der Berichtigung','') : '')) +
       (predecessors.length ? '<p>Eine frühere Planfassung hat bereits einen Beginnnachweis. Verknüpfen Sie den neuen tatsächlichen Schritt nur, wenn er dieselbe Versorgung fortsetzt. Gebühren werden dadurch nicht automatisch übernommen.</p>' + grid(
-        select('continuationPrevious','Früherer Beginn derselben Versorgung',[['','Bitte auswählen'],...predecessors.map(record => [record.id + ':' + record.version,
-          displayDate(record.data.date) + ' · Planfassung ' + record.data.plan.version + ' · ' + record.data.measure])],'') +
+        select('continuationPrevious','Früherer Beginn derselben Versorgung',[['','Bitte auswählen'],...predecessors.map(recordOption)],'') +
         area('continuationReference','Nachweis der tatsächlichen Fortsetzung','')) +
         boolField('continuationConfirmed','Der neue Behandlungsschritt setzt die Versorgung des gewählten früheren Beginns fort.') : '') +
+      (reviewed.length ? '<p>Ein Beginnnachweis für eine frühere Planfassung wurde aufgehoben. ' + (predecessors.length ?
+        'Berichtigen Sie ihn, wenn die Versorgung in der dazwischenliegenden Fassung tatsächlich fortgesetzt wurde. Andernfalls dokumentieren Sie, wie der aktuelle Schritt an den früheren aktiven Beginn anknüpft.' :
+        'Berichtigen Sie ihn, wenn die Versorgung tatsächlich früher begonnen hat. Wenn sie mit dieser Fassung begonnen hat, halten Sie den Abgleich hier fest.') + '</p>' + grid(
+        select('reviewedPrevious','Geprüfter aufgehobener Beginnnachweis',[['','Bitte auswählen'],...reviewed.map(recordOption)],'') +
+        area('reviewedReason','Begründung und Fundstelle zum tatsächlichen Behandlungsverlauf','')) +
+        boolField('reviewedConfirmed',predecessors.length ? 'Ich habe geprüft, dass der aktuelle Schritt an den aktiven früheren Beginn anknüpft und der aufgehobene Nachweis keine weitere Maßnahme belegt.' :
+          'Ich habe geprüft, dass die Versorgung tatsächlich erst mit dieser Planfassung begonnen hat.') : '') +
       boolField('approvalAvailableBeforeStart','Die Bewilligung lag vor dem ersten prothetischen Behandlungsschritt vor – auch bei Zugang am selben Tag.') +
       boolField('confirmed','Person, angenommene Planfassung, erster prothetischer Behandlungsschritt und Bewilligung sind anhand der Einträge geprüft.'),
     'Behandlungsbeginn festhalten',async form => {
@@ -6291,10 +6322,14 @@ async function hkpTreatmentStartForm(id) {
       const [note,noteVersion] = values.treatment.split(':');
       const [payer,payerVersion] = values.approval.split(':');
       const [continuationPrevious,continuationPreviousVersion] = (values.continuationPrevious || '').split(':');
+      const [reviewedId,reviewedVersion] = (values.reviewedPrevious || '').split(':');
       await api('/hkp/' + id + '/treatment-start','POST',{version:plan.version,note,noteVersion:Number(noteVersion),payer,
         payerVersion:Number(payerVersion),measure:values.measure,approvalAvailableOn:values.approvalAvailableOn,
         availabilityReference:values.availabilityReference,confirmed:form.elements.confirmed.checked,
         approvalAvailableBeforeStart:form.elements.approvalAvailableBeforeStart.checked,
+        ...(replacement ? {replaces:{id:replacement.id,version:replacement.version,reason:values.correctionReason}} : {}),
+        ...(reviewed.length ? {earlierStartReview:{id:reviewedId,version:Number(reviewedVersion),reason:values.reviewedReason,
+          confirmed:form.elements.reviewedConfirmed.checked}} : {}),
         ...(predecessors.length ? {continuationPrevious,continuationPreviousVersion:Number(continuationPreviousVersion),
           continuationReference:values.continuationReference,continuationConfirmed:form.elements.continuationConfirmed.checked} : {})});
       success('Behandlungsbeginn dokumentiert.');
@@ -6304,6 +6339,7 @@ async function hkpTreatmentStartForm(id) {
   form.elements.confirmed.required = true;
   form.elements.approvalAvailableBeforeStart.required = true;
   if (predecessors.length) form.elements.continuationConfirmed.required = true;
+  if (reviewed.length) form.elements.reviewedConfirmed.required = true;
   const sync = () => {
     const note = matching.find(item => item.id === form.elements.treatment.value.split(':')[0]);
     const approval = approvals.find(item => item.id === form.elements.approval.value.split(':')[0]);
@@ -11826,7 +11862,9 @@ async function runAction(action, target) {
     }
     case 'note-plan': {
       const row = await api('/records/' + a);
-      await recordForm('note',null,row.patient,{plan:row});
+      const snapshot = b && Number(b) !== row.version && (await api('/records/' + a + '/history')).find(item => item.version === Number(b));
+      if (b && Number(b) !== row.version && !snapshot) throw new Error('Die Behandlungsplanfassung wurde nicht gefunden.');
+      await recordForm('note',null,row.patient,{plan:snapshot ? {...row,...snapshot} : row});
       break;
     }
     case 'diagnosis-action': await diagnosisAction(a,b); break;
@@ -12003,7 +12041,7 @@ async function runAction(action, target) {
     case 'hkp-form-evidence-action': await hkpSignedFormAction(a,b,c); break;
     case 'hkp-form-preview': await hkpPatientFormPreview(a); break;
     case 'hkp-invoice': await hkpInvoiceForm(a); break;
-    case 'hkp-treatment-start': await hkpTreatmentStartForm(a); break;
+    case 'hkp-treatment-start': await hkpTreatmentStartForm(a,b); break;
     case 'hkp-treatment-start-revoke': await hkpTreatmentStartRevoke(a,b); break;
     case 'hkp-repair-invoice': await hkpRepairInvoiceForm(a); break;
     case 'hkp-partial-subsidy': await hkpPartialSubsidyForm(a); break;

@@ -6302,6 +6302,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return all(`SELECT * FROM current_records WHERE kind='hkpstart' AND patient=?
       AND json_extract(data,'$.plan.id')=? ORDER BY created DESC,id DESC`,plan.patient,plan.id).map(parseRecord);
   }
+  function hkpStartReplacementCandidates(history) {
+    const activeVersions = new Set(history.filter(row => row.data.status === 'Aktiv').map(row => row.data.plan.version));
+    const replaced = new Set(history.map(row => row.data.correction?.previous.id));
+    return history.filter(row => row.data.status === 'Aufgehoben' &&
+      !activeVersions.has(row.data.plan.version) && !replaced.has(row.id));
+  }
+  function hkpPriorStartCandidates(history,version) {
+    const earlier = history.filter(row => row.data.plan.version < version);
+    const active = earlier.filter(row => row.data.status === 'Aktiv');
+    const activeVersion = Math.max(0,...active.map(row => row.data.plan.version));
+    const revoked = hkpStartReplacementCandidates(earlier).filter(row => row.data.plan.version > activeVersion);
+    const revokedVersion = Math.max(0,...revoked.map(row => row.data.plan.version));
+    return {active:active.filter(row => row.data.plan.version === activeVersion),
+      revoked:revoked.filter(row => row.data.plan.version === revokedVersion)};
+  }
   function verifyHkpTreatmentStart(plan,start,completed) {
     check(start?.kind === 'hkpstart' && start.patient === plan.patient && start.data.status === 'Aktiv' &&
       start.data.plan.id === plan.id && start.data.plan.version === plan.version,
@@ -6332,6 +6347,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(revision,'Die frühere Planfassung zum Beginnnachweis fehlt.',409);
       verifyHkpTreatmentStart({...plan,version:revision.version,data:revision.data},previous,start.data.date);
     }
+    const {active,revoked} = hkpPriorStartCandidates(hkpTreatmentStarts(plan),plan.version);
+    const priorReview = start.data.earlierStartReview;
+    check(!revoked.length && !priorReview || priorReview?.reason &&
+      revoked.some(row => row.id === priorReview.previous.id && row.version === priorReview.previous.version),
+      'Die Prüfung des aufgehobenen früheren Beginns fehlt oder ist überholt. Prüfen Sie den aktuellen Beginnnachweis erneut.',409);
+    check(!active.length || active.some(row => row.id === start.data.continuation?.previous.id),
+      'Die frühere Fortsetzungsgrundlage hat sich geändert. Prüfen und verknüpfen Sie den aktuellen Beginnnachweis erneut.',409);
     check(!completed || start.data.date <= completed,
       'Der dokumentierte Behandlungsbeginn liegt nach dem Abschluss oder Abbruch.',409);
     return start;
@@ -6356,17 +6378,28 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       catch (error) { if (!(error instanceof Problem)) throw error; problem = error.message; }
     }
     audit(account.id,'hkp.treatment-start.read',plan.id);
-    return {active,history,problem};
+    const replaceable = hkpCurrentInvoice(plan.id) ? [] : hkpStartReplacementCandidates(history).map(row => row.id);
+    return {active,history,problem,replaceable};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/treatment-start$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     check(input.confirmed === true && input.approvalAvailableBeforeStart === true,
       'Bestätigen Sie die erste prothetische Maßnahme und dass die Bewilligung vor dieser Maßnahme vorlag.');
     return transaction(db,() => {
-      const plan = hkpInformationPlan(account,match[1]);
-      check(plan.version === input.version && plan.data.status === 'Angenommen' && !plan.data.hkp.approvalWaiver,
-        'Wählen Sie die aktuelle angenommene, genehmigungspflichtige Planfassung.',409);
-      check(!hkpTreatmentStarts(plan).some(row => row.data.status === 'Aktiv' && row.data.plan.version === plan.version),
+      const current = hkpInformationPlan(account,match[1]);
+      check(current.version === input.version,'Der HKP wurde zwischenzeitlich geändert. Öffnen Sie die Planansicht erneut.',409);
+      const history = hkpTreatmentStarts(current);
+      let plan = current, correction;
+      if (input.replaces) {
+        check(!hkpCurrentInvoice(current.id),'Verwerfen oder stornieren Sie zuerst die zugehörige Rechnung.',409);
+        const replaced = hkpStartReplacementCandidates(history).find(row => row.id === input.replaces.id && row.version === input.replaces.version);
+        check(replaced,'Wählen Sie den aktuellen aufgehobenen Nachweis, für den ein Ersatz benötigt wird.',409);
+        plan = {...current,...treatmentReference(current.patient,'plan',replaced.data.plan)};
+        correction = {previous:{id:replaced.id,version:replaced.version},reason:field(input.replaces.reason,'Grund der Berichtigung',2000,true)};
+      }
+      check(plan.data.status === 'Angenommen' && !plan.data.hkp.approvalWaiver,
+        'Wählen Sie eine angenommene, genehmigungspflichtige Planfassung.',409);
+      check(!history.some(row => row.data.status === 'Aktiv' && row.data.plan.version === plan.version),
         'Für diese Planfassung besteht bereits ein aktiver Beginnnachweis.',409);
       const payerId = field(input.payer,'Kostenträgervorgang bei Behandlungsbeginn',36,true);
       const {decision,approvalEvent} = hkpBillingApproval(plan,payerId,input.payerVersion);
@@ -6379,29 +6412,38 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const available = day(input.approvalAvailableOn,'Tag des tatsächlichen Bewilligungszugangs');
       check(available >= approvalEvent.hkpDecision.noticeDate && available <= note.data.date && note.data.date <= localDay(),
         'Der nachgewiesene Zugang muss ab Bescheiddatum und spätestens am Behandlungstag liegen.');
-      const previousStarts = hkpTreatmentStarts(plan).filter(row => row.data.status === 'Aktiv' && row.data.plan.version < plan.version);
-      let continuation;
+      const {active:previousStarts,revoked} = hkpPriorStartCandidates(history,plan.version);
+      let continuation, earlierStartReview;
       if (previousStarts.length) {
         check(input.continuationConfirmed === true,'Bestätigen Sie die tatsächliche Fortsetzung der früher begonnenen Versorgung.');
         const previousId = field(input.continuationPrevious,'Früherer Beginnnachweis',36,true);
-        const newestVersion = Math.max(...previousStarts.map(row => row.data.plan.version));
-        const previous = previousStarts.find(row => row.id === previousId && row.version === input.continuationPreviousVersion &&
-          row.data.plan.version === newestVersion);
+        const previous = previousStarts.find(row => row.id === previousId && row.version === input.continuationPreviousVersion);
         check(previous,'Wählen Sie den aktuellen Beginnnachweis der letzten früheren Planfassung.',409);
         check(previous.data.date <= note.data.date,'Der neue Behandlungsschritt darf nicht vor dem früheren Behandlungsbeginn liegen.',409);
         continuation = {previous:{id:previous.id,version:previous.version},
           reference:field(input.continuationReference,'Nachweis der Fortsetzung',2000,true)};
-      } else check(!input.continuationPrevious && input.continuationPreviousVersion == null && !input.continuationReference &&
-        input.continuationConfirmed !== true,'Für diese Planfassung ist kein früherer aktiver Beginnnachweis vorhanden.',409);
+      } else {
+        check(!input.continuationPrevious && input.continuationPreviousVersion == null && !input.continuationReference &&
+          input.continuationConfirmed !== true,'Für diese Planfassung ist kein früherer aktiver Beginnnachweis vorhanden.',409);
+      }
+      if (revoked.length) {
+        check(input.earlierStartReview?.confirmed === true,
+          'Ein früherer Beginnnachweis wurde aufgehoben. Berichtigen Sie ihn oder dokumentieren Sie den Abgleich mit dem tatsächlichen Behandlungsverlauf.',409);
+        const previous = revoked.find(row => row.id === input.earlierStartReview.id && row.version === input.earlierStartReview.version);
+        check(previous,'Wählen Sie einen aktuellen aufgehobenen Nachweis der letzten betroffenen Planfassung.',409);
+        earlierStartReview = {previous:{id:previous.id,version:previous.version},
+          reason:field(input.earlierStartReview.reason,'Begründung zum tatsächlichen Behandlungsverlauf',2000,true)};
+      }
+      check(!input.earlierStartReview || earlierStartReview,'Die Prüfung des früheren Beginnnachweises ist nicht mehr aktuell.',409);
       const data = {title:'Nachweis des prothetischen Behandlungsbeginns',date:note.data.date,status:'Aktiv',
         plan:{id:plan.id,version:plan.version},payer:{id:payerId,version:input.payerVersion,
           approvalVersion:decision.approvalVersion || input.payerVersion},treatment:{id:note.id,version:note.version},
         approvalAvailableOn:available,availabilityReference:field(input.availabilityReference,'Nachweis des Bewilligungszugangs',1200,true),
         measure:field(input.measure,'Erste prothetische Maßnahme',2000,true),confirmed:true,approvalAvailableBeforeStart:true,
-        ...(continuation ? {continuation} : {})};
+        ...(continuation ? {continuation} : {}),...(correction ? {correction} : {}),...(earlierStartReview ? {earlierStartReview} : {})};
       verifyHkpTreatmentStart(plan,{kind:'hkpstart',patient:plan.patient,data},null);
       const saved = saveRecord('hkpstart',plan.patient,data,account.id);
-      audit(account.id,'hkp.treatment-start.create',plan.id + ':' + saved.id);
+      audit(account.id,correction ? 'hkp.treatment-start.replace' : 'hkp.treatment-start.create',plan.id + ':' + saved.id);
       return saved;
     });
   });
@@ -6823,7 +6865,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const current = plan.data.status === 'Angenommen' && planBasis?.version === plan.version;
       return {id:row.id,planVersion:planBasis?.version,insurer,status,current,
         ...(decision ? {decision:{...decision,validUntil,version:hkpDecisionVersion,proof:!!event.document,
-          approvalProof:!!approvalEvent?.document,reference:event.reference || '',
+          approvalProof:!!approvalEvent?.document,approvalReference:approvalEvent?.reference || '',reference:event.reference || '',
           validitySource:decision.extension ? 'extension' : decision.validUntil ? 'notice' : validUntil ? 'standard' : null,
           validity:!validUntil ? 'unknown' : validUntil < today ? 'expired' : 'valid'}} : {})};
     });

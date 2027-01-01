@@ -399,12 +399,15 @@ function overview(archive,files) {
     }).join('') + '</ul>' : '');
   }
   function hkpStartFields(data) {
-    const {continuation,...fields} = data;
-    if (!continuation) return valueHtml(fields,'hkpstart');
-    const previous = continuation.previous || {};
-    return valueHtml(fields,'hkpstart') + '<dl><dt>Vorheriger Behandlungsbeginn</dt><dd>' +
+    const {continuation,correction,earlierStartReview,...fields} = data;
+    const details = [
+      [continuation,'Vorheriger Behandlungsbeginn','Nachweis der Fortsetzung',continuation?.reference],
+      [correction,'Ersetzter Beginnnachweis','Grund der Berichtigung',correction?.reason],
+      [earlierStartReview,'Geprüfter aufgehobener Beginnnachweis','Begründung zum tatsächlichen Behandlungsverlauf',earlierStartReview?.reason],
+    ].filter(([item]) => item).map(([{previous},heading,description,text]) => '<dt>' + heading + '</dt><dd>' +
       revisionReference(previous.id,previous.version,'Beginnnachweis · Fassung ' + previous.version) +
-      '</dd><dt>Nachweis der Fortsetzung</dt><dd>' + escape(continuation.reference) + '</dd></dl>';
+      '</dd><dt>' + description + '</dt><dd>' + escape(text) + '</dd>').join('');
+    return valueHtml(fields,'hkpstart') + (details ? '<dl>' + details + '</dl>' : '');
   }
   function planFields(data) {
     const continuation = data.hkp?.continuation;

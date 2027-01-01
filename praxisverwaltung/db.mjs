@@ -812,6 +812,33 @@ export function openDatabase(path) {
     });
   }
   const accountSchema = db.prepare("SELECT sql FROM sqlite_master WHERE name='accounts' AND type='table'").get().sql;
+  const therapyMemberSchema = db.prepare("SELECT sql FROM sqlite_master WHERE name='ebz_hkp_therapy_members' AND type='table'").get().sql;
+  if (/plan TEXT NOT NULL UNIQUE/.test(therapyMemberSchema)) {
+    db.exec('PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;');
+    try {
+      transaction(db,() => {
+        db.exec(`DROP TRIGGER IF EXISTS ebz_hkp_therapy_members_no_update;
+          DROP TRIGGER IF EXISTS ebz_hkp_therapy_members_no_delete;
+          CREATE TABLE ebz_hkp_therapy_members_new (
+            group_id TEXT NOT NULL REFERENCES ebz_hkp_therapy_groups(id), number INTEGER NOT NULL CHECK(number BETWEEN 1 AND 4),
+            plan TEXT NOT NULL, plan_version INTEGER NOT NULL, export TEXT NOT NULL UNIQUE REFERENCES ebz_exports(id),
+            PRIMARY KEY(group_id,number), UNIQUE(group_id,plan), FOREIGN KEY(plan,plan_version) REFERENCES revisions(record,version)
+          ) STRICT;
+          INSERT INTO ebz_hkp_therapy_members_new SELECT * FROM ebz_hkp_therapy_members;
+          DROP TABLE ebz_hkp_therapy_members;
+          ALTER TABLE ebz_hkp_therapy_members_new RENAME TO ebz_hkp_therapy_members;`);
+        if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Ungültige Therapieschrittzuordnung nach Schemaänderung.');
+      });
+    } finally { db.exec('PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;'); }
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_withdrawals (
+    group_id TEXT PRIMARY KEY REFERENCES ebz_hkp_therapy_groups(id), actor TEXT NOT NULL REFERENCES accounts(id),
+    created TEXT NOT NULL, reason TEXT NOT NULL CHECK(length(reason)>0), confirmations TEXT NOT NULL CHECK(json_valid(confirmations))
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_successors (
+    previous_group TEXT PRIMARY KEY REFERENCES ebz_hkp_therapy_withdrawals(group_id),
+    next_group TEXT NOT NULL UNIQUE REFERENCES ebz_hkp_therapy_groups(id), CHECK(previous_group<>next_group)
+  ) STRICT;`);
   if (!accountSchema.includes("'delegate'")) {
     db.exec('PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;');
     try {
@@ -842,6 +869,7 @@ export function openDatabase(path) {
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
     'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
+    'ebz_hkp_therapy_withdrawals','ebz_hkp_therapy_successors',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',
     'case_copy_requests','case_copy_events','case_copy_files','case_copy_receipts']) {
     db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_no_update BEFORE UPDATE ON ${table}

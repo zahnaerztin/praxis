@@ -5237,12 +5237,37 @@ function ebzApplications(applications,version,versionLabel,scrollLabel) {
 function hkpTherapyGroups(groups) {
   return panel('EBZ-Testgruppen für Therapieschritte',groups.length ? groups.map(group =>
     '<article class="panel-copy"><h3>Testgruppe vom ' + esc(displayDate(group.submissionDate)) + '</h3>' +
+    '<p>' + (group.withdrawnAt ? 'Intern zurückgestellt · ' + esc(group.withdrawalReason) + (group.successor ? ' · Nachfolgegruppe erstellt' : '') : 'Aktive Testgruppe') + '</p>' +
+    (group.downloads ? '<p>Für diese Gruppe wurden Testdateien heruntergeladen. Eine externe Weitergabe kann die Anwendung nicht ausschließen.</p>' : '') +
     detailList([['Begründung',group.reason],['Geprüfter Gesamtzuschuss',money(group.totalSubsidy)],
       ['Nachweis',group.totalSubsidyReference]]) + '<h4>Schritte in Reihenfolge</h4><ol>' +
     group.items.map(item => '<li><p class="long-text">' + esc('Planfassung ' + item.version + ' · ' + item.orderNumber +
       ' · Schema ' + item.schema) + '</p><div class="actions">' + link('Plan öffnen','record/' + item.plan,'plan','quiet') +
       '<a class="text-link" href="' + esc(item.download) + '">Testdatei herunterladen</a></div></li>').join('') +
-    '</ol></article>').join('') : empty('Es wurde noch keine Testgruppe für Therapieschritte erstellt.'));
+    '</ol><div class="actions">' + (!state.recovery && group.canWithdraw ?
+      button('Testgruppe intern zurückstellen','ebz-therapy-withdraw:' + group.items[0].plan + ':' + group.id,'quiet') :
+      !state.recovery && group.withdrawnAt && !group.successor ?
+        button('Neue Testgruppe erstellen','ebz-therapy-replace:' + group.items[0].plan + ':' + group.id,'quiet') : '') +
+    '</div></article>').join('') : empty('Es wurde noch keine Testgruppe für Therapieschritte erstellt.'));
+}
+async function hkpTherapyWithdraw(id,groupId) {
+  const group = (await api('/hkp/' + id + '/ebz-therapy-steps')).groups.find(item => item.id === groupId);
+  if (!group?.canWithdraw) throw new Error('Diese Testgruppe kann nicht mehr intern zurückgestellt werden.');
+  modal('Testgruppe intern zurückstellen',
+    '<p>Dies betrifft ausschließlich einen lokalen Test. Es erfolgt kein Widerruf bei einer Krankenkasse. Heruntergeladene Dateien können außerhalb der Anwendung weitergegeben worden sein. Bei Unsicherheit klären Sie die Weitergabe zuerst.</p>' +
+    (group.downloads ? '<p><strong>Für diese Gruppe wurden Testdateien heruntergeladen.</strong></p>' : '') +
+    group.items.map((item,index) => boolField('member' + index,'Schritt ' + item.number + ' · ' + item.orderNumber + ': ausschließlich lokal verwendet, nicht übermittelt.')).join('') +
+    area('reason','Grund der internen Zurückstellung','') + boolField('synthetic','Alle Angaben und Dateien betreffen ausschließlich einen fiktiven Testfall.'),
+    'Intern zurückstellen',async form => {
+      await api('/hkp/' + id + '/ebz-therapy-steps/' + groupId + '/withdraw','POST',{
+        synthetic:form.elements.synthetic.checked,localOnly:true,reason:form.elements.reason.value,
+        confirmedExports:group.items.filter((item,index) => form.elements['member' + index].checked).map(item => item.id)});
+      success('Testgruppe intern zurückgestellt. Die bisherigen Testdateien bleiben erhalten.');
+      await render();
+    });
+  const form = dialog.querySelector('form');
+  form.elements.synthetic.required = true;
+  group.items.forEach((item,index) => { form.elements['member' + index].required = true; });
 }
 const hkpLabels = {discuss:'Besprechung dokumentieren',accept:'Zustimmung dokumentieren',decline:'Ablehnung dokumentieren',
   revise:'Überarbeitung beginnen',withdraw:'Plan zurückziehen'};
@@ -7194,7 +7219,7 @@ async function ebzKbForm(id,kbr = false,original = '') {
   syncHospital();
   syncServices();
 }
-async function ebzForm(id,therapyGroup = false,parOriginal = '') {
+async function ebzForm(id,therapyGroup = false,parOriginal = '',therapyPrevious = '') {
   const [row,previous] = await Promise.all([api('/records/' + id),parOriginal ? api('/ebz/' + parOriginal) : null]);
   const par = row.kind === 'parstatus';
   const upt = par && row.data.type === 'UPT';
@@ -7203,6 +7228,7 @@ async function ebzForm(id,therapyGroup = false,parOriginal = '') {
   }
   const parInput = previous?.parInput || {};
   let candidates = [];
+  let previousTherapy = null;
   if (therapyGroup) {
     const accepted = (await list('plan',row.patient)).filter(plan => plan.data.hkp && plan.data.status === 'Angenommen');
     const eligibility = await Promise.all(accepted.map(async plan => {
@@ -7210,7 +7236,12 @@ async function ebzForm(id,therapyGroup = false,parOriginal = '') {
         api('/hkp/' + plan.id + '/ebz-therapy-steps')]);
       return {plan,applications,groups:groups.groups};
     }));
-    candidates = eligibility.filter(item => !item.groups.length && !item.applications.length).map(item => item.plan);
+    if (therapyPrevious) {
+      previousTherapy = eligibility.find(item => item.plan.id === id)?.groups.find(group => group.id === therapyPrevious);
+      if (!previousTherapy?.withdrawnAt || previousTherapy.successor) throw new Error('Die zurückgestellte Testgruppe ist nicht mehr verfügbar.');
+      candidates = previousTherapy.items.map(item => eligibility.find(entry => entry.plan.id === item.plan)?.plan).filter(Boolean);
+      if (candidates.length !== previousTherapy.items.length) throw new Error('Alle zugehörigen Pläne müssen aktuell angenommen sein.');
+    } else candidates = eligibility.filter(item => !item.groups.length && !item.applications.length).map(item => item.plan);
     if (!candidates.some(plan => plan.id === id) || candidates.length < 2) {
       modal('Therapieschritte als EBZ-Testgruppe',
         '<p>Für eine Testgruppe benötigen Sie mindestens zwei aktuell angenommene Heil- und Kostenpläne derselben Patientenakte ohne zugehörigen Testexport oder eine bestehende Testgruppe. Für diesen Plan ist derzeit keine passende Auswahl verfügbar.</p>','');
@@ -7288,7 +7319,7 @@ async function ebzForm(id,therapyGroup = false,parOriginal = '') {
     plan.data.title + ' · ' + displayDate(plan.data.date) + ' · Fassung ' + plan.version])];
   const therapyFields = therapyGroup ? sub('Therapieschritte in geplanter Reihenfolge',
     [1,2,3,4].map(number => select('step' + number,'Schritt ' + number + (number > 2 ? ' (optional)' : ''),
-      stepOptions,number === 1 ? id : '',number <= 2)).join('') +
+      stepOptions,previousTherapy?.items[number-1]?.plan || (!previousTherapy && number === 1 ? id : ''),number <= 2)).join('') +
     area('reason','Begründung für die Aufteilung in Therapieschritte','') +
     input('totalSubsidy','Festzuschuss für den gesamten Behandlungsfall (€)','','text',true) +
     area('totalSubsidyReference','Nachweis zum Festzuschuss des gesamten Behandlungsfalls','') +
@@ -7323,6 +7354,7 @@ async function ebzForm(id,therapyGroup = false,parOriginal = '') {
         if (!value.step3 && value.step4) throw new Error('Wählen Sie den dritten Schritt vor dem vierten Schritt aus.');
         const steps = ids.map(planId => ({id:planId,version:candidates.find(plan => plan.id === planId).version}));
         await api('/hkp/' + id + '/ebz-therapy-steps','POST',{...value,steps,
+          ...(therapyPrevious ? {previousGroup:therapyPrevious} : {}),
           synthetic:form.elements.synthetic.checked,patientAgreement:form.elements.patientAgreement.checked,
           reviewConfirmed:form.elements.reviewConfirmed.checked});
         success('EBZ-Testgruppe erstellt. Die Testdateien stehen bei jedem zugehörigen Plan bereit.');
@@ -9634,6 +9666,8 @@ async function runAction(action, target) {
       break;
     }
     case 'ebz-therapy-steps': await ebzForm(a,true); break;
+    case 'ebz-therapy-withdraw': await hkpTherapyWithdraw(a,b); break;
+    case 'ebz-therapy-replace': await ebzForm(a,true,'',b); break;
     case 'qm-review': await qmReviewForm(a); break;
     case 'gkv-case-new': await gkvCaseForm(null,a,b,c); break;
     case 'gkv-case-edit': await gkvCaseForm(a); break;

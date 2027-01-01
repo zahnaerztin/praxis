@@ -88,6 +88,7 @@ const labels = {
 };
 const additional = {
   ebz:'EBZ-Testanträge',ebzReplies:'EBZ-Testrückmeldungen',ebzDispatches:'EBZ-Testübergaben',
+  ebzTherapyGroups:'EBZ-Testgruppen für Therapieschritte',
   ebzDeliveryReports:'Technische EBZ-Testzustellberichte',ebzHkpExtensions:'EBZ-Testmitteilungen zur HKP-Verlängerung',uptOrigins:'Referenzen zu UPT-Testanträgen',
   ebzAmendments:'EBZ-Teständerungen von Heil- und Kostenplänen',
   ebzKbAmendments:'EBZ-Teständerungen zu Kiefergelenk und Kieferbruch',

@@ -1610,6 +1610,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM ebz_test_dispatches d JOIN ebz_exports e ON e.id=d.export JOIN records r ON r.id=e.plan
       JOIN accounts a ON a.id=d.actor LEFT JOIN accounts rv ON rv.id=d.revoked_by
       WHERE r.patient=? ORDER BY d.recorded_at,d.rowid`,patient.id);
+    const ebzTherapyGroups = all(`SELECT g.*,w.created AS withdrawn_at,w.reason AS withdrawal_reason,
+      w.confirmations,w.actor AS withdrawn_by,s.next_group AS successor FROM ebz_hkp_therapy_groups g
+      LEFT JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=g.id
+      LEFT JOIN ebz_hkp_therapy_successors s ON s.previous_group=g.id
+      WHERE g.patient=? ORDER BY g.created,g.id`,patient.id).map(group => ({...group,items:therapyGroupItems(group.id)}));
     const ebzDeliveryReports = all(`SELECT t.id,t.dispatch,d.export,t.reported_at,t.imported_at,t.report,a.name AS imported_by
       FROM ebz_test_delivery_reports t JOIN ebz_test_dispatches d ON d.id=t.dispatch
       JOIN ebz_exports e ON e.id=d.export JOIN records r ON r.id=e.plan JOIN accounts a ON a.id=t.actor
@@ -1704,7 +1709,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM visit_anamnesis_requests p JOIN records r ON r.id=p.appointment
       JOIN accounts a ON a.id=p.actor LEFT JOIN accounts w ON w.id=p.withdrawn_by
       WHERE r.patient=? ORDER BY p.requested_at,p.id`,patient.id);
-    return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzHkpExtensions,
+    return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,
@@ -8241,13 +8246,47 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       e.schema_version AS schema FROM ebz_hkp_therapy_members m JOIN ebz_exports e ON e.id=m.export
       WHERE m.group_id=? ORDER BY m.number`,id).map(item => ({...item,download:'/api/ebz/' + item.id + '/download'}));
   }
+  function withdrawnTherapyExport(id) {
+    return get(`SELECT w.group_id FROM ebz_hkp_therapy_members m JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=m.group_id
+      WHERE m.export=?`,id);
+  }
+  function therapyGroupHasActivity(id) {
+    return Boolean(get(`SELECT 1 FROM ebz_hkp_therapy_members m WHERE m.group_id=? AND
+      (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=m.export)
+       OR EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=m.export))`,id));
+  }
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-therapy-steps$/, clinicalRoles, ({account,match}) => {
     const plan = hkpAmendmentPlan(account,match[1]);
     const groups = all(`SELECT g.id,g.reason,g.total_subsidy AS totalSubsidy,g.subsidy_reference AS totalSubsidyReference,
-      g.submission_date AS submissionDate FROM ebz_hkp_therapy_groups g JOIN ebz_hkp_therapy_members m ON m.group_id=g.id
-      WHERE m.plan=? ORDER BY g.created,g.id`,plan.id).map(group => ({...group,items:therapyGroupItems(group.id)}));
+      g.submission_date AS submissionDate,w.created AS withdrawnAt,w.reason AS withdrawalReason,s.next_group AS successor,
+      (SELECT count(*) FROM ebz_hkp_therapy_members x JOIN audits a ON a.target=x.export
+        WHERE x.group_id=g.id AND a.action='ebz.export.download') AS downloads
+      FROM ebz_hkp_therapy_groups g JOIN ebz_hkp_therapy_members m ON m.group_id=g.id
+      LEFT JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=g.id
+      LEFT JOIN ebz_hkp_therapy_successors s ON s.previous_group=g.id
+      WHERE m.plan=? ORDER BY g.created,g.id`,plan.id).map(group => ({...group,items:therapyGroupItems(group.id),
+        canWithdraw:!group.withdrawnAt && !therapyGroupHasActivity(group.id)}));
     audit(account.id,'ebz.hkp_therapy.read',plan.id);
     return {groups};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-therapy-steps\/([0-9a-f-]+)\/withdraw$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.synthetic === true && input.localOnly === true,'Bestätigen Sie den ausschließlich lokalen Umgang mit fiktiven Daten.');
+    const reason = field(input.reason,'Grund der internen Zurückstellung',1500,true);
+    return transaction(db,() => {
+      const plan = hkpAmendmentPlan(account,match[1]);
+      check(get('SELECT 1 FROM ebz_hkp_therapy_members WHERE group_id=? AND plan=?',match[2],plan.id),'Testgruppe nicht gefunden.',404);
+      check(!get('SELECT 1 FROM ebz_hkp_therapy_withdrawals WHERE group_id=?',match[2]),'Diese Testgruppe wurde bereits zurückgestellt.',409);
+      const items = therapyGroupItems(match[2]);
+      check(Array.isArray(input.confirmedExports) && input.confirmedExports.length === items.length &&
+        new Set(input.confirmedExports).size === items.length && items.every(item => input.confirmedExports.includes(item.id)),
+        'Bestätigen Sie den ausschließlich lokalen Umgang für jedes Mitglied.');
+      check(!therapyGroupHasActivity(match[2]),
+        'Für mindestens ein Mitglied besteht eine Testübergabe oder Rückmeldung; die interne Zurückstellung ist gesperrt.',409);
+      run('INSERT INTO ebz_hkp_therapy_withdrawals VALUES (?,?,?,?,?)',match[2],account.id,now(),reason,JSON.stringify(input.confirmedExports));
+      audit(account.id,'ebz.hkp_therapy.withdraw',match[2]);
+      return {groupId:match[2],withdrawn:true};
+    });
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-therapy-steps$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -8258,13 +8297,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const ceiling = decimal(input.totalSubsidy,'Geprüfte Gesamtobergrenze',0,9999999999);
     return transaction(db,() => {
       const selected = hkpAmendmentPlan(account,match[1]);
+      const previous = input.previousGroup ? field(input.previousGroup,'Zurückgestellte Testgruppe',36,true) : null;
+      if (previous) {
+        const group = get(`SELECT g.patient,g.submission_date FROM ebz_hkp_therapy_groups g JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=g.id
+          WHERE g.id=? AND NOT EXISTS (SELECT 1 FROM ebz_hkp_therapy_successors s WHERE s.previous_group=g.id)`,previous);
+        check(group && group.patient === selected.patient,'Zurückgestellte Testgruppe nicht verfügbar.',409);
+        check(submissionDate >= group.submission_date,'Das simulierte Datum der Nachfolgegruppe liegt vor der ursprünglichen Testgruppe.',409);
+        const old = therapyGroupItems(previous);
+        check(old.length === input.steps.length && old.every(item => input.steps.some(step => step?.id === item.plan)),
+          'Die Nachfolgegruppe muss dieselben Pläne vollständig enthalten.',409);
+      }
       const plans = input.steps.map(item => {
         check(item && typeof item === 'object' && !Array.isArray(item),'Ungültige Planfassung.');
         const plan = hkpAmendmentPlan(account,field(item.id,'Plankennung',36,true));
         check(plan.version === item.version && plan.data.status === 'Angenommen' && plan.data.hkp.decision,
           'Alle Therapieschritte benötigen eine aktuelle angenommene Planfassung.',409);
-        check(!hkpTherapyMember(plan.id),'Dieser Plan gehört bereits zu einer Therapieschrittgruppe.',409);
-        check(!get("SELECT 1 FROM ebz_exports e WHERE e.plan=? AND substr(e.order_number,14,2)='ZE'",plan.id),
+        check(!get(`SELECT 1 FROM ebz_hkp_therapy_members m LEFT JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=m.group_id
+          WHERE m.plan=? AND w.group_id IS NULL`,plan.id),'Dieser Plan gehört bereits zu einer aktiven Therapieschrittgruppe.',409);
+        check(!hkpTherapyMember(plan.id) || previous,'Für einen Gruppenplan ist die zurückgestellte Vorgängergruppe erforderlich.',409);
+        check(!get(`SELECT 1 FROM ebz_exports e WHERE e.plan=? AND substr(e.order_number,14,2)='ZE'
+          AND NOT EXISTS (SELECT 1 FROM ebz_hkp_therapy_members m JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=m.group_id WHERE m.export=e.id)`,plan.id),
         'Für diesen Plan besteht bereits ein EBZ-Testvorgang.',409);
         check(!currentHkpAmendment(plan) && !hkpAmendmentOrigin(plan),
           'Ein bestehender Änderungsfall kann nicht als neue Therapieschrittgruppe exportiert werden.',409);
@@ -8287,6 +8339,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         run('INSERT INTO ebz_hkp_therapy_members VALUES (?,?,?,?,?)',groupId,index+1,plans[index].id,plans[index].version,id);
         audit(account.id,'ebz.export.create',id);
       }
+      if (previous) run('INSERT INTO ebz_hkp_therapy_successors VALUES (?,?)',previous,groupId);
       audit(account.id,'ebz.hkp_therapy.create',groupId);
       return {groupId,items:therapyGroupItems(groupId)};
     });
@@ -8494,6 +8547,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db, () => {
       const request = get('SELECT id,plan,xml,simulated_date,substr(order_number,14,2) AS area FROM ebz_exports WHERE id=?',match[1]);
       check(request,'EBZ-Testantrag nicht gefunden.',404);
+      check(!withdrawnTherapyExport(request.id),'Dieser Testexport wurde intern zurückgestellt.',409);
       check(date >= request.simulated_date,'Der dokumentierte Testversand liegt vor dem Testantrag.');
       const existing = get('SELECT id,export,simulated_date,reference FROM ebz_test_dispatches WHERE message_id=? AND revoked_at IS NULL',messageId);
       if (existing) {
@@ -8566,6 +8620,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const report = readEbzTestDsn(bytes);
     const digest = sha(bytes);
     return transaction(db, () => {
+      check(!withdrawnTherapyExport(match[1]),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       const dispatch = get('SELECT id,export,simulated_date FROM ebz_test_dispatches WHERE message_id=? AND revoked_at IS NULL',report.inReplyTo);
       check(dispatch,'Zur KIM-Message-ID ist keine aktive Testübergabe dokumentiert.',404);
       check(dispatch.export === match[1],'Der Zustellbericht gehört zu einem anderen Testvorgang.',422);
@@ -8619,6 +8674,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const existing = get('SELECT id,export FROM ebz_test_replies WHERE digest=?',digest);
       if (existing) return {id:existing.id,entry:existing.export,existing:true};
       const {request,dispatch} = resolveEbzTestReply(message);
+      check(!withdrawnTherapyExport(request.id),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       const originalHeader = readEbzTestExportHeader(request.xml);
       if (originalHeader.payerId !== message.payerId) {
         check(message.type === 'FEH' && dispatch && message.errors.some(error => error.code === '1Z005'),

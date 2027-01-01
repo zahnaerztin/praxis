@@ -271,6 +271,31 @@ function summary(db) {
         OR sum(coalesce(json_extract(v.data,'$.subsidy'),0))>g.total_subsidy LIMIT 1`).get();
     assert(!invalid,'Eine EBZ-Therapieschrittgruppe ist unvollständig oder widersprüchlich.');
   }
+  if (tables.has('ebz_hkp_therapy_withdrawals')) {
+    const invalid = db.prepare(`SELECT w.group_id FROM ebz_hkp_therapy_withdrawals w
+      JOIN ebz_hkp_therapy_groups g ON g.id=w.group_id
+      WHERE json_type(w.confirmations)<>'array' OR json_array_length(w.confirmations)<>g.step_count
+        OR EXISTS (SELECT 1 FROM ebz_hkp_therapy_members m WHERE m.group_id=g.id AND
+          (NOT EXISTS (SELECT 1 FROM json_each(w.confirmations) c WHERE c.value=m.export)
+           OR EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=m.export)
+           OR EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=m.export))) LIMIT 1`).get();
+    assert(!invalid,'Eine zurückgestellte EBZ-Therapieschrittgruppe ist widersprüchlich.');
+    const badSuccessor = db.prepare(`SELECT s.previous_group FROM ebz_hkp_therapy_successors s
+      JOIN ebz_hkp_therapy_groups a ON a.id=s.previous_group JOIN ebz_hkp_therapy_groups b ON b.id=s.next_group
+      WHERE a.patient<>b.patient OR a.step_count<>b.step_count OR b.created<a.created
+        OR EXISTS (SELECT 1 FROM ebz_hkp_therapy_members m WHERE m.group_id=a.id AND NOT EXISTS
+          (SELECT 1 FROM ebz_hkp_therapy_members n WHERE n.group_id=b.id AND n.plan=m.plan)) LIMIT 1`).get();
+    assert(!badSuccessor,'Eine EBZ-Therapieschritt-Nachfolge ist widersprüchlich.');
+    const duplicateActive = db.prepare(`SELECT m.plan FROM ebz_hkp_therapy_members m
+      LEFT JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=m.group_id
+      WHERE w.group_id IS NULL GROUP BY m.plan HAVING count(*)>1 LIMIT 1`).get();
+    assert(!duplicateActive,'Ein HKP gehört zu mehreren aktiven EBZ-Therapieschrittgruppen.');
+    const invalidChain = db.prepare(`WITH RECURSIVE chain(root,node) AS (
+      SELECT previous_group,next_group FROM ebz_hkp_therapy_successors
+      UNION SELECT chain.root,s.next_group FROM chain JOIN ebz_hkp_therapy_successors s ON s.previous_group=chain.node
+    ) SELECT root FROM chain WHERE root=node LIMIT 1`).get();
+    assert(!invalidChain,'Eine EBZ-Therapieschritt-Nachfolge enthält einen Zyklus.');
+  }
   if (tables.has('gkv_submission_events')) {
     const incomplete = db.prepare(`SELECT e.submission FROM gkv_submission_events e
       JOIN gkv_submission_events root ON root.id=e.submission

@@ -7467,6 +7467,7 @@ async function practiceWebsiteSettings() {
   const websiteLink = (path,label) => '<a class="btn" href="' + path + '" target="_blank" rel="noopener">' + label + ' ↗</a>';
   const canChange = !state.recovery;
   const pending = draftVersion > 0 && draftVersion !== published?.version;
+  const specialHours = draft.specialHours || [];
   return '<a class="text-link back" href="#settings">‹ Einstellungen</a>' +
     pageHead('Praxiswebsite','Öffentliche Informationen für Patientinnen und Patienten.',websiteLink('/praxis/vorschau','Entwurf ansehen')) +
     panel('Veröffentlichung',detailList([
@@ -7480,7 +7481,51 @@ async function practiceWebsiteSettings() {
     panel('Inhalte',detailList([['Praxisname',draft.name],['Überschrift',draft.headline],['Anschrift',[draft.street,draft.city].filter(Boolean).join(', ')],
       ['Leistungen',draft.services.length ? draft.services.map(service => service.title).filter(Boolean).join(', ') : ''],
       ['Impressum',draft.imprint ? 'Erfasst' : 'Offen'],['Datenschutzerklärung',draft.privacy ? 'Erfasst' : 'Offen']]),
-    canChange ? button('Entwurf bearbeiten','website-edit','edit','primary') : '');
+    canChange ? button('Entwurf bearbeiten','website-edit','edit','primary') : '') +
+    panel('Besondere Sprechzeiten',table(['Zeitraum','Hinweis','Stand im Entwurf',''],specialHours.map((row,index) => [
+      esc(displayDate(row.from) + (row.to === row.from ? '' : ' – ' + displayDate(row.to))),
+      '<strong>' + esc(row.title) + '</strong><small>' + esc(row.kind === 'closed' ? 'Geschlossen' : row.hours) + '</small>',
+      status(row.to < state.today ? 'Abgelaufen' : row.from > state.today ? 'Geplant' : 'Aktuell'),
+      '<div class="actions">' + websiteLink('/praxis/vorschau?datum=' + encodeURIComponent(row.from),'Vorschau am ersten Tag') +
+        (canChange ? button('Bearbeiten','website-hours:' + version + ':' + index,'edit') +
+          button('Entfernen','website-hours:' + version + ':' + index + ':remove','close') : '') + '</div>',
+    ]),'Es sind keine besonderen Sprechzeiten im Entwurf erfasst.'),
+    canChange && specialHours.length < 20 ? button('Sonderzeit hinzufügen','website-hours:' + version,'calendar','primary') : '');
+}
+async function specialWebsiteHoursForm(version,selected,operation) {
+  const {version:current,draft} = await api('/practice-website');
+  if (Number(version) !== current) throw new Error('Der Website-Entwurf wurde geändert. Öffnen Sie die Seite erneut.');
+  const entries = [...(draft.specialHours || [])];
+  const index = selected === undefined ? entries.length : Number(selected);
+  const existing = entries[index];
+  if (selected !== undefined && !existing) throw new Error('Die Sonderzeit wurde nicht gefunden.');
+  const remove = operation === 'remove';
+  const content = remove ? '<p>Entfernen Sie „' + esc(existing.title) + '“ aus dem Website-Entwurf.</p>' :
+    '<p class="panel-copy">Dieser Hinweis gilt auf der Website. Sperrzeiten für Terminbuchungen erfassen Sie im Terminkalender.</p>' +
+    grid(input('title','Öffentlicher Titel',existing?.title || '','text',true) +
+      select('kind','Art der Sonderzeit',[['closed','Praxis geschlossen'],['different','Abweichende Sprechzeiten']],existing?.kind || 'closed') +
+      input('from','Erster Tag',existing?.from || state.today,'date',true) +
+      input('to','Letzter Tag (optional)',existing?.to === existing?.from ? '' : existing?.to,'date') +
+      '<div class="wide" data-special-hours>' + input('hours','Sprechzeiten in diesem Zeitraum',existing?.hours || '') + '</div>' +
+      area('note','Öffentlicher Hinweis, etwa zur Vertretung',existing?.note,false));
+  modal(remove ? 'Sonderzeit entfernen' : existing ? 'Sonderzeit bearbeiten' : 'Besondere Sprechzeit hinzufügen',content,
+    remove ? 'Aus dem Entwurf entfernen' : 'Im Entwurf speichern',async form => {
+    if (remove) entries.splice(index,1);
+    else entries[index] = {...serialize(form),hours:form.elements.kind.value === 'different' ? form.elements.hours.value : ''};
+    await api('/practice-website','PUT',{...draft,version:current,specialHours:entries});
+    success(remove ? 'Sonderzeit aus dem Entwurf entfernt.' : 'Sonderzeit im Entwurf gespeichert.');
+    await render();
+  });
+  if (!remove) {
+    const form = dialog.querySelector('form');
+    const sync = () => {
+      const different = form.elements.kind.value === 'different';
+      setFormGroup(form.querySelector('[data-special-hours]'),different);
+      form.elements.hours.required = different;
+    };
+    form.elements.kind.addEventListener('change',sync);
+    sync();
+  }
 }
 async function editPracticeWebsite() {
   const {version,draft:d} = await api('/practice-website');
@@ -7507,7 +7552,8 @@ async function editPracticeWebsite() {
       const hours = websiteDays.map((_,index) => values['day' + index]);
       const services = Array.from({length:6},(_,index) => ({title:values['title' + index],description:values['description' + index]}))
         .filter(service => service.title.trim() || service.description.trim());
-      await api('/practice-website','PUT',{...values,version,hours,services,callbackEnabled:form.elements.callbackEnabled.checked});
+      await api('/practice-website','PUT',{...values,version,hours,services,specialHours:d.specialHours || [],
+        callbackEnabled:form.elements.callbackEnabled.checked});
       success('Website-Entwurf gespeichert.');
       await render();
     });
@@ -8170,6 +8216,7 @@ async function runAction(action, target) {
       break;
     }
     case 'website-edit': await editPracticeWebsite(); break;
+    case 'website-hours': await specialWebsiteHoursForm(a,b,c); break;
     case 'website-callback': await websiteCallbackForm(a,b); break;
     case 'website-publish': practiceWebsitePublication('publish',a); break;
     case 'website-withdraw': practiceWebsitePublication('withdraw',a); break;

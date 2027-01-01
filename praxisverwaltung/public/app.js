@@ -5611,7 +5611,8 @@ function hkpTreatmentStartPanel(plan,starts,overview) {
         'hkp-treatment-start-revoke:' + plan.id + ':' + record.id,'close','quiet') : '') + '</div></article>';
   }).join('') : issued ? '<p>Für die bereits freigegebene Rechnung liegt kein Beginnnachweis in diesem Verfahren vor.</p>' :
     '<p>Noch kein Behandlungsbeginn für diesen HKP dokumentiert.</p>';
-  return panel('Behandlungsbeginn',content + (starts.problem ? '<p>' + esc(starts.problem) + '</p>' : '') +
+  return panel('Behandlungsbeginn',content + (starts.problem ? '<p>' + esc(starts.problem) + '</p>' +
+    (overview.invoice?.status === 'Entwurf' ? '<p>Verwerfen Sie zunächst den zugehörigen Rechnungsentwurf, um den Beginnnachweis aufzuheben und erneut zu dokumentieren.</p>' : '') : '') +
     '<p>Dokumentieren Sie den ersten tatsächlich durchgeführten prothetischen Behandlungsschritt der jeweiligen angenommenen Planfassung. Die ursprüngliche Bewilligung muss bereits vorher vorgelegen haben. Frühere Nachweise bleiben unverändert; datieren Sie den ursprünglichen Beginn nicht neu.</p>',
     !state.recovery && plan.data.status === 'Angenommen' && !active && !issued ?
       button('Behandlungsbeginn dokumentieren','hkp-treatment-start:' + plan.id,'file') : '');

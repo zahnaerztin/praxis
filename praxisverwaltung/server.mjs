@@ -10090,7 +10090,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         ended_message_date:hkpTransferBasisValue.termination.date};
     }
     const hkpTransferReviews = hkpCase ? all(hkpTransferReviewRows + ' WHERE t.original_export=? ORDER BY t.created DESC,t.rowid DESC',
-      entry.id).map(parseHkpTransferReview) : [];
+      entry.id).map(parseHkpTransferReview).map(review => {
+      let problem = null;
+      if (hkpTransferPlan?.data.status !== 'Angenommen' || hkpTransferPlan.version !== review.plan_version)
+        problem = 'Die geprüfte HKP-Fassung ist nicht mehr aktuell und angenommen.';
+      else if (hkpTherapyMember(entry.plan))
+        problem = 'Der Plan gehört zu einer Therapieschrittgruppe; die Einzelprüfung ist nicht verfügbar.';
+      else if (!hkpTransferBasisValue) {
+        const latest = latestTestAnswer(entry.id);
+        problem = latest && latest.code !== '26' ?
+          'Die letzte Testrückmeldung lautet „' + latest.outcome + '“ (Kennzeichen ' + latest.code + '); eine passende Endemeldung zum Kassenwechsel ist nicht mehr aktuell.' :
+          'Es liegt keine aktuell nutzbare Testgrundlage mit passender Bewilligung und Endemeldung vor.';
+      }
+      else if (hkpTransferBasisValue.id !== review.original_export)
+        problem = 'Ein anderer Testantrag ist inzwischen die maßgebliche Grundlage.';
+      else if (hkpTransferBasisValue.approval.id !== review.approval_reply)
+        problem = 'Die zuletzt maßgebliche Testbewilligung vor der Endemeldung hat sich geändert.';
+      else if (hkpTransferBasisValue.termination.id !== review.coverage_end_reply)
+        problem = 'Die maßgebliche Test-Endemeldung hat sich geändert.';
+      return {...review,current:problem === null,problem};
+    }) : [];
     const hkpOriginalId = hkpExtension?.original_export || entry.id;
     const hkpExtensions = entry.area === 'ZE' ?
       all(hkpExtensionLinks + ' WHERE h.original_export=? ORDER BY e.rowid',hkpOriginalId) : [];

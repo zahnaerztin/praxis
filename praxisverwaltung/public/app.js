@@ -3857,6 +3857,7 @@ async function ebzDetail(id) {
       '<p class="panel-copy">Die Angaben sind als lokale Testprüfung dokumentiert. Es wurde keine EBZ-Datei erstellt und keine Kostenübernahme bestätigt.</p>') : '') +
     (parTransferReviews.length ? panel('Vorbereitete PAR-Kassenwechsel',parTransferReviews.map(review =>
       '<section class="ebz-reply"><div class="panel-heading"><h3>Prüfung vom ' + esc(timestamp(review.created)) + '</h3></div>' +
+      (review.current ? '<p>Aktuelle Testgrundlage</p>' : '<p><strong>Überholt:</strong> ' + esc(review.problem) + '</p>') +
       detailList([['Neue fiktive Krankenkasse',review.payerName],['Haupt-IK',review.payerId],
         ['Neuer Leistungsanspruch ab',displayDate(review.newCoverageStart)],['Simuliertes Erstellungsdatum',displayDate(review.submissionDate)],
         ['Prüfvermerk',review.evidence],['BEMA 4',String(review.previousServices.four)],['ATG',String(review.previousServices.atg)],

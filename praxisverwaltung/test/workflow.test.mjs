@@ -3511,7 +3511,8 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   await req('accounts',{cookie:admin,body:{name:'Ada',login:'ada',role:'patient',patient:first.id,password:pass}});
   const [office,portal] = await Promise.all(['office','ada'].map(name => login(name,pass)));
   const meta = {title:'Fiktive Röntgenaufnahme',date:'2025-01-03',origin:'In der Praxis aufgenommen',region:'Einzelzahn oder Teilbereich',
-    type:'Einzelzahnaufnahme',contextId:note.id,teeth:'16 17',indication:'Fiktiver Nachweis',expectedUid:dicomFixtureUid,confirmed:'on'};
+    type:'Einzelzahnaufnahme',contextId:note.id,contextVersion:note.version,teeth:'16 17',indication:'Fiktiver Nachweis',
+    expectedUid:dicomFixtureUid,confirmed:'on'};
   const path = person => 'patients/' + person.id + '/radiographs';
   function form(bytes,values={}) {
     const data = new FormData();
@@ -3533,7 +3534,7 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   assert.equal(saved.data.dicom.preview,true);
   assert.doesNotMatch(JSON.stringify(saved.data),/Beispiel\^Ada|FIKTIVE-QUELLE-77/);
   assert.equal((await req(path(first),{cookie:admin,form:form(original)})).data.existing,true);
-  await req(path(other),{cookie:admin,form:form(original,{contextId:''}),status:409});
+  await req(path(other),{cookie:admin,form:form(original,{contextId:'',contextVersion:''}),status:409});
   await req(path(first),{cookie:admin,form:form(fixtureDicom({sampleBias:1})),status:409});
   const file = 'radiographs/' + saved.id + '/file';
   await req(file,{cookie:portal,status:403});
@@ -6847,7 +6848,8 @@ test('case copies release only selected files for the exact patient and freeze e
   const context = await team('records/note',{patient:person.id,healthView:emptyHealthView,date:today,title:'Fiktiver Behandlungsbezug',body:'Testbezug'});
   const xrayForm = new FormData();
   for (const [key,value] of Object.entries({title:'Fiktive Röntgendatei',date:today,origin:'In der Praxis aufgenommen',
-    region:'Einzelzahn oder Teilbereich',type:'Einzelzahnaufnahme',contextId:context.id,teeth:'16',indication:'Fiktive Indikation',
+    region:'Einzelzahn oder Teilbereich',type:'Einzelzahnaufnahme',contextId:context.id,contextVersion:context.version,teeth:'16',
+    indication:'Fiktive Indikation',
     expectedUid:dicomFixtureUid,expectedDigest:createHash('sha256').update(image).digest('hex'),confirmed:'on'})) xrayForm.set(key,value);
   xrayForm.set('file',new Blob([image]),'fixture.dcm');
   const {row:xray} = (await req('patients/' + person.id + '/radiographs',{cookie:admin,form:xrayForm})).data;

@@ -1706,6 +1706,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ...(record.kind === 'radiograph' ? { download:'/api/radiographs/' + record.id + '/file' } : {}),
     }));
     const instrumentBatchEvidence = caseInstrumentBatchEvidence(entries);
+    const radiographIdentityReviews = entries.filter(entry => entry.kind === 'radiograph').map(entry => {
+      const current = entry.versions.at(-1);
+      let status = 'unavailable';
+      try {
+        const row = {id:entry.id,patient:entry.patient,version:current.version,data:current.data};
+        const stored = readDicomSeriesIdentity(current.data.dicom.series);
+        const birthSignature = stored && JSON.parse(stored.signatures).birth;
+        if (typeof birthSignature === 'string' && /^[0-9a-f]{64}$/.test(birthSignature)) {
+          status = radiographBirthReviewRequired(row,patient,{birthSignature}) ? 'open' : 'clear';
+        }
+      } catch {
+        // A missing or unreadable legacy index is not evidence that identity matches.
+      }
+      return {record:entry.id,version:current.version,status};
+    });
     const ebz = all(`SELECT e.id,e.plan,e.plan_version,e.created,e.simulated_date,e.order_number,e.schema_version,e.filename,e.message_type,
       EXISTS (SELECT 1 FROM ebz_hkp_extensions h WHERE h.notice=e.id) AS hkp_extension
       FROM ebz_exports e JOIN records r ON r.id=e.plan WHERE r.patient=? ORDER BY e.created,e.id`,patient.id)
@@ -1860,7 +1875,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,ebzKfoEndings,ebzKfoResumptions,ebzKfoCourseNotices,
       ebzKfoPaperNotices,ebzKfoPaperEndings,ebzKfoPaperFollowups,pmbBases,pmbAmendments,parTransferReviews,kfoTransferReviews,hkpTransferReviews,swsParEbzFiles,swsProstheticEbzFiles,swsLabFiles,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
-      consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,
+      consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,radiographIdentityReviews,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
       estimateInvoices,estimateDocuments,fillingBenefits,fillingDocuments,fillingInvoices,labInvoices,publications,messageReads,messageWorkflow,visitAnamnesisRequests};
   }
@@ -3993,12 +4008,29 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(regions.every(tooth => toothPositions.includes(tooth)) && new Set(regions).size === regions.length,
       'Geben Sie eindeutige gültige Zahnnummern nach FDI ein.');
     const contextId = field(input.contextId,'Zugehöriger Befund oder Behandlungseintrag',36);
+    const rawVersion = input.contextVersion;
+    const hasVersion = rawVersion !== undefined && rawVersion !== null && rawVersion !== '';
+    const version = hasVersion && /^(?:[1-9]\d*)$/.test(String(rawVersion)) ? Number(rawVersion) : null;
+    check(!hasVersion || Number.isSafeInteger(version) && version > 0,
+      'Die gewählte Bezugsfassung ist ungültig.',409,'radiograph_context_changed');
+    check(contextId || !hasVersion,'Wählen Sie einen zugehörigen Akteneintrag zur Bezugsfassung.',409,'radiograph_context_changed');
     let context = null;
     if (contextId) {
       const source = readRecord(contextId);
       check(source?.patient === patient.id && ['note','tooth','parstatus'].includes(source.kind),
         'Wählen Sie einen Befund oder Behandlungseintrag aus derselben Patientenakte.');
-      context = previous?.context?.id === source.id ? previous.context : {id:source.id,version:source.version,title:source.data.title};
+      const retained = previous?.context?.id === source.id && (!hasVersion || version === previous.context.version);
+      if (retained) {
+        const oldVersion = previous.context.version;
+        check(oldVersion == null || Number.isSafeInteger(oldVersion) && oldVersion > 0 &&
+          get('SELECT 1 FROM revisions WHERE record=? AND version=?',source.id,oldVersion),
+        'Die bisherige Bezugsfassung ist nicht mehr verfügbar.',409,'radiograph_context_changed');
+        context = previous.context;
+      } else {
+        check(hasVersion && version === source.version,
+          'Der zugehörige Eintrag wurde geändert. Wählen Sie die aktuelle Fassung erneut.',409,'radiograph_context_changed');
+        context = {id:source.id,version:source.version,title:source.data.title};
+      }
     }
     return {title:field(input.title,'Aufnahmebezeichnung',200,true),date,dateReason,origin,teeth:regions,context,
       source:field(input.source,'Externe Quelle oder Praxisgerät',200,origin === 'Extern übernommen'),
@@ -4060,6 +4092,19 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(existing.patient === patient.id && existing.digest === digest,
         'Diese DICOM-Bildkennung ist bereits anderweitig erfasst oder die Originaldatei weicht ab.',409);
       let row = radiographRecord(account,existing.record);
+      const oldDateWithoutReason = !Object.hasOwn(row.data,'dateReason') && !field(input.dateReason,'Begründung',1000) &&
+        input.date === row.data.date;
+      const originalForComparison = oldDateWithoutReason ? {...info,acquisitionInvalid:false,acquisition:''} : info;
+      const metadata = radiographMetadata(input,patient,originalForComparison,row.data);
+      const keys = ['title','date','dateReason','origin','teeth','context','source','type','region','indication','finding','exposure'];
+      const existingValue = key => row.data[key] ?? (key === 'teeth' ? [] : key === 'context' ? null : '');
+      const comparable = (key,value) => key === 'teeth' && Array.isArray(value) ? [...value].sort() : value;
+      if (!keys.every(key => JSON.stringify(comparable(key,metadata[key])) === JSON.stringify(comparable(key,existingValue(key))))) {
+        const error = new Problem(409,'Dieses DICOM-Original liegt bereits mit anderen Angaben in der Akte. Öffnen und berichtigen Sie die vorhandene Aufnahme.',
+          'radiograph_metadata_conflict');
+        error.radiograph = {id:row.id,version:row.version};
+        throw error;
+      }
       if (!Object.hasOwn(row.data.dicom,'instance') || !Object.hasOwn(row.data.dicom,'acquisitionInvalid')) {
         row = saveRecord(row.kind,patient.id,{...row.data,dicom:info,seriesReadAt:now()},account.id,row);
       }
@@ -4081,7 +4126,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       let form;
       try { form = await new Response(raw,{headers:{'Content-Type':mime}}).formData(); }
       catch { throw new Problem(400,'Das DICOM-Formular konnte nicht gelesen werden.'); }
-      const allowed = ['title','date','dateReason','origin','teeth','source','contextId','type','region','indication','finding','exposure',
+      const allowed = ['title','date','dateReason','origin','teeth','source','contextId','contextVersion','type','region','indication','finding','exposure',
         'expectedUid','expectedDigest','confirmed','file'];
       check(Array.from(form.entries()).every(([key,value]) => allowed.includes(key) && form.getAll(key).length === 1 &&
         (key === 'file' || typeof value === 'string')),'Das DICOM-Formular enthält ungültige oder doppelte Felder.');
@@ -12781,7 +12826,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       throw new Problem(404,'Seite nicht gefunden.');
     } catch (error) {
       if (!(error instanceof Problem)) console.error(error.name, error.code);
-      if (!res.headersSent) json(res,error instanceof Problem ? {error:error.message,code:error.code,scan:error.scan,
+      if (!res.headersSent) json(res,error instanceof Problem ? {error:error.message,code:error.code,scan:error.scan,radiograph:error.radiograph,
         visitRequests:error.visitRequests} :
         {error:'Interner Serverfehler.'},error.status || 500);
       else res.end();

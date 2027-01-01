@@ -279,6 +279,10 @@ Erfassen Sie die Aufnahmeart, Region und bei Bedarf Zahnnummern, einen zugehöri
 
 **Bild anzeigen** öffnet die lokale Sichtungsvorschau für unterstützte unkomprimierte Graustufen-Einzelbilder. Sie können das Fenster justieren, Grauwerte umkehren, vergrößern und das Bild verschieben. Unterstützte komprimierte Dateien, Rohbilder und Mehrbildobjekte bleiben als Originale abrufbar. Die Vorschau dient der Sichtung. Diagnostisch validierte Befundung und die direkte Geräte- oder PACS-Anbindung stehen aus. [DICOM zu Bildklassen](https://dicom.nema.org/medical/dicom/current/output/chtml/part04/sect_b.5.html), [DICOM zur Graustufen-Fensterung](https://dicom.nema.org/medical/dicom/2024d/output/chtml/part03/sect_C.11.2.html)
 
+Die Sichtungsvorschau berücksichtigt das in der Datei angegebene Pixelverhältnis. Bei fehlenden verwertbaren Angaben wird das Raster mit quadratischen Pixeln dargestellt. Die Proportionen beziehen sich auf die Darstellung der Bildpixel. [DICOM zu Pixelabständen](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_10.7.html), [DICOM zum Pixelverhältnis](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.7.6.3.html#sect_C.7.6.3.1.7)
+
+Hat sich der ausgewählte Aktenbezug geändert, laden Sie die Bezugsfassungen neu und wählen die geprüfte Fassung. Der Entwurf und die Dateiauswahl bleiben dabei erhalten. Bei einem identischen Original mit abweichenden Angaben führt ein Link zur gespeicherten Aufnahme, an der Sie den Befund berichtigen können. Das interne Aktenpaket verlinkt auf die dokumentierte Bezugsfassung und zeigt den Identitätsprüfstand beim Export.
+
 Ergibt sich nach einer Stammdatenkorrektur ein Widerspruch zum Geburtsdatum im DICOM-Kopf, öffnen Sie an der Aufnahme **Identitätsabgleich dokumentieren**. Erfassen Sie, anhand welcher Originalunterlagen Sie die Aufnahme zugeordnet haben. Bei einer Serie können Sie die offenen Aufnahmen gemeinsam abgleichen. Der Nachweis erhält eine eigene Fassung neben Befund und Aufnahmedaten.
 
 ### DICOM-Serien importieren und durchblättern

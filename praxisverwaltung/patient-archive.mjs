@@ -450,15 +450,15 @@ function overview(archive,files) {
         '<dt>Zugrunde liegende Gesprächsfassung</dt><dd>' + reference(conversationVersion,'Aufklärungsgespräch') + '</dd></dl></li>';
     }).join('') + '</ol>';
   }
-  function scanFields(data) {
+  function scanFields(data,kind='scan') {
     const {context,...fields} = data;
-    if (!context?.id) return valueHtml(data,'scan');
+    if (!context?.id) return valueHtml(data,kind);
     const label = context.title || 'Zugehöriger Akteneintrag';
     const reference = Number.isSafeInteger(context.version) && context.version > 0 ?
       revisionReference(context.id,context.version,label + ' · Fassung ' + context.version) :
       (entries.has(context.id) ? '<a href="#eintrag-' + escape(context.id) + '">' + escape(label) +
         '</a> · Fassung nicht dokumentiert' : escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
-    return valueHtml(fields,'scan') + '<dl><dt>Zugehöriger Akteneintrag</dt><dd>' + reference + '</dd></dl>';
+    return valueHtml(fields,kind) + '<dl><dt>Zugehöriger Akteneintrag</dt><dd>' + reference + '</dd></dl>';
   }
   function periodontalFields(data) {
     const {baselineId,baselineVersion,caseId,...fields} = data;
@@ -700,7 +700,8 @@ function overview(archive,files) {
   }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
-    ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],['tooth',toothFields],
+    ['parstatus',periodontalFields],['scan',scanFields],['radiograph',data => scanFields(data,'radiograph')],
+    ['instrumentuse',instrumentUseFields],['consent',consentFields],['tooth',toothFields],
     ['healthprofile',healthProfileFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],['kfopaper',kfoPaperFields],
@@ -767,8 +768,13 @@ function overview(archive,files) {
       '<div id="' + escape(versionAnchor(entry.id,version)) + '">' +
       (renderFields ? renderFields(data) : valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind)) + '</div></details>').join('');
     const latest = entry.versions.at(-1)?.data;
+    const identity = entry.kind === 'radiograph' ? (archive.radiographIdentityReviews || []).find(item => item.record === entry.id) : null;
+    const identityText = identity ? ({open:'Erneuter Identitätsabgleich offen',clear:'Kein offener Identitätsabgleich festgestellt',
+      unavailable:'Identitätsabgleich konnte nicht zuverlässig geprüft werden'})[identity.status] || 'Prüfstatus nicht verfügbar' : 'Prüfstatus nicht dokumentiert';
+    const identityNotice = entry.kind === 'radiograph' ? '<p>Identitätsabgleich zum Exportzeitpunkt: <strong>' + escape(identityText) +
+      '</strong>' + (identity?.version ? ' · ' + revisionReference(entry.id,identity.version,'Geprüfte Bildfassung ' + identity.version) : '') + '</p>' : '';
     return '<article id="eintrag-' + escape(entry.id) + '"><h3>' + escape(kinds[entry.kind] || entry.kind) +
-      (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + versions + '</article>';
+      (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + identityNotice + versions + '</article>';
   }).join('');
   const metadata = Object.entries(additional).filter(([key]) => archive[key]?.length).map(([key,label]) =>
     '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' +

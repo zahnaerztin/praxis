@@ -2490,13 +2490,22 @@ async function radiographSeriesView(id) {
 
 async function radiographForm(patientId,id,batch=false) {
   const context = clinicalRecordFormContext();
-  const row = id ? await api('/records/' + id) : null;
-  const [patient,records,dicom] = await Promise.all([api('/patients/' + (row?.patient || patientId)),
-    list(null,row?.patient || patientId),row && radiographHeaderFor(row)]);
+  let row,patient,records,dicom;
+  try {
+    row = id ? await api('/records/' + id) : null;
+    [patient,records,dicom] = await Promise.all([api('/patients/' + (row?.patient || patientId)),
+      list(null,row?.patient || patientId),row && radiographHeaderFor(row)]);
+  } catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
   const d = row?.data || {};
-  const linked = [['','Ohne Zuordnung'],...records.filter(item => ['note','tooth','parstatus'].includes(item.kind))
-    .map(item => [item.id,item.data.title + ' · ' + displayDate(item.data.date)])];
+  const pinned = d.context?.id ? d.context.id + ':' + (d.context.version || '') : '';
+  const choices = items => {
+    const options = [['','Ohne Zuordnung'],...items.filter(item => ['note','tooth','parstatus'].includes(item.kind))
+      .map(item => [item.id + ':' + item.version,item.data.title + ' · ' + displayDate(item.data.date) + ' · Fassung ' + item.version])];
+    if (pinned && !options.some(([key]) => key === pinned)) options.push([pinned,
+      (d.context.title || 'Bisheriger Bezug') + (d.context.version ? ' · bisher zugeordnete Fassung ' + d.context.version : ' · Fassung nicht dokumentiert')]);
+    return options;
+  };
   const upload = '<label class="wide">' + (batch ? 'DICOM-Dateien derselben Serie' : 'DICOM-Datei bis 64 MiB') +
     '<input name="file" type="file" required' + (batch ? ' multiple' : '') + '></label>' +
     '<div class="wide" data-dicom-identity></div><div class="wide">' +
@@ -2504,6 +2513,7 @@ async function radiographForm(patientId,id,batch=false) {
   let inspected = [];
   let worker;
   let timeout;
+  let failedContext = null, contextRefreshNeeded = false;
   function stopInspection() {
     clearTimeout(timeout);
     worker?.terminate();
@@ -2518,7 +2528,10 @@ async function radiographForm(patientId,id,batch=false) {
       select('region','Aufnahmebereich',[['','Bitte auswählen'],...radiographRegions],d.region) +
       input('teeth','Zähne nach FDI (optional)',d.teeth?.join(' ')) +
       input('source','Externe Quelle oder Praxisgerät',d.source) +
-      select('contextId','Zugehöriger Befund oder Behandlungseintrag',linked,d.context?.id || '',false) +
+      select('contextChoice','Zugehöriger Befund oder Behandlungseintrag',choices(records),pinned,false) +
+      '<div class="wide"><button type="button" class="btn quiet" data-dicom-context-refresh>Aktenbezüge erneut laden</button>' +
+      '<p role="status" aria-live="polite" data-dicom-context-status></p><div data-dicom-conflict></div>' +
+      '<p role="status" aria-live="polite" data-dicom-submit-status></p></div>' +
       '<div class="wide" data-dicom-date-reason hidden>' + area('dateReason','Begründung zum abweichenden oder ungültigen DICOM-Aufnahmedatum',d.dateReason) + '</div>' +
       area('indication','Rechtfertigende Indikation oder dokumentierter Anlass',d.indication,false) +
       area('exposure','Expositionsangaben laut Gerät oder Protokoll',d.exposure,false) +
@@ -2526,40 +2539,98 @@ async function radiographForm(patientId,id,batch=false) {
         radiographIdentityFields(dicom) : '')),
     id ? 'Berichtigung speichern' : batch ? 'DICOM-Serie speichern' : 'DICOM-Original speichern',async form => {
     context.checkView();
-    if (row) {
-      await api('/radiographs/' + id,'PUT',{...serialize(form),...radiographIdentityValues(form,patient),version:row.version});
-      success('Röntgendokumentation gespeichert.');
-      if (context.onOriginalView(form)) await render();
-      return;
+    const {contextChoice,...values} = serialize(form);
+    const [contextId,rawVersion] = (contextChoice || '').split(':');
+    const contextVersion = rawVersion ? Number(rawVersion) : null;
+    if (contextRefreshNeeded || (contextChoice && contextChoice === failedContext))
+      throw new Error('Laden Sie die Aktenbezüge erneut und wählen Sie die passende aktuelle Fassung.');
+    if (contextId && ((!contextVersion && contextChoice !== pinned) ||
+      (contextVersion && (!Number.isSafeInteger(contextVersion) || contextVersion < 1))))
+      throw new Error('Wählen Sie eine gültige Bezugsfassung.');
+    const reference = {contextId:contextId || '',...(contextVersion ? {contextVersion} : {})};
+    let body;
+    if (!row) {
+      const files = [...form.elements.file.files];
+      if (!files.length || inspected.length !== files.length || files.some((file,index) => file !== inspected[index].file))
+        throw new Error('Warten Sie, bis die DICOM-Kopfdaten geprüft sind.');
+      if (!form.elements.confirmed.checked) throw new Error('Bestätigen Sie den Abgleich von Datei und Patientenakte.');
+      if (batch) {
+        const {file,...metadata} = values;
+        body = new FormData();
+        body.append('metadata',JSON.stringify({...metadata,...reference,confirmed:true,
+          expected:inspected.map(item => ({uid:item.info.uid,digest:item.digest}))}));
+        for (const original of files) body.append('file',original);
+      } else {
+        body = new FormData(form);
+        body.delete('contextChoice');
+        body.set('contextId',reference.contextId);
+        if (contextVersion) body.set('contextVersion',String(contextVersion));
+        body.set('expectedUid',inspected[0].info.uid);
+        body.set('expectedDigest',inspected[0].digest);
+      }
     }
-    const files = [...form.elements.file.files];
-    if (!files.length || inspected.length !== files.length || files.some((file,index) => file !== inspected[index].file)) {
-      throw new Error('Warten Sie, bis die DICOM-Kopfdaten geprüft sind.');
-    }
-    if (!form.elements.confirmed.checked) throw new Error('Bestätigen Sie den Abgleich von Datei und Patientenakte.');
-    if (batch) {
-      const {file,...values} = serialize(form);
-      const body = new FormData();
-      body.append('metadata',JSON.stringify({...values,confirmed:true,expected:inspected.map(item => ({uid:item.info.uid,digest:item.digest}))}));
-      for (const original of files) body.append('file',original);
-      indicator.textContent = 'Die Serie wird übertragen und auf dem Praxisserver geprüft.';
-      const response = await fetch('/api/patients/' + patient.id + '/dicom-series',{method:'POST',body});
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
-      success(data.imported + ' neue und ' + data.existing + ' bereits vorhandene DICOM-Dateien.');
-      if (context.onOriginalView(form)) return () => go('dicom-series/' + data.id);
-      return;
-    }
-    const body = new FormData(form);
-    body.set('expectedUid',inspected[0].info.uid);
-    body.set('expectedDigest',inspected[0].digest);
-    const response = await fetch('/api/patients/' + patient.id + '/radiographs',{method:'POST',body});
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    success(result.existing ? 'Dieses DICOM-Original liegt bereits in der Akte.' : 'DICOM-Original gespeichert.');
-    if (context.onOriginalView(form)) return () => go('record/' + result.row.id);
+    const controls = [...form.querySelectorAll('input,select,textarea,button')].map(control => [control,control.disabled]);
+    controls.forEach(([control]) => { control.disabled = true; });
+    try {
+      if (row) {
+        await api('/radiographs/' + id,'PUT',{...values,...reference,...radiographIdentityValues(form,patient),version:row.version});
+        success('Röntgendokumentation gespeichert.');
+        if (context.onOriginalView(form)) return () => render();
+        return;
+      }
+      submitStatus.textContent = batch ? 'Die Serie wird übertragen und auf dem Praxisserver geprüft.' :
+        'Die DICOM-Datei wird übertragen und auf dem Praxisserver geprüft.';
+      const response = await fetch('/api/patients/' + patient.id + (batch ? '/dicom-series' : '/radiographs'),{method:'POST',body});
+      const result = await response.json();
+      if (!response.ok) throw Object.assign(new Error(result.error),{code:result.code,radiograph:result.radiograph});
+      success(batch ? result.imported + ' neue und ' + result.existing + ' bereits vorhandene DICOM-Dateien.' :
+        result.existing ? 'Dieses DICOM-Original liegt bereits in der Akte.' : 'DICOM-Original gespeichert.');
+      if (context.onOriginalView(form)) return () => go(batch ? 'dicom-series/' + result.id : 'record/' + result.row.id);
+    } catch (error) {
+      if (!row && context.onOriginalView(form)) submitStatus.textContent = 'Die Übertragung konnte nicht bestätigt werden. Ihre Angaben und die Dateiauswahl bleiben erhalten.';
+      if (context.onOriginalView(form) && error.code === 'radiograph_context_changed') {
+        failedContext = contextChoice;
+        contextRefreshNeeded = true;
+        sourceStatus.textContent = 'Der Aktenbezug wurde geändert. Laden Sie die Auswahl erneut und prüfen Sie die Fassung. Ihre Eingaben bleiben erhalten.';
+      }
+      if (context.onOriginalView(form) && error.code === 'radiograph_metadata_conflict' && error.radiograph?.id) {
+        const original = error.radiograph;
+        conflict.innerHTML = '<p>Das DICOM-Original ist bereits mit anderen Angaben gespeichert · Fassung ' + esc(original.version) + '.</p>' +
+          '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + href('record/' + original.id) + '">Gespeicherte Aufnahme in neuem Tab öffnen</a>';
+      }
+      throw error;
+    } finally { controls.forEach(([control,disabled]) => { control.disabled = disabled; }); }
   });
   const form = dialog.querySelector('form');
+  const sourceChoice = form.elements.contextChoice;
+  const sourceRefresh = form.querySelector('[data-dicom-context-refresh]');
+  const sourceStatus = form.querySelector('[data-dicom-context-status]');
+  const conflict = form.querySelector('[data-dicom-conflict]');
+  const submitStatus = form.querySelector('[data-dicom-submit-status]');
+  sourceRefresh.addEventListener('click',async () => {
+    contextRefreshNeeded = true;
+    sourceRefresh.disabled = true;
+    sourceChoice.disabled = true;
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    sourceStatus.textContent = 'Aktenbezüge werden geladen …';
+    try {
+      context.checkView();
+      const current = await list(null,patient.id);
+      if (!context.onOriginalView(form)) return;
+      const options = choices(current);
+      const selected = sourceChoice.value;
+      const previousLabel = sourceChoice.selectedOptions[0]?.textContent || 'Bisherige Auswahl';
+      if (selected && !options.some(([key]) => key === selected)) options.push([selected,previousLabel + ' · vorherige Auswahl']);
+      sourceChoice.replaceChildren(...options.map(([value,label]) => new Option(label,value,false,value === selected)));
+      contextRefreshNeeded = false;
+      form.querySelector('.form-error').hidden = true;
+      sourceStatus.textContent = selected && selected === failedContext ?
+        'Wählen und prüfen Sie die aktuelle Bezugsfassung. Die bisherige Auswahl bleibt sichtbar.' :
+        'Aktenbezüge aktualisiert. Prüfen Sie die gewählte Fassung.';
+    } catch (error) { if (form.isConnected) sourceStatus.textContent = error.message; }
+    finally { sourceRefresh.disabled = false; sourceChoice.disabled = false; submit.disabled = false; }
+  });
   const dateReason = form.querySelector('[data-dicom-date-reason]');
   const syncFields = () => {
     const external = form.elements.origin.value === 'Extern übernommen';

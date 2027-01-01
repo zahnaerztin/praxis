@@ -27,7 +27,8 @@ function ushort(value) {
 
 export function fixtureDicom({uid=dicomFixtureUid,syntax=explicitSyntax,patientName='Beispiel^Ada',birth='19900105',
   acquisition='20250103',width=256,height=192,photo='MONOCHROME2',sampleBias=0,frames=1,compressed=false,
-  sopClass=classUid,series='2.25.640000000000000000000000011',instance,position,orientation=[1,0,0,0,1,0]}={}) {
+  sopClass=classUid,series='2.25.640000000000000000000000011',instance,position,orientation=[1,0,0,0,1,0],
+  spacing=position ? '0.3\\0.4' : '',imagerSpacing='',scannedSpacing='',pixelRatio=''}={}) {
   const header = Buffer.alloc(132);
   header.write('DICM',128);
   const meta = Buffer.concat([
@@ -50,13 +51,16 @@ export function fixtureDicom({uid=dicomFixtureUid,syntax=explicitSyntax,patientN
   return Buffer.concat([header,element(2,0,'UL',length),meta,
     tag(8,0x16,'UI',sopClass),tag(8,0x18,'UI',uid),tag(8,0x22,'DA',acquisition),tag(8,0x60,'CS',position ? 'CT' : 'IO'),
     tag(0x10,0x10,'PN',patientName),tag(0x10,0x20,'LO','FIKTIVE-QUELLE-77'),tag(0x10,0x30,'DA',birth),
+    ...(imagerSpacing ? [tag(0x18,0x1164,'DS',imagerSpacing)] : []),
+    ...(scannedSpacing ? [tag(0x18,0x2010,'DS',scannedSpacing)] : []),
     tag(0x20,0x0d,'UI','2.25.640000000000000000000000010'),tag(0x20,0x0e,'UI',series),
     ...(instance === undefined ? [] : [tag(0x20,0x13,'IS',String(instance))]),
     ...(position ? [tag(0x20,0x32,'DS',position.join('\\')),tag(0x20,0x37,'DS',orientation.join('\\')),
       tag(0x20,0x52,'UI','2.25.640000000000000000000000104')] : []),
     tag(0x28,2,'US',ushort(1)),tag(0x28,4,'CS',photo),...(frames > 1 ? [tag(0x28,8,'IS',String(frames))] : []),
     tag(0x28,0x10,'US',ushort(height)),tag(0x28,0x11,'US',ushort(width)),
-    ...(position ? [tag(0x28,0x30,'DS','0.3\\0.4')] : []),tag(0x28,0x100,'US',ushort(16)),
+    ...(spacing ? [tag(0x28,0x30,'DS',spacing)] : []),...(pixelRatio ? [tag(0x28,0x34,'IS',pixelRatio)] : []),
+    tag(0x28,0x100,'US',ushort(16)),
     tag(0x28,0x101,'US',ushort(12)),tag(0x28,0x102,'US',ushort(11)),tag(0x28,0x103,'US',ushort(0)),
     tag(0x28,0x1050,'DS','2048'),tag(0x28,0x1051,'DS','4096'),
     element(0x7fe0,0x10,compressed ? 'OB' : 'OW',image,implicit,compressed),

@@ -55,6 +55,17 @@ function geometryValues(ds,tag,length) {
   return numbers.every(number => Number.isFinite(number) && Math.abs(number) < 1e6) ? numbers : null;
 }
 
+const usablePixelSpacing = values => values?.every(value => value >= 0.0001 && value <= 100);
+
+function displayPixelAspect(ds,spacing) {
+  const pair = [spacing,geometryValues(ds,'x00181164',2),geometryValues(ds,'x00182010',2)].find(usablePixelSpacing);
+  if (pair) return pair[1]/pair[0];
+  const ratio = str(ds,'x00280034').split('\\').map(value => value.trim());
+  if (ratio.length === 2 && ratio.every(value => /^\+?\d{1,12}$/.test(value) && Number(value) > 0))
+    return Number(ratio[1])/Number(ratio[0]);
+  return 1;
+}
+
 function encapsulated(bytes,offset) {
   const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   let items = 0;
@@ -142,13 +153,14 @@ export function readDicom(bytes,parser) {
   const orientation = geometryValues(ds,'x00200037',6);
   const spacing = geometryValues(ds,'x00280030',2);
   const localizer = /(?:^|\\)(?:LOCALIZER|SCOUT)(?:\\|$)/i.test(str(ds,'x00080008'));
-  const geometry = validUid(frame) && position && orientation && spacing?.every(value => value >= 0.0001 && value <= 100) ?
+  const geometry = validUid(frame) && position && orientation && usablePixelSpacing(spacing) ?
     {frame,position,orientation,spacing} : null;
   const preview = projectionPreview && displayable;
   const stackPreview = classUid === storage + '2' && !localizer && !!geometry && displayable;
   const info = {uid,study,series,syntax,classUid,classLabel,width,height,frames,stored,photo,acquisition,acquisitionInvalid,
     preview,isCompressed,instance,geometry,stackPreview};
   return {info,identity,ds,layout:{allocated,representation,pixelOffset:pixel.dataOffset,level,window,hasWindow,fn,intercept,slope,
+    pixelAspect:displayPixelAspect(ds,spacing),
     inverted:polarity ? polarity === 'INVERSE' : photo === 'MONOCHROME1'}};
 }
 
@@ -188,8 +200,7 @@ export function previewPixels({info,ds,layout},{stack=false}={}) {
   const range = Math.max(1,maximum-minimum);
   const center = layout.hasWindow ? layout.level : (minimum+maximum+(layout.fn === 'LINEAR' ? 1 : 0))/2;
   const window = layout.hasWindow ? layout.window : range + (layout.fn === 'LINEAR' ? 1 : 0);
-  const aspect = stack && info.geometry ?
-    (info.width * info.geometry.spacing[1])/(info.height * info.geometry.spacing[0]) : width/height;
+  const aspect = info.width / info.height * layout.pixelAspect;
   return {data,width,height,center,window,inverted:layout.inverted,fn:layout.fn,minimum,maximum,range,aspect};
 }
 

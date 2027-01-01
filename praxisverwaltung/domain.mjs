@@ -3,6 +3,7 @@ import { berlinInstant } from './berlin-time.mjs';
 import { surfaceFindings,surfaceRestorations,toothFindings,toothPositions,toothStatuses,toothSurfaces } from './public/tooth-findings.js';
 import { conversationFields } from './public/conversation-fields.js';
 import { feeFactor,goaeCatalog,goaeCode,goaeFactors,goaePointValue,goaeTypes,gozMinimum } from './goae.mjs';
+import { bemaPartialBases,gozPartialBases } from './hkp-partial-codes.mjs';
 
 export { gozCatalog };
 const fixedFactorCodes = new Set(['0110','0120','0500','0510','0520','0530']);
@@ -44,7 +45,7 @@ export function decimal(value, label, min, max) {
   check(parsed >= min && parsed <= max, label + ' liegt außerhalb des zulässigen Bereichs.');
   return parsed;
 }
-export const clinicalKinds = ['note','tooth','parstatus','uptapproval','consent','patientinfo','attachment','incomingdocument','laborder','scan','radiograph','anamnesis','reprocessing','instrumentuse','followup','healthprofile','letter','psi','diagnosis','privatecharge','payerdocument','hkpabort','hkpform'];
+export const clinicalKinds = ['note','tooth','parstatus','uptapproval','consent','patientinfo','attachment','incomingdocument','laborder','scan','radiograph','anamnesis','reprocessing','instrumentuse','followup','healthprofile','letter','psi','diagnosis','privatecharge','payerdocument','hkpabort','hkpform','hkpremainder'];
 export const recordKinds = [...clinicalKinds,'appointment','calendarblock','invoice','paymentnotice','plan','payer','qm','message','request','gkvcase','gkvservice'];
 export const payerStates = ['Offen','Extern übermittelt','Rückfrage','Genehmigt','Teilgenehmigt','Abgelehnt','Erledigt'];
 export const payerCategories = ['Zahnersatz und HKP','Parodontalbehandlung','KFO und Aufbissschienen','Versicherungsnachweis','Kostenentscheidung','Sonstiger Vorgang'];
@@ -334,26 +335,19 @@ export function validateRecord(kind,input,options) {
         if (['Labor','Material','Auslage'].includes(item.type)) return;
         item.completion = one(input.items[index].completion,['Vollständig','Teilleistung'],'Leistungsstand');
         if (item.type === 'BEMA') {
-          const bemaBases = {'22':['18B','20A','20B','20C'],
-            '94A':['90','91A','91B','91C','91D','91E','92'], '94B':['93A','93B'],
-            '99A':['96A','96B','96C','97A','97B','98E','98G','98H/1','98H/2'],
-            '99B':['96A','96B','96C','97A','97B','98E','98G','98H/1','98H/2'],
-            '99C':['96A','96B','96C','97A','97B','98E','98G','98H/1','98H/2']};
           const code = item.code.toUpperCase();
           if (item.completion === 'Teilleistung') {
-            check(Object.hasOwn(bemaBases,code),'Verwenden Sie für die unvollendete BEMA-Leistung eine passende Teilleistungsnummer.');
-            item.partialBasis = one(field(input.items[index].partialBasis,'BEMA-Grundleistung',10,true).toUpperCase(),bemaBases[code],
+            check(Object.hasOwn(bemaPartialBases,code),'Verwenden Sie für die unvollendete BEMA-Leistung eine passende Teilleistungsnummer.');
+            item.partialBasis = one(field(input.items[index].partialBasis,'BEMA-Grundleistung',10,true).toUpperCase(),bemaPartialBases[code],
               'BEMA-Grundleistung zur Teilleistung');
-          } else check(!Object.hasOwn(bemaBases,code),'Kennzeichnen Sie die BEMA-Teilleistungsnummer als Teilleistung.');
+          } else check(!Object.hasOwn(bemaPartialBases,code),'Kennzeichnen Sie die BEMA-Teilleistungsnummer als Teilleistung.');
         }
-        if (item.type === 'GOZ' && ['2230','2240','5050','5060'].includes(item.code))
+        if (item.type === 'GOZ' && Object.hasOwn(gozPartialBases,item.code))
           check(item.completion === 'Teilleistung','Kennzeichnen Sie die GOZ-Teilleistungsposition als Teilleistung.');
         if (item.type === 'GOZ' && item.completion === 'Teilleistung') {
-          const basisOptions = {'2230':['2200','2210','2220'],'2240':['2200','2210','2220'],
-            '5050':['5000','5010','5020','5030','5040'],'5060':['5000','5010','5020','5030','5040']};
-          check(Object.hasOwn(basisOptions,item.code),'Unvollendete GOZ-Leistungen benötigen eine passende Teilleistungs- oder geprüfte Analogposition.');
-          item.partialBasis = one(input.items[index].partialBasis,basisOptions[item.code],'GOZ-Grundleistung zur Teilleistung');
-          const share = ['2230','5050'].includes(item.code) ? 0.5 : 0.75;
+          check(Object.hasOwn(gozPartialBases,item.code),'Unvollendete GOZ-Leistungen benötigen eine passende Teilleistungs- oder geprüfte Analogposition.');
+          item.partialBasis = one(input.items[index].partialBasis,gozPartialBases[item.code].bases,'GOZ-Grundleistung zur Teilleistung');
+          const share = gozPartialBases[item.code].percent / 100;
           const expected = Math.round(gozCatalog[item.partialBasis].points * gozPointValue / 100000 * share);
           check(Math.abs(item.fee - expected) <= 1,
             'Der eingegebene einfache Satz für die GOZ-Teilleistung passt nicht zur Grundleistung und ihrem Anteil.');

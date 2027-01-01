@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createApp } from '../server.mjs';
 import { pdfPython } from '../invoice-pdf.mjs';
 import { saveBackup } from '../backup.mjs';
+import { unzipSync } from 'fflate';
 
 const date = '2026-12-31';
 const input = {type:'HKP',date,title:'Fiktiver HKP',body:'Krone',standard:'Regelversorgung',care:'Regelversorgung',
@@ -36,6 +37,8 @@ test('continuation binds external settlement, exact historical basis, remaining 
   };
   const team = await call()('login',{login:'demo',password:'PraxisDemo-2026'});
   const portal = await call()('login',{login:'mia.demo',password:'PortalDemo-2026'});
+  await team('accounts',{login:'fee.office',role:'office',name:'Fiktiver Empfang',password:'Test-Office-Only-123'});
+  const office = await call()('login',{login:'fee.office',password:'Test-Office-Only-123'});
   const patient = (await team('patients')).find(p => p.name === 'Mia Hoffmann');
   const pdf = spawnSync(pdfPython(),['-I','-B','-c',
     'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72,700,"Fiktiver Nachweis"); p.save()']);
@@ -83,16 +86,41 @@ test('continuation binds external settlement, exact historical basis, remaining 
   const revised = await team('records/' + successor.id,{...followupPlan,title:'Folge-HKP geprüft',version:successor.version},200,'PUT');
   assert.equal(revised.data.hkp.continuation.invoice.version,context.invoice.version);
   const followPath = 'hkp/' + successor.id;
+  await team(followPath + '/fee-review',{version:revised.version,confirmed:true},409);
   const followDiscussed = await team(followPath + '/action',{version:revised.version,action:'discuss',date,confirmed:true});
   const followAccepted = await team(followPath + '/action',{version:followDiscussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'});
   const followPayer = await team('records/payer',{patient:patient.id,date,title:'Neuer Bescheid',status:'Offen',body:'Test',category:'Zahnersatz und HKP',plan:successor.id});
   const followApproval = await team('payers/' + followPayer.id + '/events',{...event,version:followPayer.version,subsidy:'119,51'});
+  const feePath = followPath + '/fee-review';
+  const feeContext = await team(feePath);
+  assert.equal(feeContext.origin.id,draftId);
+  assert.equal(feeContext.origin.items[0].code,'22');
+  const feeInput = {version:followAccepted.version,payer:followPayer.id,payerVersion:followApproval.version,
+    note:'Ursprüngliches Honorar und Rest fachlich abgeglichen',confirmed:true,positions:[
+      {sourceIndex:0,fullAmount:'400',previousPercent:'50',remainingAmount:'200',reference:'Fiktiver Nachweis Punktwert und Behandlungsstand'}]};
+  await portal(feePath,feeInput,403);
+  await office(feePath,undefined,403);
+  await office(feePath,feeInput,403);
+  await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],previousPercent:'75'}]},400);
+  await team(feePath,{...feeInput,positions:[{...feeInput.positions[0],remainingAmount:'200,01'}]},400);
+  const feeReview = await team(feePath,feeInput);
+  assert.equal(feeReview.data.remainingTotal,20000);
+  await team(feePath,feeInput,409);
+  await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:''},400);
+  const correctedFee = await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:'Fiktive Berichtigung',
+    positions:[{...feeInput.positions[0],remainingAmount:'199,99'}]});
+  assert.equal(correctedFee.id,feeReview.id);
+  assert.equal(correctedFee.version,feeReview.version + 1);
+  assert.equal(correctedFee.data.remainingTotal,19999);
+  assert.equal((await team(feePath)).reviews[0].current,true);
+  await team(feePath,{...feeInput,reviewVersion:feeReview.version,reason:'Veraltet'},409);
   const billing = {version:followAccepted.version,payer:followPayer.id,payerVersion:followApproval.version,completed:date,reference:'Eingliederung',confirmed:true};
   await team(followPath + '/invoice',billing,409);
   await team(followPath + '/partial-invoice',{version:followAccepted.version,reviewVersion:1,confirmed:true},409);
   await team(followPath + '/repair-invoice',{version:followAccepted.version,completed:date,reference:'Test',
     subsidyReference:'Test',subsidy:'119,51',confirmed:true},409);
   const backToDraft = await team(followPath + '/action',{version:followAccepted.version,action:'revise',reason:'Fiktive Prüfung'});
+  assert.equal((await team(feePath)).reviews[0].current,false);
   const rediscussed = await team(followPath + '/action',{version:backToDraft.version,action:'discuss',date,confirmed:true});
   await team('records/' + note.id,{...note.data,version:note.version,body:'Berichtigter Abbruch',correction:'Fiktive Berichtigung'},200,'PUT');
   const staleAccept = await team(followPath + '/action',{version:rediscussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'},409);
@@ -110,5 +138,11 @@ test('continuation binds external settlement, exact historical basis, remaining 
   const cancelled = await team(followPath + '/invoice',billing,409);
   assert.match(cancelled.error,/nicht stornierte Teilrechnung/);
   await team('invoices/' + draftId + '/replacement',{version:cancelledInvoice.version},409);
+  const archive = unzipSync(await team('patients/' + patient.id + '/archive'));
+  const exported = JSON.parse(Buffer.from(archive['Akte.json']).toString('utf8'));
+  const feeArchive = exported.entries.find(entry => entry.id === feeReview.id);
+  assert.equal(feeArchive.versions.length,2);
+  assert.equal(feeArchive.versions[0].data.remainingTotal,20000);
+  assert.equal(feeArchive.versions[1].data.correction,'Fiktive Berichtigung');
   await saveBackup(database,join(directory,'backup.sqlite'));
 });

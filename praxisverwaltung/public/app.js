@@ -5346,10 +5346,11 @@ async function hkpView(row) {
   let details = '';
   let partialBlocked = false;
   if (clinical()) {
-    const [applications,information,amendment,therapySteps,partialReview,formEvidence] = await Promise.all([api('/hkp/' + row.id + '/test-applications'),
+    const [applications,information,amendment,therapySteps,partialReview,formEvidence,feeReview] = await Promise.all([api('/hkp/' + row.id + '/test-applications'),
       api('/hkp/' + row.id + '/patient-information'),
       d.status === 'Angenommen' && !state.recovery ? api('/hkp/' + row.id + '/ebz-amendment') : null,
-      api('/hkp/' + row.id + '/ebz-therapy-steps'),api('/hkp/' + row.id + '/partial-review'),api('/hkp/' + row.id + '/form-evidence')]);
+      api('/hkp/' + row.id + '/ebz-therapy-steps'),api('/hkp/' + row.id + '/partial-review'),api('/hkp/' + row.id + '/form-evidence'),
+      h.continuation ? api('/hkp/' + row.id + '/fee-review') : null]);
     partialBlocked = Boolean(partialReview.active);
     const action = (name,mode) => button(hkpLabels[name],'hkp-action:' + row.id + ':' + name,'check',mode);
     if (d.status === 'Entwurf') actions += button('Bearbeiten','hkp-edit:' + row.id,'edit') + action('discuss','primary');
@@ -5381,6 +5382,17 @@ async function hkpView(row) {
         ['Abrechnungsdatum',displayDate(h.continuation.evidence.date)],['Nachweis',h.continuation.evidence.reference]]) +
       '<div class="actions">' + link('Ursprünglichen HKP öffnen','record/' + h.continuation.plan.id,'plan') +
         link('Teilrechnung öffnen','record/' + h.continuation.invoice.id,'file') + '</div>') : '') +
+      (feeReview ? panel('Resthonorare fachlich prüfen',
+        (feeReview.reviews.length ? table(['Prüffassung','Folgeplan','Geprüftes Resthonorar',''],feeReview.reviews.map(review => [
+          'Fassung ' + esc(review.version) + '<small>' + esc(displayDate(review.data.date)) + ' · ' +
+            esc(review.current ? 'Aktuell' : 'Erneuter Abgleich erforderlich') + '</small>',
+          'Fassung ' + esc(review.data.followup.version),esc(money(review.data.remainingTotal)),
+          button('Details','hkp-fee-review-details:' + row.id + ':' + review.id,'file','quiet') +
+            button('Versionen','history:' + review.id,'clock','quiet'),
+        ]),'','Resthonorar-Prüfungen') : '<p>Noch keine Resthonorare fachlich geprüft.</p>') +
+        '<p>Die Prüfung dokumentiert Beträge und Nachweise. Eine Rechnung oder Freigabe wird dadurch nicht erzeugt.</p>',
+        !state.recovery && d.status === 'Angenommen' ? button(feeReview.reviews.length ? 'Prüfung berichtigen' : 'Resthonorare prüfen',
+          'hkp-fee-review:' + row.id,'file') : '') : '') +
       (partialReview.history.length ? panel('Behandlungsabbruch und Teilzuschüsse',
       table(['Stand','Planfassung','Behandlungsstand','Geprüfte Teilzuschüsse',''],partialReview.history.map(review => [
         status(review.data.status) + '<small>' + esc(displayDate(review.data.date)) + '</small>',
@@ -6832,6 +6844,58 @@ function ebzSection(kind,rows,subsidyBasis,fixedFindings = false) {
 }
 const boolField = (name,label,checked=false) => '<label class="check-field"><input type="checkbox" name="' + name + '"' +
   (checked ? ' checked' : '') + '>' + esc(label) + '</label>';
+async function hkpFeeReviewForm(id) {
+  const [plan,overview,record] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions'),api('/hkp/' + id + '/fee-review')]);
+  const approvals = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt');
+  if (!approvals.length) throw new Error('Für den Folge-HKP muss zuerst ein neuer vollständiger Kassenbescheid dokumentiert werden.');
+  const previous = record.reviews[0];
+  const positions = record.origin.items.map((item,index) => ({item,index})).filter(({item}) => !['Labor','Material','Auslage'].includes(item.type));
+  const rows = positions.map(({item,index}) => {
+    const done = item.completion === 'Vollständig' || item.type === 'BEMA' && item.code.toUpperCase() === '99A';
+    const code = [item.type,item.code,item.partialBasis ? 'zu ' + item.partialBasis : '',item.tooth].filter(Boolean).join(' · ');
+    return '<fieldset class="line-item" data-fee-review-index="' + index + '"><legend>' + esc(code) + '</legend>' +
+      '<p>Bereits berechnet: ' + esc(money(item.amount)) + ' · ' + esc(item.completion || 'Leistungsstand fehlt') + '</p>' +
+      (item.type === 'BEMA' && item.code.toUpperCase() === '99A' ?
+        '<p>Die berechnete anatomische Abformung wird hier mit Rest 0 dokumentiert; dies sagt nichts über das übrige Prothesenhonorar aus.</p>' : '') + grid(
+        input('fullAmount','Geprüftes volles Honorar dieser Position (€)',done ? decimal(item.amount) : '', 'text',true) +
+        (item.type === 'BEMA' && !done ? select('previousPercent','Geprüfter BEMA-Honorarstand',[['','Bitte auswählen'],['50','50 %'],['75','75 %']],'',false) : '') +
+        input('remainingAmount','Geprüftes Resthonorar (€)',done ? '0' : '', 'text',true) +
+        area('reference','Nachweis und fachlicher Prüfvermerk','')) + '</fieldset>';
+  }).join('');
+  modal(previous ? 'Resthonorar-Prüfung berichtigen' : 'Resthonorare fachlich prüfen',
+    '<p>Teilrechnung ' + esc(record.origin.number) + ' · Ursprungsfassung ' + esc(record.origin.version) +
+    '. Prüfen Sie jede bereits berechnete Gebührenposition einzeln. Das volle Honorar bezieht sich auf dieselbe Bewertungs- und Honorargrundlage wie die Teilrechnung. Der BEMA-Honorarstand ist unabhängig von der Festzuschussstufe. Für vollständig berechnete Leistungen ist kein Rest anzusetzen. Aus den Angaben wird keine Rechnung erzeugt.</p>' +
+    select('approval','Neuer Kassenbescheid',approvals.map(entry => [entry.id + ':' + entry.decision.version,
+      entry.insurer + ' · ' + displayDate(entry.decision.noticeDate)])) + rows +
+    area('note','Übergreifender fachlicher Prüfvermerk','') + (previous ? area('reason','Grund der Berichtigung','') : '') +
+    boolField('confirmed','Ausgangspositionen, Nachweise, BEMA- beziehungsweise GOZ-Honorarstand und Restbeträge sind fachlich geprüft.'),
+    previous ? 'Prüfung berichtigen' : 'Prüfung festhalten',async form => {
+      const values = serialize(form);
+      const [payer,payerVersion] = values.approval.split(':');
+      const entries = [...form.querySelectorAll('[data-fee-review-index]')].map(fieldset => ({...positionValues(fieldset),
+        sourceIndex:Number(fieldset.dataset.feeReviewIndex)}));
+      await api('/hkp/' + id + '/fee-review','POST',{version:plan.version,payer,payerVersion:Number(payerVersion),
+        reviewVersion:previous?.version ?? null,note:values.note,reason:values.reason,positions:entries,confirmed:form.elements.confirmed.checked});
+      success('Resthonorar-Prüfung festgehalten. Es wurde keine Rechnung angelegt.');
+      return () => render();
+    });
+  dialog.querySelector('form').elements.confirmed.required = true;
+}
+async function hkpFeeReviewDetails(id,reviewId) {
+  const {reviews} = await api('/hkp/' + id + '/fee-review');
+  const review = reviews.find(item => item.id === reviewId);
+  if (!review) throw new Error('Die Resthonorar-Prüfung wurde nicht gefunden.');
+  const d = review.data;
+  modal('Resthonorar-Prüfung · Fassung ' + review.version,
+    detailList([['Folge-HKP-Fassung',String(d.followup.version)],['Teilrechnung',d.invoice.number],
+      ['Neuer Bescheid',displayDate(d.payer.noticeDate)],['Geprüftes Resthonorar',money(d.remainingTotal)],
+      ['Fachlicher Prüfvermerk',d.note],['Berichtigungsgrund',d.correction]]) +
+    table(['Ausgangsposition','Bereits berechnet','Geprüftes volles Honorar','Geprüfter Rest','Nachweis'],d.positions.map(position => [
+      [position.source.type,position.source.code,position.source.tooth].filter(Boolean).join(' · '),money(position.previousAmount),
+      money(position.fullAmount),money(position.remainingAmount),position.reference].map(esc))) +
+    '<p>Diese Dokumentation ist keine Rechnung und keine Freigabe.</p>');
+}
+
 async function hkpContinuationForm(id) {
   const [plan,context] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/continuation')]);
   if (context.existing) return go('record/' + context.existing);
@@ -9545,6 +9609,8 @@ async function runAction(action, target) {
     case 'hkp-partial-details': await hkpPartialReviewDetails(a,b); break;
     case 'hkp-partial-invoice': await hkpPartialInvoiceForm(a,b); break;
     case 'hkp-continuation': await hkpContinuationForm(a); break;
+    case 'hkp-fee-review': await hkpFeeReviewForm(a); break;
+    case 'hkp-fee-review-details': await hkpFeeReviewDetails(a,b); break;
     case 'hkp-partial-revoke': await hkpPartialReviewRevoke(a,b); break;
     case 'kva-new': await kvaForm(null,a); break;
     case 'kva-edit': await kvaForm(a); break;

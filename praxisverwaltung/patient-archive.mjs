@@ -15,6 +15,7 @@ const kinds = {
   instrumentuse:'Instrumentenanwendung',incomingdocument:'Eingereichte Unterlage',followup:'Wiedervorlage',
   healthprofile:'Medikation und Allergien',letter:'Praxisbrief',psi:'Parodontaler Screening-Index',
   radiograph:'Röntgenaufnahme',diagnosis:'Diagnose',privatecharge:'Privatleistung',hkpabort:'Prüfstand zum Behandlungsabbruch',
+  hkpremainder:'Prüfung der Resthonorare zum Folge-HKP',
   hkpform:'Unterschriebene HKP-Patienteninformation',
 };
 const labels = {
@@ -64,6 +65,10 @@ const labels = {
   caseNumber:'Teilleistungsbefund',baseFinding:'Basisbefund',baseAmount:'Festzuschuss je Basisbefund in Cent',percent:'Teilzuschuss in Prozent',
   findingIndex:'Position des Befunds in der Planfassung',regions:'Zähne oder Kiefer',lines:'Geprüfte Teilzuschüsse',revocation:'Aufhebung',
   continuation:'Folge-HKP nach Teilabrechnung',allocations:'Geprüfte Restzuschüsse in Cent je Teilbefund',
+  followup:'Zugehörige Folge-HKP-Fassung',positions:'Geprüfte Ausgangspositionen',sourceIndex:'Position der Teilrechnung',
+  fullAmount:'Geprüftes volles Honorar in Cent',previousAmount:'Bereits berechnetes Honorar in Cent',
+  previousPercent:'Geprüfter bisheriger Honorarstand in Prozent',remainingAmount:'Geprüftes Resthonorar in Cent',
+  remainingTotal:'Summe der geprüften Resthonorare in Cent',feeScope:'Gegenstand der Positionsprüfung',
   noticeDate:'Datum des Kassenbescheids',conditions:'Bewilligter Umfang oder Auflagen',
   caseBasis:'Bezugsfassung des Kassenfalls',document:'PDF-Nachweis',before:'Vorheriger Stand',corrects:'Berichtigte Fassung',
   visit:'Besuchsablauf',visitAppointment:'Terminbezug des Behandlungseintrags',stage:'Besuchsstand',

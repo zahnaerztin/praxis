@@ -8,6 +8,7 @@ import {basename,dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
+import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
 
 const execute = promisify(execFile);
 const databaseOptions = {readOnly:true,enableForeignKeyConstraints:true};
@@ -499,6 +500,42 @@ function summary(db) {
     FROM current_records WHERE kind='plan' AND json_type(data,'$.hkp.continuation')='object'
       AND json_extract(data,'$.status')<>'Zurückgezogen' GROUP BY review HAVING count(*)>1 LIMIT 1`).get();
   assert(!duplicateContinuation,'Eine Teilrechnung ist mehreren aktiven Folge-HKP zugeordnet.');
+  const invalidFeeReview = db.prepare(`SELECT r.id FROM records r JOIN revisions v ON v.record=r.id
+    LEFT JOIN records f ON f.id=json_extract(v.data,'$.followup.id')
+    LEFT JOIN revisions fv ON fv.record=f.id AND fv.version=json_extract(v.data,'$.followup.version')
+    LEFT JOIN records i ON i.id=json_extract(v.data,'$.invoice.id')
+    LEFT JOIN revisions iv ON iv.record=i.id AND iv.version=json_extract(v.data,'$.invoice.version')
+    LEFT JOIN records p ON p.id=json_extract(v.data,'$.payer.id')
+    LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(v.data,'$.payer.version')
+    WHERE r.kind='hkpremainder' AND (f.kind IS NOT 'plan' OR f.patient IS NOT r.patient OR fv.record IS NULL OR
+      json_extract(fv.data,'$.type') IS NOT 'HKP' OR json_extract(fv.data,'$.status') IS NOT 'Angenommen' OR
+      i.kind IS NOT 'invoice' OR i.patient IS NOT r.patient OR iv.record IS NULL OR
+      json_extract(fv.data,'$.hkp.continuation.invoice.id') IS NOT i.id OR
+      json_extract(fv.data,'$.hkp.continuation.invoice.version') IS NOT iv.version OR
+      p.kind IS NOT 'payer' OR p.patient IS NOT r.patient OR pv.record IS NULL OR
+      json_extract(pv.data,'$.event.hkpDecision.planVersion') IS NOT fv.version OR
+      json_extract(pv.data,'$.event.hkpDecision.status') IS NOT 'Genehmigt') LIMIT 1`).get();
+  assert(!invalidFeeReview,'Ein Resthonorar-Prüfstand verweist nicht auf gesicherte Folgeplan-, Teilrechnungs- und Bescheidfassungen.');
+  const feeSources = db.prepare('SELECT data FROM revisions WHERE record=? AND version=?');
+  const cents = value => String(Math.floor(value / 100)) + '.' + String(value % 100).padStart(2,'0');
+  for (const row of db.prepare(`SELECT r.patient,v.data FROM records r JOIN revisions v ON v.record=r.id WHERE r.kind='hkpremainder'`).iterate()) {
+    const saved = JSON.parse(row.data);
+    const original = feeSources.get(saved.invoice?.id,saved.invoice?.version);
+    let reconstructed;
+    try {
+      reconstructed = prepareContinuationFeeReview({id:saved.invoice.id,kind:'invoice',patient:row.patient,
+        version:saved.invoice.version,data:JSON.parse(original?.data || 'null')},{confirmed:true,note:saved.note,
+        positions:saved.positions.map(item => ({sourceIndex:item.sourceIndex,fullAmount:cents(item.fullAmount),
+          remainingAmount:cents(item.remainingAmount),previousPercent:String(item.previousPercent),reference:item.reference}))});
+    } catch { assert(false,'Ein Resthonorar-Prüfstand enthält widersprüchliche Ausgangs- oder Betragsdaten.'); }
+    assert(JSON.stringify(reconstructed.positions) === JSON.stringify(saved.positions) &&
+      reconstructed.remainingTotal === saved.remainingTotal && reconstructed.patient === saved.patient &&
+      JSON.stringify(reconstructed.plan) === JSON.stringify(saved.plan) && JSON.stringify(reconstructed.review) === JSON.stringify(saved.review),
+    'Ein Resthonorar-Prüfstand stimmt nicht mit seiner festgeschriebenen Teilrechnung überein.');
+  }
+  const duplicateFeeReview = db.prepare(`SELECT json_extract(data,'$.followup.id') AS followup FROM current_records
+    WHERE kind='hkpremainder' GROUP BY followup HAVING count(*)>1 LIMIT 1`).get();
+  assert(!duplicateFeeReview,'Ein Folge-HKP hat mehrere getrennte Resthonorar-Prüfstände.');
   const continuationPdf = db.prepare('SELECT content FROM attachments WHERE record=?');
   for (const reference of db.prepare(`SELECT DISTINCT json_extract(v.data,'$.hkp.continuation.evidence.id') AS id,
       json_extract(v.data,'$.hkp.continuation.evidence.digest') AS digest FROM revisions v JOIN records r ON r.id=v.record

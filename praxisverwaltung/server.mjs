@@ -33,6 +33,7 @@ import { changeVisit,visitOptions } from './visits.mjs';
 import { berlinInstant } from './berlin-time.mjs';
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
 import { estimateHkpSubsidy } from './hkp-subsidy.mjs';
+import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
 import { renderHkpPatientForm } from './hkp-patient-form.mjs';
 import { renderHkpPatientSupplement } from './hkp-patient-supplement.mjs';
 import { calculatePartialSubsidy } from './hkp-partial-subsidy.mjs';
@@ -3226,6 +3227,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(kind !== 'privatecharge','Erfassen Sie Privatleistungen im zugehörigen Behandlungseintrag.',409);
     check(kind !== 'payerdocument','Legen Sie Kostenträgernachweise im zugehörigen Vorgang ab.',409);
     check(kind !== 'hkpabort','Verwenden Sie den Abbruch-Prüfstand am Heil- und Kostenplan.',409);
+    check(kind !== 'hkpremainder','Verwenden Sie den Resthonorar-Prüfstand am Folge-HKP.',409);
     check(kind !== 'hkpform','Erfassen Sie das unterschriebene Formular am Heil- und Kostenplan.',409);
     check(kind !== 'letter','Verwenden Sie die Praxisbriefe in der Patientenakte.',409);
     check(kind !== 'paymentnotice','Verwenden Sie den Forderungsverlauf an der Rechnung.',409);
@@ -3316,6 +3318,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(previous.kind !== 'privatecharge','Verwenden Sie den Berichtigungsablauf der Privatleistung.',409);
       check(previous.kind !== 'payerdocument','Der Kostenträgernachweis ist an seine Dokumentfassung gebunden.',409);
       check(previous.kind !== 'hkpabort','Verwenden Sie den Aufhebungsablauf am Heil- und Kostenplan.',409);
+      check(previous.kind !== 'hkpremainder','Verwenden Sie den Resthonorar-Prüfstand am Folge-HKP.',409);
       check(previous.kind !== 'hkpform','Verwenden Sie die Aktionen zum Formularnachweis am Heil- und Kostenplan.',409);
       check(previous.kind !== 'letter','Bearbeiten Sie das Dokument in den Praxisbriefen.',409);
       check(previous.kind !== 'calendarblock','Öffnen Sie die Sperrzeit im Terminkalender.',409);
@@ -5410,6 +5413,71 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const bytes = get('SELECT content FROM attachments WHERE record=?',evidence.id)?.content;
     check(bytes && sha(bytes) === event.document.digest,'Die Prüfsumme des Bewilligungsbescheids stimmt nicht.',503);
   }
+  function hkpFeeReviewRows(plan) {
+    return all(`SELECT * FROM current_records WHERE kind='hkpremainder' AND patient=?
+      AND json_extract(data,'$.followup.id')=? ORDER BY created DESC,id DESC`,plan.patient,plan.id).map(parseRecord);
+  }
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/fee-review$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpInformationPlan(account,match[1]);
+    const c = plan.data.hkp.continuation;
+    check(c,'Dieser HKP ist kein Folge-HKP nach Teilabrechnung.',409);
+    const invoice = readRecord(c.invoice.id);
+    const snapshot = parseRecord(get('SELECT version,data FROM revisions WHERE record=? AND version=?',c.invoice.id,c.invoice.version));
+    check(invoice?.kind === 'invoice' && invoice.patient === plan.patient && snapshot,'Die Teilrechnungsfassung fehlt.',409);
+    const reviews = hkpFeeReviewRows(plan).map(row => {
+      let current = row.data.followup.version === plan.version && plan.data.status === 'Angenommen';
+      if (current) {
+        try { hkpBillingApproval(plan,row.data.payer.id,row.data.payer.version); }
+        catch (error) { if (!(error instanceof Problem)) throw error; current = false; }
+      }
+      return {...row,current};
+    });
+    audit(account.id,'hkp.fee-review.read',plan.id);
+    return {origin:{id:invoice.id,version:snapshot.version,number:snapshot.data.number,items:snapshot.data.items},reviews};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/fee-review$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    return transaction(db,() => {
+      const plan = hkpInformationPlan(account,match[1]);
+      check(plan.version === input.version && plan.data.status === 'Angenommen' && plan.data.hkp.continuation,
+        'Wählen Sie die aktuelle angenommene Folge-HKP-Fassung.',409);
+      const origin = validateHkpContinuation(plan.data,plan.patient);
+      const payerId = field(input.payer,'Kostenträgervorgang des Folge-HKP',36,true);
+      const {decision,approvalEvent} = hkpBillingApproval(plan,payerId,input.payerVersion);
+      if (approvalEvent.document) verifyHkpApprovalEvidence(plan.patient,payerId,approvalEvent);
+      else check(approvalEvent.reference,'Die externe Referenz oder der PDF-Nachweis des neuen Bescheids fehlt.',409);
+      const previous = hkpFeeReviewRows(plan)[0];
+      if (previous) check(previous.version === input.reviewVersion,'Der Resthonorar-Prüfstand wurde inzwischen geändert.',409);
+      else check(input.reviewVersion == null,'Für diesen Folge-HKP ist noch keine Prüfung vorhanden.',409);
+      const sourceInvoice = {id:origin.invoice.id,kind:'invoice',patient:plan.patient,version:plan.data.hkp.continuation.invoice.version,
+        data:origin.snapshot.data};
+      const prepared = prepareContinuationFeeReview(sourceInvoice,input);
+      const partial = prepared.positions.filter(item => item.source.completion === 'Teilleistung' && item.remainingAmount > 0);
+      const amounts = new Map();
+      for (const item of partial) {
+        const base = item.source.partialBasis.toUpperCase();
+        const key = item.source.type + ':' + base;
+        amounts.set(key,(amounts.get(key) || 0) + item.source.quantity);
+        if (item.source.type === 'GOZ') check(plan.data.hkp.goz.some(entry => entry.number.toUpperCase() === base &&
+          entry.regions.includes(item.source.tooth)),'Die GOZ-Restleistung muss im Folge-HKP demselben geplanten Zahn zugeordnet sein.',409);
+      }
+      for (const [key,count] of amounts) {
+        const [type,base] = key.split(':');
+        const entries = type === 'BEMA' ? plan.data.hkp.bema : plan.data.hkp.goz;
+        const planned = entries.filter(entry => entry.number.toUpperCase() === base)
+          .reduce((sum,entry) => sum + Number(entry.count.replace(',','.')) * 100,0);
+        check(count <= planned,'Die geprüften Restleistungen überschreiten die im Folge-HKP geplanten Gebührenpositionen.',409);
+      }
+      check(prepared.remainingTotal <= plan.data.hkp.hBema + plan.data.hkp.hGoz,
+        'Die geprüften Resthonorare übersteigen das zahnärztliche Honorar im Folge-HKP.',409);
+      const data = {...prepared,title:'Prüfung der Resthonorare',date:localDay(),status:'Geprüft',
+        followup:{id:plan.id,version:plan.version},payer:{id:payerId,version:input.payerVersion,noticeDate:decision.noticeDate},
+        ...(previous ? {correction:field(input.reason,'Grund der Berichtigung',2000,true)} : {})};
+      const saved = saveRecord('hkpremainder',plan.patient,data,account.id,previous);
+      audit(account.id,'hkp.fee-review.save',saved.id + ':' + plan.id);
+      return saved;
+    });
+  });
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/partial-review$/, clinicalRoles, ({account,match}) => {
     const plan = hkpInformationPlan(account,match[1]);
     const rows = all(`SELECT * FROM current_records WHERE kind='hkpabort' AND patient=?

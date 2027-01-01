@@ -6198,7 +6198,7 @@ async function hkpPatientFormPreview(id) {
   hkpPatientFormPreviewDialog(id,context);
 }
 function hkpPatientFormPreviewDialog(id,context,retained = null) {
-  const {version,basisVersion,form:formType,manualRates,patient,planStatus,issues,layoutIssues = []} = context;
+  const {version,basisVersion,form:formType,manualRateEditions,patient,planStatus,issues,layoutIssues = []} = context;
   if (issues.length) {
     const labels = {practice:'Praxisprofil',patient:'Patientenakte',plan:'Heil- und Kostenplan'};
     modal('Angaben für die Formularvorschau ergänzen',
@@ -6215,7 +6215,7 @@ function hkpPatientFormPreviewDialog(id,context,retained = null) {
     form.querySelector('[data-hkp-preview-destination="patient"]')?.addEventListener('click',() => { dialog.close(); go('patient/' + patient + '/data'); });
     return;
   }
-  const manualSubsidy = manualRates.length > 0;
+  const manualSubsidy = manualRateEditions.length > 0;
   const manualComparison = formType === '3d' && manualSubsidy;
   modal('Patientenformular ' + formType + ' als interne Vorschau',
     '<p>Die Vorschau dient der Prüfung der Formularangaben in der Praxis. Für die Aushändigung verwenden Sie das amtliche Formular.</p>' +
@@ -6223,7 +6223,9 @@ function hkpPatientFormPreviewDialog(id,context,retained = null) {
     (retained ? '<p>Der aktuelle Planstand wurde geladen. Prüfen Sie Antragsnummer, Festzuschusssatz, Vergleich und Vorschauart erneut.</p>' : '') +
     grid(input('clinician','Zahnärztin oder Zahnarzt',retained?.clinician || state.account.name,'text',true) +
       input('orderNumber','Antragsnummer, falls vorhanden','') + (manualSubsidy ?
-        select('rate','Geprüfter Festzuschusssatz',[['','Nicht erfasst'],...manualRates.map(rate => [rate,rate + ' %'])],'',false) : '') + (manualComparison ?
+        input('approvalDate','Voraussichtliches Bewilligungsdatum',state.today,'date') +
+        select('rate','Geprüfter Festzuschusssatz',[['','Nicht erfasst']],'',false) +
+        '<p class="wide" data-hkp-rate-edition role="status" aria-live="polite"></p>' : '') + (manualComparison ?
         input('comparisonSubsidy','Geprüfter Kassenanteil für die Regelversorgung (€)') : '') +
       select('layout','Vorschau',[['overview','Interne Übersicht'],
         ...(!layoutIssues.length ? [['layout','Layoutprüfung für Seiten 1–' + (formType === '3d' ? '3' : '2')]] : [])],'overview')) +
@@ -6250,14 +6252,15 @@ function hkpPatientFormPreviewDialog(id,context,retained = null) {
       try { const result = await response.json(); message = typeof result?.error === 'string' ? result.error : ''; } catch { /* Nicht-JSON-Antwort. */ }
       throw new Error(message || 'Die Vorschau konnte nicht erstellt werden. Versuchen Sie es erneut.');
     }
-    if (!(response.headers.get('content-type') || '').toLowerCase().includes('application/pdf')) {
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    if (!type.includes('application/pdf') && !type.includes('application/octet-stream')) {
       throw new Error('Die Vorschau konnte nicht als PDF geladen werden. Versuchen Sie es erneut.');
     }
     let pdf;
     try { pdf = await response.blob(); }
     catch { throw new Error('Das PDF konnte nicht vollständig geladen werden. Prüfen Sie die Verbindung und versuchen Sie es erneut.'); }
-    if (!pdf.size) throw new Error('Das PDF ist leer. Versuchen Sie den Download erneut.');
-    const url = URL.createObjectURL(pdf);
+    if (!pdf.size || await pdf.slice(0,5).text() !== '%PDF-') throw new Error('Die heruntergeladene Datei ist kein gültiges PDF. Versuchen Sie es erneut.');
+    const url = URL.createObjectURL(new Blob([pdf],{type:'application/pdf'}));
     const download = document.createElement('a');
     download.href = url;
     download.download = 'HKP-Formularvorschau-' + formType + (form.elements.layout?.value === 'layout' ? '-Layoutpruefung' : '') + '.pdf';
@@ -6265,6 +6268,26 @@ function hkpPatientFormPreviewDialog(id,context,retained = null) {
     setTimeout(() => URL.revokeObjectURL(url),1000);
   });
   const form = dialog.querySelector('form');
+  if (manualSubsidy) {
+    let selectedYear = null;
+    const syncRates = () => {
+      const date = form.elements.approvalDate.value;
+      const year = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Number(date.slice(0,4)) : null;
+      const edition = manualRateEditions.find(item => item.year === year);
+      if (year !== selectedYear) {
+        form.elements.rate.replaceChildren(new Option('Nicht erfasst',''),
+          ...(edition?.rates || []).map(rate => new Option(rate + ' %',rate)));
+        selectedYear = year;
+      }
+      form.elements.rate.disabled = !edition;
+      form.querySelector('[data-hkp-rate-edition]').textContent = edition ?
+        ('Festzuschusssätze für ' + edition.year + (edition.provisional ? ' · vorläufig; vor Verwendung erneut prüfen.' : '.')) :
+        'Für dieses Datum sind keine Festzuschusssätze hinterlegt. Ohne Satz bleibt die Angabe nicht erfasst.';
+    };
+    form.elements.approvalDate.addEventListener('change',syncRates);
+    form.elements.approvalDate.addEventListener('input',syncRates);
+    syncRates();
+  }
   form.querySelector('[data-hkp-preview-refresh]').addEventListener('click',async event => {
     const button = event.currentTarget;
     button.disabled = true;

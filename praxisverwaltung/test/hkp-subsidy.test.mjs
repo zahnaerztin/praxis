@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import editions from '../hkp-subsidy-rates.json' with { type:'json' };
-import { estimateHkpSubsidy } from '../hkp-subsidy.mjs';
+import { estimateHkpSubsidy,hkpManualSubsidyRate } from '../hkp-subsidy.mjs';
 
 const estimate = (approvalDate, findings, bonus = '0', hardship = false) =>
   estimateHkpSubsidy({approvalDate,findings,bonus,hardship});
+
+test('manual preview rates use the year of prospective approval',() => {
+  assert.deepEqual(hkpManualSubsidyRate('2026-12-31','75'),{approvalDate:'2026-12-31',rate:75,provisional:false});
+  assert.deepEqual(hkpManualSubsidyRate('2027-01-01','65'),{approvalDate:'2027-01-01',rate:65,provisional:true});
+  assert.throws(() => hkpManualSubsidyRate('2027-01-01','75'),/Festzuschusssatz/);
+  assert.throws(() => hkpManualSubsidyRate('2028-01-01','65'),/Bewilligungsjahr/);
+});
 
 test('all official class 1–7 reference amounts are present for both editions', () => {
   const expected = ['1.1','1.2','1.3','1.4','1.5',...Array.from({length:7},(_,i) => `2.${i+1}`),

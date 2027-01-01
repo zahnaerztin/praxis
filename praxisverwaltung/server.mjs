@@ -35,7 +35,7 @@ import { applyDiagnosisAction,diagnosisDetails,diagnosisSourceDate,diagnosisSour
 import { changeVisit,visitOptions } from './visits.mjs';
 import { berlinInstant } from './berlin-time.mjs';
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
-import { estimateHkpSubsidy,hkpSubsidyRateChoices } from './hkp-subsidy.mjs';
+import { estimateHkpSubsidy,hkpManualSubsidyRate,hkpSubsidyRateEditions } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
 import { bemaPartialPercentNote,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
 import { hkpPatientFormLayoutIssues,hkpPatientFormPlanIssues,renderHkpPatientForm } from './hkp-patient-form.mjs';
@@ -6714,7 +6714,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const {basis,form,issues} = hkpPatientFormContext(plan);
     return {version:plan.version,basisVersion:basis.version,form,patient:plan.patient,planStatus:plan.data.status,issues,
       layoutIssues:hkpPatientFormLayoutIssues(basis.data),
-      manualRates:basis.data.hkp.subsidyBasis ? [] : hkpSubsidyRateChoices.map(String)};
+      manualRateEditions:basis.data.hkp.subsidyBasis ? [] : hkpSubsidyRateEditions};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/patient-form-preview$/, clinicalRoles, async ({req,res,account,match}) => {
     const input = await requestBody(req);
@@ -6723,10 +6723,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const {basis,form,patient,practice,issues} = hkpPatientFormContext(plan);
     check(!issues.length,'Prüfen Sie die Angaben für die Formularvorschau. ' + issues.flatMap(issue => issue.fields).join(' · '),422);
     const hkp = basis.data.hkp;
+    const manualRate = !hkp.subsidyBasis && input.rate ? hkpManualSubsidyRate(input.approvalDate,input.rate) : null;
+    check(!manualRate || manualRate.approvalDate >= basis.data.date,
+      'Das voraussichtliche Bewilligungsdatum liegt vor dem Heil- und Kostenplan.');
+    const subsidyBasis = hkp.subsidyBasis || manualRate;
     const issue = {
       date:localDay(),orderNumber:field(input.orderNumber,'Antragsnummer',30),
       clinician:field(input.clinician,'Zahnärztin oder Zahnarzt',180,true),
-      rate:hkp.subsidyBasis?.rate ?? (input.rate ? Number(one(input.rate,hkpSubsidyRateChoices.map(String),'Geprüfter Festzuschusssatz')) : null),
+      rate:subsidyBasis?.rate ?? null,
+      ...(subsidyBasis ? {rateContext:{approvalDate:subsidyBasis.approvalDate,provisional:subsidyBasis.provisional}} : {}),
       comparisonSubsidy:form === '3d' && input.comparisonSubsidy != null && input.comparisonSubsidy !== '' ?
         decimal(input.comparisonSubsidy,'Geprüfter Kassenanteil für die Regelversorgung',0,9999999) : null,
     };

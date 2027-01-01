@@ -118,6 +118,12 @@ def build(data):
         story.extend(p(label + ': ' + euro(amount)) for label, amount in cost_rows)
     rate = issue.get('rate')
     story.append(p('Festzuschuss-Satz: ' + (str(rate) + ' %' if rate is not None else 'Nicht erfasst')))
+    rate_context = issue.get('rateContext') or {}
+    if rate_context.get('approvalDate'):
+        note = 'Voraussichtliches Bewilligungsdatum: ' + date(rate_context['approvalDate'])
+        if rate_context.get('provisional') is True:
+            note += ' · Vorläufiger Tabellenstand'
+        story.append(p(note))
     if form == '3d':
         comparison = data['comparison']
         story.append(p('Vergleich mit der Regelversorgung', HEAD))

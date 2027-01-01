@@ -25,6 +25,30 @@ function extracted(pdf) {
   return JSON.parse(result.stdout.toString());
 }
 
+test('optional approval date and provisional table note appear only when supplied in all previews',() => {
+  for (const form of ['3c','3d']) {
+    for (const layout of ['overview','layout']) {
+      const input = {...base(),form,layout};
+      if (form === '3c') {
+        input.plan.hkp.care = 'Regelversorgung';
+        input.plan.hkp.goz = [];
+        input.plan.hkp.hGoz = 0;
+        input.plan.amount = 40000;
+      }
+      let text = extracted(renderHkpPatientForm(input)).join('\n');
+      assert.doesNotMatch(text,/Voraussichtliches Bewilligungsdatum|Vorläufiger Tabellenstand/,`${form} ${layout}`);
+      input.issue.rateContext = {approvalDate:'2027-01-01',provisional:false};
+      text = extracted(renderHkpPatientForm(input)).join('\n');
+      assert.match(text,/Voraussichtliches Bewilligungsdatum:\s*01\.01\.2027/,`${form} ${layout}`);
+      assert.doesNotMatch(text,/Vorläufiger Tabellenstand/,`${form} ${layout}`);
+      input.issue.rateContext.provisional = true;
+      text = extracted(renderHkpPatientForm(input)).join('\n');
+      assert.match(text,/Voraussichtliches Bewilligungsdatum:\s*01\.01\.2027/,`${form} ${layout}`);
+      assert.match(text,/Vorläufiger Tabellenstand/,`${form} ${layout}`);
+    }
+  }
+});
+
 test('HKP preview preserves costs and teeth and marks every page as non-official',() => {
   const input = base();
   input.plan.hkp.remarks = 'Ästhetik und Größe überprüft';

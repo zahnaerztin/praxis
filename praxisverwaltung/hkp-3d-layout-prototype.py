@@ -230,6 +230,15 @@ def build(data):
     rate_text = f'{rate} %' if rate is not None else 'nicht erfasst'
     paragraph(canvas, 300, 'Festzuschusssatz im Plan: ' + rate_text + '. '
               'Vorher nicht absehbare Leistungen und Abweichungen beim Aufwand können die tatsächlichen Kosten verändern.', max_height=37)
+    rate_context = issue.get('rateContext') or {}
+    if rate_context.get('approvalDate'):
+        raw_date = rate_context['approvalDate']
+        date_parts = raw_date.split('-')
+        date_label = '.'.join(reversed(date_parts)) if len(date_parts) == 3 else raw_date
+        note = 'Voraussichtliches Bewilligungsdatum: ' + date_label
+        if rate_context.get('provisional') is True:
+            note += ' · Vorläufiger Tabellenstand'
+        paragraph(canvas, 341, note, size=8, max_height=12)
     rule(canvas, LEFT + 10, 359, RIGHT - 10)
     text(canvas, LEFT + 10, 365, 'Feld für Datum und Bestätigung der Praxis', 8, ink=MUTED)
 

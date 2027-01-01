@@ -4,14 +4,27 @@ import { check, day, one } from './domain.mjs';
 const findingNumbers = new Set(Object.values(editions).flatMap(edition => Object.keys(edition.amounts)));
 export const isHkpSubsidyFinding = number => findingNumbers.has(number);
 export const hkpSubsidyRateChoices = Object.freeze([...new Set(Object.values(editions).flatMap(edition => edition.rates))].sort((a,b) => a - b));
+export const hkpSubsidyRateEditions = Object.entries(editions).map(([year,edition]) =>
+  ({year:Number(year),rates:edition.rates.map(String),provisional:edition.provisional}));
 
-// Referenzwerte, keine Prüfung der Befunde, Kombinierbarkeit oder des Leistungsanspruchs.
-// Je Zeile: ohne Bonus, Bonus 1, Bonus 2 und 100 %; Beträge in Cent.
-export function estimateHkpSubsidy({approvalDate, findings, bonus, hardship}) {
+function approvalEdition(approvalDate) {
   const date = day(approvalDate,'Voraussichtliches Bewilligungsdatum');
   const year = Number(date.slice(0,4));
   const edition = editions[year];
   check(edition,'Für das voraussichtliche Bewilligungsjahr liegen keine geprüften Festzuschusswerte vor.');
+  return {date,year,edition};
+}
+
+export function hkpManualSubsidyRate(approvalDate,rate) {
+  const {date,edition} = approvalEdition(approvalDate);
+  const selectedRate = Number(one(rate,edition.rates.map(String),'Festzuschusssatz für das voraussichtliche Bewilligungsjahr'));
+  return {approvalDate:date,rate:selectedRate,provisional:edition.provisional};
+}
+
+// Referenzwerte, keine Prüfung der Befunde, Kombinierbarkeit oder des Leistungsanspruchs.
+// Je Zeile: ohne Bonus, Bonus 1, Bonus 2 und 100 %; Beträge in Cent.
+export function estimateHkpSubsidy({approvalDate, findings, bonus, hardship}) {
+  const {year,edition} = approvalEdition(approvalDate);
   one(bonus,['0','1','2'],'Bonusnachweis');
   check(typeof hardship === 'boolean','Härtefallangabe ist ungültig.');
   check(Array.isArray(findings) && findings.length > 0 && findings.length <= 99,'Bitte einen bis 99 Festzuschussbefunde angeben.');

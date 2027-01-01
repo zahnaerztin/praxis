@@ -188,6 +188,12 @@ def build(data):
         label('(EUR)',506,baseline,7)
     label('(       % Festzuschuss)',139,659,7.2)
     fit('' if issue.get('rate') is None else str(issue['rate']),143,659,156,7.2,'Festzuschusssatz')
+    rate_context = issue.get('rateContext') or {}
+    if rate_context.get('approvalDate'):
+        fit('Voraussichtliches Bewilligungsdatum: ' + german_date(rate_context['approvalDate']),
+            133,691,307,6.3,'Bewilligungsdatum')
+        if rate_context.get('provisional') is True:
+            fit('Vorläufiger Tabellenstand',133,702,307,6.3,'Tabellenstand')
     rect(312,680,537,720)
     line(319,708,527,708,.45)
     label('Datum, Unterschrift der Zahnärztin / des Zahnarztes',319,715,6.2)

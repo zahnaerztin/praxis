@@ -1061,8 +1061,12 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const previewOptions = await team(previewPath);
   assert.equal(previewOptions.version,ready.version);
   assert.deepEqual(previewOptions.issues,[]);
-  assert.deepEqual(previewOptions.manualRates,['50','60','65','70','75','100']);
-  const layout = await team(previewPath,{...previewValues,version:ready.version,layout:'layout',rate:'65',comparisonSubsidy:'315,25'});
+  assert.deepEqual(previewOptions.manualRateEditions,[
+    {year:2026,rates:['60','70','75','100'],provisional:false},
+    {year:2027,rates:['50','60','65','100'],provisional:true},
+  ]);
+  const layoutInput = {...previewValues,version:ready.version,layout:'layout',rate:'65',approvalDate:'2027-01-01',comparisonSubsidy:'315,25'};
+  const layout = await team(previewPath,layoutInput);
   const layoutText = spawnSync(pdfPython(),['-I','-B','-c',
     'import io,sys; from pypdf import PdfReader; reader=PdfReader(io.BytesIO(sys.stdin.buffer.read())); assert len(reader.pages)==3; sys.stdout.buffer.write(reader.pages[1].extract_text().encode("utf-8"))'],
   {input:layout,encoding:'utf8'});
@@ -1070,7 +1074,14 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   assert.match(layoutText.stdout,/Feldprobe Seite 2/);
   assert.match(layoutText.stdout,/Erwarteter Kassenanteil für die Regelversorgung\s+315\s+EUR/);
   assert.match(layoutText.stdout,/65 %/);
-  await team(previewPath,{...previewValues,version:ready.version,layout:'layout',rate:'55'},400);
+  assert.match(layoutText.stdout,/Voraussichtliches Bewilligungsdatum: 01\.01\.2027/);
+  assert.match(layoutText.stdout,/Vorläufiger Tabellenstand/);
+  await team(previewPath,{...layoutInput,rate:'55'},400);
+  await team(previewPath,{...layoutInput,rate:'75'},400);
+  await team(previewPath,{...layoutInput,approvalDate:'2026-12-31'},400);
+  await team(previewPath,{...layoutInput,approvalDate:''},400);
+  const earlier = await team(previewPath,{...layoutInput,approvalDate:'2026-12-31',rate:'75'});
+  assert.equal(earlier.subarray(0,5).toString(),'%PDF-');
   await portal(previewPath,{...previewValues,version:ready.version,layout:'layout'},403);
   const infoPath = path + '/patient-information';
   const values = {clinician:'Dr. Beispiel',confirmed:true,explanation:{

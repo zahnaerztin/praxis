@@ -333,6 +333,12 @@ Für bereits ausgeführte Übergaben, Postversand und Versand über einen gesich
 
 Das Storno hebt die Forderung auf und erzeugt einen eigenen nummerierten Stornobeleg mit Bezug auf die Originalrechnung. Bereits eingegangene Beträge bleiben als Guthaben sichtbar, bis sie abgeglichen sind. Sie können den Stornobeleg im selben Patientenportal bereitstellen und aus der Originalrechnung einen bearbeitbaren Ersatzentwurf anlegen. Die Ersatzrechnung verweist auf Original und Stornobeleg. Die Funktion bildet einen dokumentierten Korrekturablauf ab. Die Prüfung der konkreten Rechnungsbestandteile und gegebenenfalls umsatzsteuerlicher Vorgaben bleibt Teil der fachlichen Abnahme. [GOZ § 10](https://www.gesetze-im-internet.de/goz_1987/__10.html), [UStDV § 31](https://www.gesetze-im-internet.de/ustdv_1980/__31.html)
 
+### Offene Privatrechnungen aus dem Altsystem übernehmen
+
+Unter **Privatabrechnung → Altforderung übernehmen** wählen Praxisleitung und Organisation die Patientenakte. Erfassen Sie die ursprüngliche Rechnungsnummer, das Rechnungsdatum, den ursprünglichen Gesamtbetrag und den noch offenen Betrag zum Stichtag. Geben Sie das Herkunftssystem und den Nachweis zum Restbetrag an, beispielsweise den Verweis auf die abgeglichene Liste offener Posten. Legen Sie die Originalrechnung als PDF ab und bestätigen Sie die Prüfung von Akte, Nummer, Beleg und Saldo.
+
+Der übernommene Betrag bildet den Ausgangspunkt für spätere Zahlungen. Berücksichtigen Sie Buchungen bis einschließlich zum Stichtag im belegten Restbetrag. Zahlungen nach dem Stichtag erfassen Sie über den Zahlungsverlauf oder ordnen sie im Bankabgleich zu. Im Buchhaltungsexport erscheinen diese neuen Bewegungen mit Bezug zur ursprünglichen Nummer. Die ursprüngliche Forderungsbuchung, Korrekturen am ursprünglichen Beleg und das Mahnverfahren verbleiben im Altsystem. [KZBV zur Datenübernahme beim Systemwechsel](https://www.kzbv.de/zahnaerzte/digitales/praxissoftware/checkliste-fuer-die-pvs-wahl/), [§ 10 GOZ zur Rechnung](https://www.gesetze-im-internet.de/goz_1987/__10.html)
+
 ### Privatrechnungen per SEPA-Überweisung bezahlen
 
 Hinterlegen Sie unter **Einstellungen → Praxisprofil** die IBAN des Zahlungskontos sowie bei Bedarf den BIC und den vom Praxisnamen abweichenden Kontoinhaber. Verwenden Sie den bei Ihrer Bank hinterlegten Namen des Kontoinhabers. Die App prüft die IBAN-Prüfziffer beim Speichern.

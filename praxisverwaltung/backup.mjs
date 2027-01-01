@@ -102,6 +102,33 @@ function summary(db) {
         'Mindestens ein archiviertes Rechnungs-PDF ist beschädigt.');
     }
   }
+  const legacyInvoiceTokens = new Set();
+  for (const {id,patient,data,versions} of db.prepare(`SELECT r.id,r.patient,v.data,
+      (SELECT count(*) FROM revisions history WHERE history.record=r.id) AS versions
+      FROM records r JOIN revisions v ON v.record=r.id AND v.version=1
+      WHERE r.kind='invoice' AND json_type(v.data,'$.legacyInvoice') IS NOT NULL`).iterate()) {
+    const invoice = JSON.parse(data);
+    const legacy = invoice.legacyInvoice;
+    const problem = 'Mindestens eine übernommene Altforderung oder ihr Originalbeleg ist inkonsistent.';
+    assert(patient && versions === 1 && invoice.status === 'Freigegeben' && !invoice.shared &&
+      legacy && typeof legacy === 'object' && typeof invoice.number === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9._/ -]{0,59}$/.test(invoice.number) &&
+      Number.isSafeInteger(invoice.amount) && Number.isSafeInteger(legacy.opening) &&
+      legacy.opening > 0 && legacy.opening <= invoice.amount &&
+      /^\d{4}-\d{2}-\d{2}$/.test(invoice.date) && /^\d{4}-\d{2}-\d{2}$/.test(legacy.cutover) && invoice.date <= legacy.cutover &&
+      typeof legacy.sourceSystem === 'string' && legacy.sourceSystem.trim() &&
+      typeof legacy.balanceReference === 'string' && legacy.balanceReference.trim() &&
+      typeof legacy.filename === 'string' && /\.pdf$/i.test(legacy.filename) &&
+      typeof legacy.importedAt === 'string' && invoice.released === legacy.importedAt && Number.isFinite(Date.parse(legacy.importedAt)) &&
+      typeof legacy.digest === 'string' && /^[a-f0-9]{64}$/.test(legacy.digest) &&
+      typeof legacy.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(legacy.fingerprint) &&
+      typeof legacy.token === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(legacy.token) &&
+      !legacyInvoiceTokens.has(legacy.token),problem);
+    legacyInvoiceTokens.add(legacy.token);
+    assert(tables.has('invoice_documents') && tables.has('invoice_movements') &&
+      db.prepare("SELECT 1 FROM invoice_documents WHERE invoice=? AND target='invoice' AND version=1 AND digest=?").get(id,legacy.digest) &&
+      !db.prepare('SELECT 1 FROM invoice_movements WHERE invoice=? AND booking_date<=?').get(id,legacy.cutover),problem);
+  }
   if (tables.has('mkv_documents')) {
     for (const {pdf,digest} of db.prepare('SELECT pdf,digest FROM mkv_documents').iterate()) {
       assert(Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(pdf).digest('hex') === digest,

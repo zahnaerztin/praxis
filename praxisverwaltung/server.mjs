@@ -281,8 +281,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   const nextCounter = key => get('INSERT INTO counters VALUES (?,1) ON CONFLICT(year) DO UPDATE SET number=number+1 RETURNING number',key).number;
   const allocateInvoiceNumber = date => {
     const year = date.slice(0,4);
-    return year + '-' + String(nextCounter(year)).padStart(5,'0');
+    let number;
+    do { number = year + '-' + String(nextCounter(year)).padStart(5,'0'); }
+    while (invoiceNumberInUse(number));
+    return number;
   };
+  function invoiceNumberInUse(number) {
+    return get(`SELECT 1 FROM current_records WHERE kind='invoice' AND upper(json_extract(data,'$.number'))=upper(?)
+      UNION ALL SELECT 1 FROM invoice_cancellations WHERE upper(number)=upper(?) LIMIT 1`,number,number);
+  }
   const allocateLabOrder = date => {
     const year = date.slice(0,4);
     return 'LA-' + year + '-' + String(nextCounter('labor:' + year)).padStart(5,'0');
@@ -3743,6 +3750,70 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     sendAttachment(res,row);
   });
   let activeDocumentChecks = 0;
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/legacy-invoice$/, bankRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const {token,patientVersion} = input;
+    check(input.confirmed === true,'Bestätigen Sie den Abgleich von Patientenakte, Originalrechnung und offenem Betrag.');
+    check(typeof token === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(token),
+      'Die Importreferenz ist ungültig.');
+    check(Number.isSafeInteger(patientVersion) && patientVersion > 0,'Wählen Sie eine aktuelle Patientenakte.');
+    const number = field(input.number,'Ursprüngliche Rechnungsnummer',60,true);
+    check(/^[A-Za-z0-9][A-Za-z0-9._/ -]*$/.test(number),'Prüfen Sie die ursprüngliche Rechnungsnummer.');
+    const date = day(input.date,'Ursprüngliches Rechnungsdatum');
+    const cutover = day(input.cutover,'Stichtag des offenen Betrags');
+    check(date <= cutover && cutover <= localDay(),'Der Stichtag muss zwischen Rechnungsdatum und heute liegen.');
+    const amount = decimal(input.amount,'Ursprünglicher Rechnungsbetrag',1,9999999999);
+    const opening = decimal(input.opening,'Offener Betrag zum Stichtag',1,amount);
+    const sourceSystem = field(input.sourceSystem,'Herkunftssystem',120,true);
+    const balanceReference = field(input.balanceReference,'Nachweis zum offenen Betrag',1000,true);
+    check(input.file && typeof input.file === 'object' && !Array.isArray(input.file),'Wählen Sie die Originalrechnung als PDF.');
+    const title = 'Altrechnung ' + number;
+    const {content,data:file} = readPdf({...input.file,title});
+    const {filename} = file;
+    check(filename.isWellFormed() && /\.pdf$/i.test(filename) && !/[\\/:\u0000-\u001f\u007f]/.test(filename),
+      'Verwenden Sie einen üblichen PDF-Dateinamen.');
+    const digest = sha(content);
+    const fingerprint = sha(JSON.stringify({patientVersion,number,date,cutover,amount,opening,sourceSystem,balanceReference,filename,digest}));
+    const patient = readPatient(match[1]);
+    const retry = () => {
+      const saved = get(`SELECT id,patient,json_extract(data,'$.legacyInvoice.fingerprint') AS fingerprint FROM current_records
+        WHERE kind='invoice' AND json_extract(data,'$.legacyInvoice.token')=?`,token);
+      if (!saved) return null;
+      check(saved.patient === patient.id && saved.fingerprint === fingerprint,
+        'Die Importreferenz wurde bereits für einen anderen Inhalt verwendet.',409);
+      return {id:saved.id};
+    };
+    const verifyTarget = () => {
+      check(readPatient(patient.id).version === patientVersion,
+        'Die Stammdaten haben sich geändert. Öffnen Sie die Akte erneut und prüfen Sie die Zuordnung.',409);
+      check(!invoiceNumberInUse(number),'Diese Rechnungsnummer ist bereits vorhanden.',409);
+      check(!get("SELECT 1 FROM invoice_documents WHERE target='invoice' AND digest=?",digest),
+        'Dieses Original-PDF ist bereits als Rechnung archiviert.',409);
+    };
+    const saved = retry();
+    if (saved) return saved;
+    verifyTarget();
+    check(activeDocumentChecks < 2,'Es laufen bereits zwei PDF-Prüfungen. Versuchen Sie es erneut.',429);
+    activeDocumentChecks++;
+    let pages,scan;
+    try {
+      if (!demo || portalScanner) scan = await scanPortalPdf(portalScanner,content);
+      pages = await inspectPortalPdf(content);
+    } finally { activeDocumentChecks--; }
+    return transaction(db,() => {
+      const concurrent = retry();
+      if (concurrent) return concurrent;
+      verifyTarget();
+      const importedAt = now();
+      const row = saveRecord('invoice',patient.id,{title,number,date,amount,items:[],due:'',status:'Freigegeben',released:importedAt,
+        recipient:{name:patient.name},
+        legacyInvoice:{sourceSystem,balanceReference,cutover,opening,importedAt,filename,digest,token,fingerprint,pages,
+          ...(scan ? {fileScan:scan} : {})}},account.id);
+      run("INSERT INTO invoice_documents VALUES (?,'invoice',?,?,?)",row.id,row.version,content,digest);
+      audit(account.id,'legacy_invoice.import',row.id);
+      return {id:row.id};
+    });
+  });
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/legacy-documents$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     const {token,patientVersion} = input;
@@ -5954,6 +6025,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM records r JOIN revisions v ON v.record=r.id LEFT JOIN invoice_replacements link ON link.replacement=r.id
       LEFT JOIN current_records original ON original.id=link.original
       WHERE r.kind='invoice' AND json_extract(v.data,'$.date') BETWEEN ? AND ?
+      AND json_type(v.data,'$.legacyInvoice') IS NULL
       AND v.version=(SELECT min(x.version) FROM revisions x WHERE x.record=r.id
         AND json_type(x.data,'$.number')='text' AND json_extract(x.data,'$.status')<>'Entwurf')
       AND NOT EXISTS (SELECT 1 FROM accounting_export_events e WHERE e.event='invoice:'||r.id)`,first,last);
@@ -6124,13 +6196,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Content-Length':contents.length});
     res.end(contents);
   }
+  const invoiceFilename = row => 'Rechnung-' + (row.data.legacyInvoice ? row.data.number.replace(/[^A-Za-z0-9._-]/g,'-') : row.data.number);
   route('GET', /^\/api\/invoices\/([0-9a-f-]+)(\/cancellation)?\/pdf$/, [...staffRoles,'patient'], ({ res,account,match }) => {
     const row = invoiceRecord(account,match[1]);
     check(row.data.released && row.data.number,'Die Rechnung wurde noch nicht freigegeben.',404);
     const cancellation = match[2] ? invoiceCancellation(row.id) : null;
     check(!match[2] || (cancellation && (account.role !== 'patient' || cancellation.shared)),'Stornobeleg nicht gefunden.',404);
     const contents = readInvoicePdf(row,cancellation);
-    const name = cancellation ? 'Stornobeleg-' + cancellation.number : 'Rechnung-' + row.data.number;
+    const name = cancellation ? 'Stornobeleg-' + cancellation.number : invoiceFilename(row);
     audit(account.id,cancellation ? 'invoice.cancellation.pdf.download' : 'invoice.pdf.download',row.id);
     sendInvoiceFile(res,contents,name + '.pdf','application/pdf');
   });
@@ -6141,7 +6214,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const annexes = invoiceAnnexes(row);
     const bytes = readInvoicePdf(row);
     let total = bytes.length;
-    const name = 'Rechnung-' + row.data.number;
+    const name = invoiceFilename(row);
     const files = {[name + '.pdf']:bytes};
     for (const annex of annexes) {
       const size = get('SELECT length(content) AS size FROM attachments WHERE record=?',annex.id)?.size;
@@ -6172,6 +6245,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {id,version,data:{title,number,date,deadline,open,shared,received}};
   }
   function paymentNoticeBlock(invoice,notices,today,open=invoiceBalance(invoice.data,invoiceNet(invoice.id)).open) {
+    if (invoice.data.legacyInvoice) return 'Zahlungsschreiben für diese Altrechnung werden im Altsystem bearbeitet.';
     if (!invoice.data.released || !open) return 'Kein offener Rechnungsbetrag.';
     if (invoice.data.due && invoice.data.due >= today) return 'Das Zahlungsziel der Rechnung ist noch nicht abgelaufen.';
     if (notices.some(notice => notice.data.status === 'Festgeschrieben')) return 'Ein Dokument wartet auf Übergabe oder Verwerfen.';
@@ -6337,6 +6411,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     };
   });
   function invoiceTransfer(row) {
+    if (row.data.legacyInvoice) return null;
     if (!['Freigegeben','Bereitgestellt'].includes(row.data.status)) return null;
     const balance = invoiceBalance(row.data,invoiceNet(row.id));
     return sepaPayment(row.data.sender,row.data.number,balance.open);
@@ -6381,6 +6456,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(since <= localDay(),'Versand oder Übergabe liegen in der Zukunft.');
     return transaction(db, () => {
       const row = invoiceRecord(account,match[1]);
+      check(!row.data.legacyInvoice,'Der Versand einer Altrechnung wird im ursprünglichen Rechnungssystem dokumentiert.',409);
       check(row.version === input.version,'Der Rechnungsstand wurde zwischenzeitlich geändert.',409);
       const cancellation = target === 'cancellation' ? invoiceCancellation(row.id) : null;
       const documentDate = target === 'cancellation' ? cancellation?.date : row.data.number && row.data.date;
@@ -6403,6 +6479,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const previous = invoiceRecord(account,match[1]);
       check(previous.version === input.version,'Die Rechnung wurde zwischenzeitlich geändert.',409);
       const data = { ...previous.data };
+      check(!data.legacyInvoice,'Diese Altrechnung wird im ursprünglichen Rechnungssystem berichtigt oder bereitgestellt.',409);
       const transitions = { 'Freigeben':[['Entwurf'],'Freigegeben'],'Bereitstellen':[['Freigegeben'],'Bereitgestellt'],
         ...(data.hkpBilling ? {'Verwerfen':[['Entwurf'],'Verworfen']} : {}),
         'Stornieren':[['Freigegeben','Bereitgestellt'],'Storniert'] };
@@ -6488,6 +6565,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
   }
   function postInvoiceMovement(row,draft,account,creditConfirmed) {
+    check(!row.data.legacyInvoice || draft.bookingDate > row.data.legacyInvoice.cutover,
+      'Das Buchungsdatum muss nach dem Übernahmestichtag liegen.',409);
     const received = invoiceNet(row.id);
     const balance = invoiceBalance(row.data,received);
     if (draft.kind === 'payment' && draft.amount > balance.open) {
@@ -6593,14 +6672,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function bankInvoiceOptions(credit,number,amount=credit.amount) {
     const numbers = number ? [number] : invoiceReferences(credit.purpose,credit.end_to_end).slice(0,20);
     return numbers.flatMap(reference => all("SELECT c.*,p.name FROM current_records c JOIN patients p ON p.id=c.patient " +
-      "WHERE c.kind='invoice' AND json_extract(c.data,'$.number')=?",reference).map(parseRecord)).map(row => ({
+      "WHERE c.kind='invoice' AND json_extract(c.data,'$.number')=?",reference).map(parseRecord))
+      .filter(row => !row.data.legacyInvoice || credit.booking_date > row.data.legacyInvoice.cutover).map(row => ({
       id:row.id,version:row.version,number:row.data.number,recipient:row.data.recipient.name,status:row.data.status,
       open:invoiceBalance(row.data,invoiceNet(row.id)).open,movements:bankExistingPayments(row.id,credit,amount),
     }));
   }
   route('GET', /^\/api\/bank-credits\/([0-9a-f-]+)$/, bankRoles, ({account,match,url}) => {
     const credit = bankCredit(match[1]);
-    const number = field(url.searchParams.get('invoice'),'Rechnungsnummer',32);
+    const number = field(url.searchParams.get('invoice'),'Rechnungsnummer',60);
     const amount = url.searchParams.has('amount') ? Number(url.searchParams.get('amount')) : credit.amount;
     check(Number.isSafeInteger(amount) && amount > 0 && amount <= credit.amount,'Ungültiger Teilbetrag.');
     const history = all(`SELECT e.kind,e.version,e.timestamp,e.note,a.name FROM bank_credit_events e
@@ -6616,6 +6696,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function allocateBankPayment(account,credit,input,amount,note,linking) {
     const invoice = invoiceRecord(account,field(input.invoice,'Rechnung',36,true));
     check(invoice.data.released && invoice.version === input.invoiceVersion,'Die Rechnung wurde zwischenzeitlich geändert.',409);
+    check(!invoice.data.legacyInvoice || credit.booking_date > invoice.data.legacyInvoice.cutover,
+      'Das Buchungsdatum muss nach dem Übernahmestichtag liegen.',409);
     const candidates = bankExistingPayments(invoice.id,credit,amount);
     if (linking) {
       const existing = candidates.find(item => item.id === input.movement && !item.linked);
@@ -6705,6 +6787,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const input = await requestBody(req);
     return transaction(db, () => {
       const row = invoiceRecord(account,match[1]);
+      check(!row.data.legacyInvoice,'Eine Ersatzrechnung zu einer Altrechnung wird im ursprünglichen Rechnungssystem erstellt.',409);
       const cancellation = invoiceCancellation(row.id);
       check(row.data.status === 'Storniert' && cancellation,'Für die Neufassung muss ein Stornobeleg vorliegen.',409);
       check(row.version === input.version,'Der Rechnungsstand wurde zwischenzeitlich geändert.',409);

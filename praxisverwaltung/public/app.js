@@ -1979,6 +1979,7 @@ async function invoiceList(filter = 'all') {
   const filters = [['all','Alle'],['open','Offene Beträge'],['overdue','Zahlungsziel abgelaufen'],['followup','Forderungsverlauf'],['credit','Guthaben'],['draft','Entwürfe'],['cancelled','Storniert'],['discarded','Verworfen']];
   const header = pageHead('Privatabrechnung','Rechnungen, offene Beträge und dokumentierte Zahlungen.',
     (bankAccess() ? link('Bankabgleich','bank','file') + link('Buchhaltungsexport','accounting','file') : '') +
+    (bankAccess() && !state.recovery ? button('Altforderung übernehmen','legacy-invoice','file') : '') +
     link('Erfasste Privatleistungen','private-charges','plan') + button('Rechnung anlegen','add:invoice','plus','primary')) +
     '<nav class="tabs" aria-label="Rechnungsfilter">' + filters.map(([key,label]) =>
       '<a class="' + (key === filter ? 'selected' : '') + '" href="#billing/' + key + '">' + label + '</a>').join('') + '</nav>';
@@ -2007,7 +2008,8 @@ async function invoiceList(filter = 'all') {
   return header +
     panel('Rechnungen',table(['Rechnung','Patient','Datum','Betrag','Offen','Guthaben','Zahlungsstand',''],current.map(row => {
       const d = row.data;
-      return ['<strong>' + esc(d.title) + '</strong>' + (d.number ? '<small>' + esc(d.number) + '</small>' : ''),
+      return ['<strong>' + esc(d.title) + '</strong>' + (d.number ? '<small>' + esc(d.number) + '</small>' : '') +
+        (d.legacyInvoice ? '<small>Altforderung</small>' : ''),
         esc(patientName(row.patient,map)),esc(displayDate(d.date)),esc(money(d.amount)),
         esc(d.status === 'Entwurf' ? '–' : money(d.financial.open)),esc(d.financial.credit ? money(d.financial.credit) : '–'),
         status(d.financial.state),recordLink(row)];
@@ -5730,6 +5732,7 @@ async function invoiceView(id) {
   const draft = d.status === 'Entwurf';
   const issued = Boolean(d.number);
   const staff = !isPortal();
+  const canBookLegacy = !d.legacyInvoice || d.legacyInvoice.cutover < state.today;
   const balance = d.financial;
   let actions = draft ? button('Entwurf drucken','print','file') : issued ? invoiceFileLink('/api/invoices/' + id + '/pdf','Rechnung als PDF',true) : '';
   const receipt = receipts.find(event => event.target === 'invoice');
@@ -5740,10 +5743,10 @@ async function invoiceView(id) {
     (!d.mkv && !d.kva && !d.hkpBilling ? button('Privatleistungen übernehmen','private-charge-import:' + row.patient + ':' + id,'plus') : '') +
     (d.items.length && (!d.hkpBilling?.partialReview || clinical()) ? button('Freigeben','invoice:' + id + ':Freigeben','check','primary') : '') +
     (d.hkpBilling ? button('Entwurf verwerfen','invoice:' + id + ':Verwerfen','close') : '');
-  if (staff && d.status === 'Freigegeben' && !d.billingAddress) actions += button('Im Portal bereitstellen','invoice:' + id + ':Bereitstellen','arrow');
-  if (staff && issued && !(d.hkpBilling && d.amount === 0)) actions += button('Zahlung erfassen','invoice-payment:' + id,'plus');
-  if (staff && balance.credit > 0) actions += button('Rückzahlung erfassen','invoice-refund:' + id);
-  if (staff && ['Freigegeben','Bereitgestellt'].includes(d.status)) actions += button('Stornieren','invoice:' + id + ':Stornieren');
+  if (staff && !d.legacyInvoice && d.status === 'Freigegeben' && !d.billingAddress) actions += button('Im Portal bereitstellen','invoice:' + id + ':Bereitstellen','arrow');
+  if (staff && issued && canBookLegacy && !(d.hkpBilling && d.amount === 0)) actions += button('Zahlung erfassen','invoice-payment:' + id,'plus');
+  if (staff && canBookLegacy && balance.credit > 0) actions += button('Rückzahlung erfassen','invoice-refund:' + id);
+  if (staff && !d.legacyInvoice && ['Freigegeben','Bereitgestellt'].includes(d.status)) actions += button('Stornieren','invoice:' + id + ':Stornieren');
   const correctionActions = cancellation ? link('Stornobeleg ' + cancellation.number,'cancellation/' + id,'file') : '';
   const corrections = cancellation || original || replacement ?
     panel('Rechnungsberichtigung','<div class="panel-copy actions">' + correctionActions +
@@ -5761,7 +5764,7 @@ async function invoiceView(id) {
       (m.bankCredit && bankAccess() ? '<br><a class="text-link" href="#bankcredit/' + m.bankCredit + '">Bankabgleich öffnen</a>' : ''),esc(m.recordedBy),
       m.kind !== 'reversal' && !reversed.has(m.id) ? button('Buchung korrigieren','invoice-reverse:' + id + ':' + m.id) : '',
     ]),'Zu dieser Rechnung wurden noch keine Zahlungen oder Rückzahlungen dokumentiert.')) : '';
-  const deliveryHistory = staff && issued ? panel('Versand und Übergabe',table(['Datum','Dokument','Versandweg','Nachweis','Erfasst durch'],
+  const deliveryHistory = staff && issued && !d.legacyInvoice ? panel('Versand und Übergabe',table(['Datum','Dokument','Versandweg','Nachweis','Erfasst durch'],
     deliveries.map(delivery => [
       esc(displayDate(delivery.delivery_date)),delivery.target === 'cancellation' ? 'Stornobeleg' : 'Rechnung',
       esc(delivery.channel),esc(delivery.reference),esc(delivery.recordedBy),
@@ -5769,14 +5772,22 @@ async function invoiceView(id) {
     state.recovery ? '' : button('Versand dokumentieren','invoice-delivery:' + id,'file')) : '';
   const portalDelivery = staff && d.shared ? invoicePortalHistory(d.shared,cancellation,receipts,notices) :
     receipt ? panel('Empfangsbestätigung',detailList([['Bestätigt am',timestamp(receipt.timestamp)]])) : '';
-  const labTotal = d.items.reduce((total,item) => total + (item.type === 'Labor' ? item.amount : 0),0);
+  const labTotal = (d.items || []).reduce((total,item) => total + (item.type === 'Labor' ? item.amount : 0),0);
   const labSupport = (staff && (labTotal || d.labSupport)) || annexes.length ?
     invoiceLabPanel(row,annexes,staff,labTotal) : '';
   return '<a class="text-link back" href="#billing">‹ Rechnungen</a>' + pageHead(d.title,draft ? 'Rechnungsentwurf' : balance.state,actions) +
     (issued ? panel('Zahlungsstand',detailList([
-      ['Gebucht nach Rückzahlungen',money(balance.net)],['Offener Betrag',money(balance.open)],['Guthaben',money(balance.credit)],
+      [d.legacyInvoice ? 'Gebucht nach dem Stichtag' : 'Gebucht nach Rückzahlungen',money(balance.net)],['Offener Betrag',money(balance.open)],['Guthaben',money(balance.credit)],
       ...(d.shared ? [['Im Portal seit',timestamp(d.shared)]] : []),
-    ])) : '') + (payment && !state.recovery ? invoicePaymentPanel(id,payment) : '') + renderInvoice(d) +
+    ])) : '') + (payment && !state.recovery ? invoicePaymentPanel(id,payment) : '') +
+    (d.legacyInvoice ? panel('Übernommene Altforderung',detailList([
+      ['Ursprüngliche Rechnungsnummer',d.number],['Rechnungsdatum',displayDate(d.date)],
+      ['Ursprünglicher Rechnungsbetrag',money(d.amount)],['Restbetrag zum Stichtag',money(d.legacyInvoice.opening)],
+      ['Stichtag',displayDate(d.legacyInvoice.cutover)],['Herkunftssystem',d.legacyInvoice.sourceSystem],
+      ['Nachweis des Restbetrags',d.legacyInvoice.balanceReference],['Übernommen am',timestamp(d.legacyInvoice.importedAt)],
+      ['Originaldatei',d.legacyInvoice.filename],
+    ]) + '<p class="panel-copy">Zahlungen und Rückzahlungen nach dem Stichtag erscheinen im Zahlungsverlauf.' +
+      (canBookLegacy ? '' : ' Neue Buchungen sind ab dem folgenden Tag möglich.') + '</p>') : renderInvoice(d)) +
     (staff && d.mkv ? panel('Mehrkostenvereinbarung','<div class="panel-copy">' + link('Vereinbarung öffnen','record/' + d.mkv.agreement,'plan') + '</div>') : '') +
     (staff && d.kva ? panel('Kostenvoranschlag',
       detailList([['Dokumentnummer',d.kva.reference],['Übernommene Fassung',d.kva.version],
@@ -5800,8 +5811,8 @@ async function invoiceView(id) {
       ['Nachweis zum Behandlungsabschluss',d.hkpBilling.reference],
     ]) + '<div class="panel-copy actions">' + link('Heil- und Kostenplan öffnen','record/' + d.hkpBilling.plan,'plan') +
       (d.hkpBilling.payer ? link('Kostenträgervorgang öffnen','record/' + d.hkpBilling.payer,'file') : '') + '</div>') : '') +
-    (staff ? invoicePrivateChargesPanel(row) : '') +
-    labSupport + corrections + ledger + paymentNoticePanel(row,followups,followupBlock) + portalDelivery + deliveryHistory +
+    (staff && !d.legacyInvoice ? invoicePrivateChargesPanel(row) : '') +
+    labSupport + corrections + ledger + (d.legacyInvoice ? '' : paymentNoticePanel(row,followups,followupBlock)) + portalDelivery + deliveryHistory +
     (accounting.length ? panel('Buchhaltungsexporte','<div class="panel-copy actions">' +
       accounting.map(item => link(accountingLabel(item),'accounting-export/' + item.id,'file')).join('') + '</div>') : '') +
     (staff ? panel('Versionsverlauf','<p class="panel-copy">Rechnungsfassung ' + row.version + '</p>',button('Versionen anzeigen','history:' + id,'clock')) : '');
@@ -6283,6 +6294,82 @@ async function encodePdfFile(file) {
   let binary = '';
   for (let i=0;i<bytes.length;i+=8192) binary += String.fromCharCode(...bytes.slice(i,i+8192));
   return {filename:file.name,content:btoa(binary)};
+}
+async function legacyInvoiceForm() {
+  const importRoute = location.hash;
+  const people = await patients();
+  if (location.hash !== importRoute) return;
+  let token = crypto.randomUUID();
+  let patient = null;
+  let patientSelection = 0;
+  modal('Altforderung übernehmen',
+    '<p class="panel-copy">Gleichen Sie die ausgestellte Rechnung und den offenen Restbetrag mit den Unterlagen des Altsystems ab.</p>' +
+    select('patient','Patientenakte',[['','Bitte auswählen'],...people.map(p =>
+      [p.id,p.name + ' · #' + p.number + ' · ' + displayDate(p.details.birth)])],'') +
+    '<div data-legacy-patient></div>' + grid(
+      input('number','Ursprüngliche Rechnungsnummer','','text',true) +
+      input('date','Datum der ursprünglichen Rechnung','','date',true) +
+      input('cutover','Restbetrag zum Stichtag','','date',true) +
+      input('amount','Ursprünglicher Rechnungsbetrag in Euro','','text',true) +
+      input('opening','Offener Restbetrag zum Stichtag in Euro','','text',true) +
+      input('sourceSystem','Herkunftssystem','','text',true) +
+      area('balanceReference','Nachweis des offenen Restbetrags','') +
+      input('file','Ursprüngliche Rechnung als PDF','','file',true)) +
+    '<p class="panel-copy">Der Restbetrag umfasst Zahlungen bis einschließlich des Stichtags. Weitere Buchungen werden ab dem folgenden Tag erfasst.</p>' +
+    boolField('confirmed','Ich habe Patientenakte, Originalrechnung und offenen Restbetrag zum Stichtag abgeglichen.'),
+    'Altforderung übernehmen',async form => {
+      const patientId = form.elements.patient.value;
+      if (!patient || patient.id !== patientId) throw new Error('Wählen und prüfen Sie zuerst eine Patientenakte.');
+      const file = form.elements.file.files[0];
+      if (!file || !/\.pdf$/i.test(file.name)) throw new Error('Wählen Sie die ursprüngliche Rechnung als PDF-Datei.');
+      const values = serialize(form);
+      const confirmed = form.elements.confirmed.checked;
+      const requestToken = token;
+      const controls = Array.from(form.querySelectorAll('input,select,textarea,button'));
+      const close = dialog.querySelector('.dialog-heading button');
+      const preventCancel = event => event.preventDefault();
+      controls.forEach(control => { control.disabled = true; });
+      close.disabled = true;
+      dialog.addEventListener('cancel',preventCancel);
+      try {
+        const encoded = await encodePdfFile(file);
+        const saved = await api('/patients/' + patientId + '/legacy-invoice','POST',{
+          patientVersion:patient.version,token:requestToken,number:values.number,date:values.date,cutover:values.cutover,
+          amount:values.amount,opening:values.opening,sourceSystem:values.sourceSystem,
+          balanceReference:values.balanceReference,file:encoded,confirmed,
+        });
+        if (location.hash !== importRoute || !dialog.open || dialog.querySelector('form') !== form || !form.isConnected) return;
+        return () => go('record/' + saved.id);
+      } finally {
+        dialog.removeEventListener('cancel',preventCancel);
+        controls.forEach(control => { control.disabled = false; });
+        close.disabled = false;
+      }
+    });
+  const form = dialog.querySelector('form');
+  form.elements.number.maxLength = 60;
+  form.elements.sourceSystem.maxLength = 120;
+  form.elements.confirmed.required = true;
+  form.addEventListener('input',() => { token = crypto.randomUUID(); });
+  form.addEventListener('change',() => { token = crypto.randomUUID(); });
+  form.elements.patient.addEventListener('change',async () => {
+    const id = form.elements.patient.value;
+    const selection = ++patientSelection;
+    const target = form.querySelector('[data-legacy-patient]');
+    patient = null;
+    form.elements.confirmed.checked = false;
+    target.replaceChildren();
+    if (!id) return;
+    try {
+      const selected = await api('/patients/' + id);
+      if (!dialog.open || dialog.querySelector('form') !== form || form.elements.patient.value !== id || selection !== patientSelection) return;
+      patient = selected;
+      target.innerHTML = detailList([['Patientenakte',selected.name],['Aktennummer','#' + selected.number],
+        ['Geburtsdatum',displayDate(selected.details.birth)]]);
+    } catch (error) {
+      if (dialog.open && dialog.querySelector('form') === form && form.elements.patient.value === id && selection === patientSelection) displayError(error);
+    }
+  });
 }
 async function legacyDocumentsForm(patientId) {
   const importRoute = location.hash;
@@ -8510,6 +8597,11 @@ async function invoiceMovementForm(id,kind,sourceId) {
       success('Buchung gespeichert.');
       await render();
     });
+  if (row.data.legacyInvoice) {
+    const earliest = new Date(row.data.legacyInvoice.cutover + 'T12:00:00Z');
+    earliest.setUTCDate(earliest.getUTCDate() + 1);
+    dialog.querySelector('[name="date"]').min = earliest.toISOString().slice(0,10);
+  }
   if (kind === 'payment') {
     const form = dialog.querySelector('form');
     const flag = form.querySelector('[data-overpayment]');
@@ -9200,6 +9292,7 @@ async function runAction(action, target) {
   const [type,a,b,c,d] = action.split(':');
   switch (type) {
     case 'legacy-documents': await legacyDocumentsForm(a); break;
+    case 'legacy-invoice': await legacyInvoiceForm(); break;
     case 'visit-refresh': await render(); break;
     case 'visit-action': await visitAction(a,b,c,target); break;
     case 'visit-note': {

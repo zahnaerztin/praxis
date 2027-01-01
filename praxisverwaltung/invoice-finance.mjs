@@ -4,7 +4,7 @@ export const paymentMethods = ['Überweisung','Bar','Karte','Sonstiges'];
 export const invoiceDeliveryChannels = ['Persönlich ausgehändigt','Per Post versandt','Über gesicherten externen Kanal versandt'];
 export function invoiceBalance(data,net) {
   const unsettled = ['Entwurf','Storniert','Verworfen'].includes(data.status);
-  const due = unsettled ? 0 : data.amount;
+  const due = unsettled ? 0 : data.legacyInvoice ? data.legacyInvoice.opening : data.amount;
   const open = Math.max(due - net,0);
   const credit = Math.max(net - due,0);
   let state = unsettled ? data.status : 'Offen';

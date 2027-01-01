@@ -5593,11 +5593,15 @@ function hkpTreatmentStartPanel(plan,starts,overview) {
   const issued = overview.invoice && ['Freigegeben','Bereitgestellt'].includes(overview.invoice.status);
   const content = history.length ? history.map(record => {
     const data = record.data;
+    const previous = data.continuation && history.find(item => item.id === data.continuation.previous.id);
     const label = record.id === active?.id && current ? (starts.problem ? 'Erneut prüfen' : 'Aktuell') :
       data.status === 'Aktiv' ? 'Frühere Planfassung' : data.status;
     return '<article class="panel-copy"><h3>' + esc(displayDate(data.date)) + ' · ' + esc(label) + '</h3>' +
       detailList([['Erster prothetischer Schritt für diese Planfassung',data.measure],['Planfassung',String(data.plan.version)],
         ['Bewilligung zugegangen am',displayDate(data.approvalAvailableOn)],['Nachweis des Zugangs',data.availabilityReference],
+        ...(data.continuation ? [['Früherer Beginn derselben Versorgung',previous ? displayDate(previous.data.date) +
+          ' · Planfassung ' + previous.data.plan.version + ' · Nachweisfassung ' + data.continuation.previous.version :
+          'Nachweisfassung ' + data.continuation.previous.version],['Beleg der Fortsetzung',data.continuation.reference]] : []),
         ...(data.revocation ? [['Aufgehoben am',displayDate(data.revocation.date)],['Grund der Aufhebung',data.revocation.reason]] : [])]) +
       '<div class="actions">' + button('Behandlungseintrag · Fassung ' + data.treatment.version + ' ansehen',
         'letter-source:' + data.treatment.id + ':' + data.treatment.version,'clock','quiet') +
@@ -5617,6 +5621,9 @@ async function hkpTreatmentStartForm(id) {
     api('/hkp/' + id + '/treatment-start')]);
   const notes = await list('note',plan.patient);
   const matching = notes.filter(note => note.patient === plan.patient && note.data.treatmentPlan?.id === id && note.data.treatmentPlan.version === plan.version);
+  const previousStarts = starts.history.filter(record => record.data.status === 'Aktiv' && record.data.plan.version < plan.version);
+  const lastVersion = Math.max(0,...previousStarts.map(record => record.data.plan.version));
+  const predecessors = previousStarts.filter(record => record.data.plan.version === lastVersion);
   const approvals = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt' &&
     (entry.decision.approvalProof || entry.decision.proof || entry.decision.reference));
   if (starts.active) throw new Error('Der Behandlungsbeginn ist bereits dokumentiert.');
@@ -5638,22 +5645,31 @@ async function hkpTreatmentStartForm(id) {
       area('measure','Erster prothetischer Behandlungsschritt dieser Planfassung','') +
       input('approvalAvailableOn','Bewilligung tatsächlich zugegangen am','','date',true) +
       area('availabilityReference','Nachweis für den tatsächlichen Zugang der Bewilligung','')) +
+      (predecessors.length ? '<p>Eine frühere Planfassung hat bereits einen Beginnnachweis. Verknüpfen Sie den neuen tatsächlichen Schritt nur, wenn er dieselbe Versorgung fortsetzt. Gebühren werden dadurch nicht automatisch übernommen.</p>' + grid(
+        select('continuationPrevious','Früherer Beginn derselben Versorgung',[['','Bitte auswählen'],...predecessors.map(record => [record.id + ':' + record.version,
+          displayDate(record.data.date) + ' · Planfassung ' + record.data.plan.version + ' · ' + record.data.measure])],'') +
+        area('continuationReference','Nachweis der tatsächlichen Fortsetzung','')) +
+        boolField('continuationConfirmed','Der neue Behandlungsschritt setzt die Versorgung des gewählten früheren Beginns fort.') : '') +
       boolField('approvalAvailableBeforeStart','Die Bewilligung lag vor dem ersten prothetischen Behandlungsschritt vor – auch bei Zugang am selben Tag.') +
       boolField('confirmed','Person, angenommene Planfassung, erster prothetischer Behandlungsschritt und Bewilligung sind anhand der Einträge geprüft.'),
     'Behandlungsbeginn festhalten',async form => {
       const values = serialize(form);
       const [note,noteVersion] = values.treatment.split(':');
       const [payer,payerVersion] = values.approval.split(':');
+      const [continuationPrevious,continuationPreviousVersion] = (values.continuationPrevious || '').split(':');
       await api('/hkp/' + id + '/treatment-start','POST',{version:plan.version,note,noteVersion:Number(noteVersion),payer,
         payerVersion:Number(payerVersion),measure:values.measure,approvalAvailableOn:values.approvalAvailableOn,
         availabilityReference:values.availabilityReference,confirmed:form.elements.confirmed.checked,
-        approvalAvailableBeforeStart:form.elements.approvalAvailableBeforeStart.checked});
+        approvalAvailableBeforeStart:form.elements.approvalAvailableBeforeStart.checked,
+        ...(predecessors.length ? {continuationPrevious,continuationPreviousVersion:Number(continuationPreviousVersion),
+          continuationReference:values.continuationReference,continuationConfirmed:form.elements.continuationConfirmed.checked} : {})});
       success('Behandlungsbeginn dokumentiert.');
       return () => render();
     });
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
   form.elements.approvalAvailableBeforeStart.required = true;
+  if (predecessors.length) form.elements.continuationConfirmed.required = true;
   const sync = () => {
     const note = matching.find(item => item.id === form.elements.treatment.value.split(':')[0]);
     const approval = approvals.find(item => item.id === form.elements.approval.value.split(':')[0]);

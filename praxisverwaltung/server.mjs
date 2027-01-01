@@ -5941,6 +5941,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       (start.data.date <= originalEnd || decision.extension?.date <= start.data.date) &&
       (!decision.coverageEnd || start.data.date <= decision.coverageEnd.validUntil),
     'Zum dokumentierten Behandlungsbeginn war die Bewilligung oder der Leistungsanspruch dieser Krankenkasse nicht mehr gültig.',409);
+    if (start.data.continuation) {
+      const link = start.data.continuation;
+      const previous = readRecord(link.previous.id);
+      check(previous?.kind === 'hkpstart' && previous.patient === plan.patient && previous.version === link.previous.version &&
+        previous.data.status === 'Aktiv' && previous.data.plan.id === plan.id &&
+        previous.data.plan.version < start.data.plan.version && previous.data.date <= start.data.date && link.reference,
+      'Der frühere Beginnnachweis zur Fortsetzung wurde aufgehoben oder geändert. Prüfen Sie die Fortsetzung erneut.',409);
+      const revision = parseRecord(get('SELECT version,data FROM revisions WHERE record=? AND version=?',plan.id,previous.data.plan.version));
+      check(revision,'Die frühere Planfassung zum Beginnnachweis fehlt.',409);
+      verifyHkpTreatmentStart({...plan,version:revision.version,data:revision.data},previous,start.data.date);
+    }
     check(!completed || start.data.date <= completed,
       'Der dokumentierte Behandlungsbeginn liegt nach dem Abschluss oder Abbruch.',409);
     return start;
@@ -5988,11 +5999,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const available = day(input.approvalAvailableOn,'Tag des tatsächlichen Bewilligungszugangs');
       check(available >= approvalEvent.hkpDecision.noticeDate && available <= note.data.date && note.data.date <= localDay(),
         'Der nachgewiesene Zugang muss ab Bescheiddatum und spätestens am Behandlungstag liegen.');
+      const previousStarts = hkpTreatmentStarts(plan).filter(row => row.data.status === 'Aktiv' && row.data.plan.version < plan.version);
+      let continuation;
+      if (previousStarts.length) {
+        check(input.continuationConfirmed === true,'Bestätigen Sie die tatsächliche Fortsetzung der früher begonnenen Versorgung.');
+        const previousId = field(input.continuationPrevious,'Früherer Beginnnachweis',36,true);
+        const newestVersion = Math.max(...previousStarts.map(row => row.data.plan.version));
+        const previous = previousStarts.find(row => row.id === previousId && row.version === input.continuationPreviousVersion &&
+          row.data.plan.version === newestVersion);
+        check(previous,'Wählen Sie den aktuellen Beginnnachweis der letzten früheren Planfassung.',409);
+        check(previous.data.date <= note.data.date,'Der neue Behandlungsschritt darf nicht vor dem früheren Behandlungsbeginn liegen.',409);
+        continuation = {previous:{id:previous.id,version:previous.version},
+          reference:field(input.continuationReference,'Nachweis der Fortsetzung',2000,true)};
+      } else check(!input.continuationPrevious && input.continuationPreviousVersion == null && !input.continuationReference &&
+        input.continuationConfirmed !== true,'Für diese Planfassung ist kein früherer aktiver Beginnnachweis vorhanden.',409);
       const data = {title:'Nachweis des prothetischen Behandlungsbeginns',date:note.data.date,status:'Aktiv',
         plan:{id:plan.id,version:plan.version},payer:{id:payerId,version:input.payerVersion,
           approvalVersion:decision.approvalVersion || input.payerVersion},treatment:{id:note.id,version:note.version},
         approvalAvailableOn:available,availabilityReference:field(input.availabilityReference,'Nachweis des Bewilligungszugangs',1200,true),
-        measure:field(input.measure,'Erste prothetische Maßnahme',2000,true),confirmed:true,approvalAvailableBeforeStart:true};
+        measure:field(input.measure,'Erste prothetische Maßnahme',2000,true),confirmed:true,approvalAvailableBeforeStart:true,
+        ...(continuation ? {continuation} : {})};
       verifyHkpTreatmentStart(plan,{kind:'hkpstart',patient:plan.patient,data},null);
       const saved = saveRecord('hkpstart',plan.patient,data,account.id);
       audit(account.id,'hkp.treatment-start.create',plan.id + ':' + saved.id);

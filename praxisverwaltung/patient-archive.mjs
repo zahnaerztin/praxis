@@ -241,6 +241,14 @@ function overview(archive,files) {
       return '<li>' + revisionReference(source.id,source.version,title + ' · Fassung ' + source.version) + '</li>';
     }).join('') + '</ul>' : '');
   }
+  function hkpStartFields(data) {
+    const {continuation,...fields} = data;
+    if (!continuation) return valueHtml(fields,'hkpstart');
+    const previous = continuation.previous || {};
+    return valueHtml(fields,'hkpstart') + '<dl><dt>Vorheriger Behandlungsbeginn</dt><dd>' +
+      revisionReference(previous.id,previous.version,'Beginnnachweis · Fassung ' + previous.version) +
+      '</dd><dt>Nachweis der Fortsetzung</dt><dd>' + escape(continuation.reference) + '</dd></dl>';
+  }
   function fileReferences(file) {
     const references = file.references || (file.record ? [file] : []);
     return references.map(({record,version}) => {
@@ -256,6 +264,7 @@ function overview(archive,files) {
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
+    ['hkpstart',hkpStartFields],
   ]);
   const sections = archive.entries.map(entry => {
     const renderFields = fieldRenderers.get(entry.kind);

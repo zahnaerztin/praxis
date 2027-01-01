@@ -618,6 +618,9 @@ function summary(db) {
     LEFT JOIN revisions approval ON approval.record=k.id AND approval.version=json_extract(v.data,'$.payer.approvalVersion')
     LEFT JOIN records n ON n.id=json_extract(v.data,'$.treatment.id')
     LEFT JOIN revisions nv ON nv.record=n.id AND nv.version=json_extract(v.data,'$.treatment.version')
+    LEFT JOIN records previous ON previous.id=json_extract(v.data,'$.continuation.previous.id')
+    LEFT JOIN revisions previous_version ON previous_version.record=previous.id
+      AND previous_version.version=json_extract(v.data,'$.continuation.previous.version')
     WHERE r.kind='hkpstart' AND (
       p.kind IS NOT 'plan' OR p.patient IS NOT r.patient OR json_extract(pv.data,'$.type') IS NOT 'HKP' OR
       json_extract(pv.data,'$.status') IS NOT 'Angenommen' OR
@@ -635,6 +638,13 @@ function summary(db) {
       coalesce(json_extract(v.data,'$.approvalAvailableOn'),'') < json_extract(approval.data,'$.event.hkpDecision.noticeDate') OR
       coalesce(json_extract(v.data,'$.approvalAvailableOn'),'') > json_extract(v.data,'$.date') OR
       coalesce(json_extract(v.data,'$.availabilityReference'),'')='' OR coalesce(json_extract(v.data,'$.measure'),'')='' OR
+      (json_type(v.data,'$.continuation') IS NOT NULL AND (
+        previous.kind IS NOT 'hkpstart' OR previous.patient IS NOT r.patient OR previous_version.record IS NULL OR
+        json_extract(previous_version.data,'$.status') IS NOT 'Aktiv' OR
+        json_extract(previous_version.data,'$.plan.id') IS NOT p.id OR
+        coalesce(json_extract(previous_version.data,'$.plan.version'),0)>=pv.version OR
+        coalesce(json_extract(previous_version.data,'$.date'),'') > json_extract(v.data,'$.date') OR
+        coalesce(trim(json_extract(v.data,'$.continuation.reference')),'')='')) OR
       json_extract(v.data,'$.approvalAvailableBeforeStart') IS NOT 1 OR json_extract(v.data,'$.confirmed') IS NOT 1 OR
       coalesce(json_extract(v.data,'$.status'),'') NOT IN ('Aktiv','Aufgehoben') OR
       (json_extract(v.data,'$.status')='Aufgehoben' AND

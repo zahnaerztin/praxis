@@ -1,0 +1,133 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:net';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {saveBackup} from '../backup.mjs';
+import {createApp} from '../server.mjs';
+
+test('KFO initial test plans retain their clinical snapshot and insurer responses',async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2027-01-03T09:00:00Z')});
+  const listener = createServer();
+  await new Promise(resolve => listener.listen(0,'127.0.0.1',resolve));
+  const port = listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  const origin = 'http://127.0.0.1:' + port;
+  const directory = await mkdtemp(join(tmpdir(),'ebz-kfo-api-'));
+  const database = join(directory,'test.sqlite');
+  const server = createApp({origin,demo:true,database});
+  await new Promise(resolve => server.listen(port,'127.0.0.1',resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory,{recursive:true,force:true});
+  });
+  async function login(credentials) {
+    const response = await fetch(origin + '/api/login',{method:'POST',headers:{origin,'content-type':'application/json'},
+      body:JSON.stringify(credentials)});
+    assert.equal(response.status,200);
+    return response.headers.get('set-cookie').split(';')[0];
+  }
+  const team = await login({login:'demo',password:'PraxisDemo-2026'});
+  const portal = await login({login:'mia.demo',password:'PortalDemo-2026'});
+  async function call(path,body,status=200,cookie=team,method=body ? 'POST' : 'GET') {
+    const xml = typeof body === 'string';
+    const response = await fetch(origin + '/api/' + path,{method,
+      headers:{origin,cookie,'content-type':xml ? 'application/xml' : 'application/json'},
+      body:xml ? body : body && JSON.stringify(body)});
+    const result = response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text();
+    assert.equal(response.status,status,JSON.stringify({path,result}));
+    return result;
+  }
+  const patient = await call('patients',{first:'Ada',last:'Beispiel',birth:'2012-01-05',insurance:'Gesetzlich',
+    street:'Musterweg 2',city:'10115 Berlin',payer:'Musterkasse',member:'X000000001'});
+  const clinical = {kig:'E3',lowerKig:'00',kigConfirmed:true,anamnesis:['03'],diagnosisUpper:[],diagnosisLower:['31'],
+    therapyUpper:[],therapyLower:['05'],devices:['06'],upper119:null,lower119:{1:1,2:1,3:1,4:1,5:1},
+    quarters:12,totalCents:300000,laborCents:50000};
+  const common = {synthetic:true,patientAgreement:true,payerId:'100000001',billingNumber:'030000001',
+    dentistNumber:'000000191',dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',
+    practicePhone:'030 000000',patientStreet:'Musterweg',patientHouse:'2',patientPostal:'10115',
+    patientCity:'Berlin',country:'D',insuredType:'1',personGroup:'00'};
+  const response = (order,schema,date,quarter,code,decision) => '<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0"' +
+    ' xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0" ik_krankenkasse="100000001"' +
+    ' erstellungsdatum="' + date.replaceAll('-','') + '" erstellungszeit="10:00:00" verfahrenskennzeichen="TEBZ0"' +
+    ' logische_version="' + schema + '" nachrichtentyp="ANW"><Antwort><r:Verarbeitungskennzeichen>' + code +
+    '</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>' + order + '</r:Antragsnummer_Mitteilungsnummer>' +
+    '<r:Antwortkennzeichen>' + decision + '</r:Antwortkennzeichen><r:Datum_der_Entscheidung>' + date.replaceAll('-','') +
+    '</r:Datum_der_Entscheidung><r:Angaben_zur_Bewilligung_von_KFO><r:Zuschuss_KFO>80</r:Zuschuss_KFO>' +
+    '<r:Anspruchsbeginn>' + quarter + '</r:Anspruchsbeginn></r:Angaben_zur_Bewilligung_von_KFO></Antwort></Nutzdaten>';
+  for (const [schema,date,quarter] of [['2.1.0','2026-12-31','2026-Q4'],['3.0.0','2027-01-02','2027-Q1']]) {
+    const kase = await call('gkv/cases',{patient:patient.id,quarter,department:'KFO',title:'Fiktiver KFO-Fall ' + schema,
+      payer:'Musterkasse',ik:'100000001',member:'X000000001',proof:'Nachweis ausstehend'});
+    const plansPath = 'kfo/cases/' + kase.id + '/plans';
+    const form = {caseVersion:kase.version,title:'Fiktiver KFO-Plan',date,plannedStart:date,
+      kigEvidence:'Fiktiv dokumentierter KIG-E3-Messbefund',clinical};
+    await call(plansPath,form,403,portal);
+    await call(plansPath,{...form,caseVersion:kase.version+1},409);
+    await call(plansPath,{...form,clinical:{...clinical,kig:'E2'}},400);
+    await call(plansPath,{...form,clinical:{...clinical,kigConfirmed:false}},400);
+    await call(plansPath,{...form,kigEvidence:''},400);
+    await call(plansPath,{...form,plannedStart:'2030-01-05'},422);
+    const plan = await call(plansPath,form);
+    const path = 'ebz/kfo/' + plan.id;
+    const input = {...common,version:plan.version,issueDate:date,submissionDate:date};
+    await call(path,input,403,portal);
+    await call(path,{...input,version:plan.version+1},409);
+    await call(path,{...input,synthetic:false},400);
+    const [saved,repeat] = await Promise.all([call(path,input),call(path,input)]);
+    assert.equal(saved.id,repeat.id);
+    assert.deepEqual([saved.existing,repeat.existing].sort(),[false,true]);
+    assert.equal(saved.schema,schema);
+    assert.match(saved.orderNumber,/^030000001\d{4}KF[A-Za-z0-9]{15}$/);
+    const xml = await call('ebz/' + saved.id + '/download');
+    assert.match(xml,/nachrichtentyp="KFO"/);
+    assert.match(xml,/<kfo:Verarbeitungskennzeichen>10<\/kfo:Verarbeitungskennzeichen>/);
+    assert.match(xml,/<kfo:Art_des_Behandlungsplans>03<\/kfo:Art_des_Behandlungsplans>/);
+    assert.match(xml,/<kfoa:Krankenkassenwechsel_Behandlerwechsel>0<\/kfoa:Krankenkassenwechsel_Behandlerwechsel>/);
+    assert.match(xml,/<kfoa:KIG>E3<\/kfoa:KIG>/);
+    const detail = await call('kfo/plans/' + plan.id);
+    assert.equal(detail.plan.id,plan.id);
+    assert.ok(detail.applications.some(item => item.id === saved.id));
+    await call('ebz/' + saved.id + '/test-dispatches',{
+      date,synthetic:true,messageId:'kfo-first-' + schema + '@praxis.invalid',reference:'Fiktive Übergabe',
+    });
+    const ebzQuarter = quarter.replace('-Q','-');
+    assert.equal((await call('ebz/replies',response(saved.orderNumber,schema,date,ebzQuarter,'10','1'))).entry,saved.id);
+    assert.deepEqual((await call('ebz/' + saved.id)).replies[0].message.kfoApproval,{percent:80,fromQuarter:ebzQuarter});
+    const updated = await call('kfo/plans/' + plan.id,{...form,version:plan.version,title:'Überarbeiteter fiktiver KFO-Plan'},200,team,'PUT');
+    assert.equal(updated.version,plan.version+1);
+    await call(path,{...input,version:updated.version},409);
+    assert.equal(await call('ebz/' + saved.id + '/download'),xml);
+    assert.equal((await call('kfo/plans/' + plan.id)).initialBlocked,true);
+    const archived = await call('patients/' + patient.id + '/export');
+    assert.ok(archived.ebz.some(item => item.id === saved.id));
+    const backupPath = join(directory,'backup-' + schema + '.sqlite');
+    await saveBackup(database,backupPath);
+    const backup = new DatabaseSync(backupPath,{readOnly:true});
+    try {
+      assert.equal(backup.prepare('SELECT plan FROM ebz_exports WHERE id=?').get(saved.id).plan,plan.id);
+    } finally { backup.close(); }
+  }
+  const date = '2027-01-02';
+  const kase = await call('gkv/cases',{patient:patient.id,quarter:'2027-Q1',department:'KFO',title:'Fiktiver Fehlerfall',
+    payer:'Musterkasse',ik:'100000001',member:'X000000001',proof:'Nachweis ausstehend'});
+  const plan = await call('kfo/cases/' + kase.id + '/plans',{caseVersion:kase.version,title:'Fiktiver Fehlerplan',date,
+    plannedStart:date,kigEvidence:'Fiktiv dokumentierter KIG-E3-Messbefund',clinical});
+  const path = 'ebz/kfo/' + plan.id;
+  const input = {...common,version:plan.version,issueDate:date,submissionDate:date};
+  const failed = await call(path,input);
+  await call('ebz/' + failed.id + '/test-dispatches',{
+    date,synthetic:true,messageId:'kfo-feh@praxis.invalid',reference:'Fiktive Übergabe',
+  });
+  const failure = '<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0"' +
+    ' xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-FEH/2.0" ik_krankenkasse="100000001"' +
+    ' erstellungsdatum="20270102" erstellungszeit="13:00:00" verfahrenskennzeichen="TEBZ0"' +
+    ' logische_version="3.0.0" nachrichtentyp="FEH"><Fehlernachricht>' +
+    '<r:MessageID>kfo-feh@praxis.invalid</r:MessageID><r:Fehler><r:Fehlerinformation>' +
+    '<r:Fehlernummer>01201</r:Fehlernummer></r:Fehlerinformation></r:Fehler></Fehlernachricht></Nutzdaten>';
+  assert.equal((await call('ebz/replies',failure)).entry,failed.id);
+  const retry = await call(path,input);
+  assert.notEqual(retry.id,failed.id);
+  assert.notEqual(retry.orderNumber,failed.orderNumber);
+});

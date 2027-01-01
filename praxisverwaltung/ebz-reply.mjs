@@ -12,7 +12,7 @@ export function ebzMessageId(value) {
 const rootNamespace = 'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0';
 const xmlns = 'http://www.w3.org/2000/xmlns/';
 const xsi = 'http://www.w3.org/2001/XMLSchema-instance';
-const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP|KG|KB|PM)[A-Za-z0-9]{15}$/;
+const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP|KG|KB|PM|KF)[A-Za-z0-9]{15}$/;
 const amountPattern = /^(?:0|[1-9]\d{0,4}),\d{2}$/;
 const reasons = ['01','02','03','04','05','06','07','10','11','12','13','14','15'];
 const failureCodes = [
@@ -123,7 +123,7 @@ const scalar = (name,parse,min = 1) => [name,min,1,node => parse(elementText(nod
 function answer(node,metadata) {
   const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0';
   const dateRule = name => scalar(name,v => date(v,name),name === 'Endedatum' ? 0 : 1);
-  const processing = metadata.schema === '3.0.0' ? ['10','11','22','23','24','26'] : ['10','22','23','24','26'];
+  const processing = metadata.schema === '3.0.0' ? ['10','11','22','23','24','25','26'] : ['10','22','23','24','25','26'];
   const data = fields(node,namespace,[
     scalar('Verarbeitungskennzeichen',v => one(v,processing,'Verarbeitungskennzeichen des Antrags')),
     scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antrags- oder Mitteilungsnummer')),
@@ -145,13 +145,19 @@ function answer(node,metadata) {
         scalar('Summe_Festzuschussbetraege',v => amount(v,'Summe der Festzuschussbeträge')),
       ])],
     ])],
+    ['Angaben_zur_Bewilligung_von_KFO',0,1,group => fields(group,namespace,[
+      scalar('Zuschuss_KFO',v => Number(one(v,['80','90'],'KFO-Zuschuss'))),
+      scalar('Anspruchsbeginn',v => pattern(v,/^2\d{3}-[1-4]$/,'Quartal des KFO-Anspruchsbeginns')),
+    ])],
   ]);
   const code = data.Verarbeitungskennzeichen;
   const decision = data.Antwortkennzeichen;
   const details = data.Begruendungen;
   const grant = data.Angaben_zur_Bewilligung_von_Zahnersatz;
+  const kfoGrant = data.Angaben_zur_Bewilligung_von_KFO;
   const isZer = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'ZE';
   const isPar = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'PA';
+  const isKfo = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'KF';
   const noticeType = {KB:'Kieferbruchanzeige',PM:'PMB-Anzeige'}[data.Antragsnummer_Mitteilungsnummer.slice(13,15)];
   check(!noticeType || (code === '10' && decision === '2') || (code === '11' && decision === '3'),
     'Die Rückmeldung passt nicht zu einer ' + noticeType + '.');
@@ -159,10 +165,13 @@ function answer(node,metadata) {
   check((code !== '11' && decision !== '3') || (noticeType && code === '11' && decision === '3'),
     'Die Meldung zum Ende des Leistungsanspruchs passt nicht zur Anzeige.');
   check(isZer || (!grant && code !== '24'),'Die Rückmeldung enthält für diesen Antrag unzulässige Angaben zur Zahnersatzbewilligung.');
+  check(isKfo || (!kfoGrant && code !== '25'),'Die Rückmeldung enthält für diesen Antrag unzulässige Angaben zur KFO-Bewilligung.');
+  check(!kfoGrant || (['10','25'].includes(code) && decision === '1'),'KFO-Bewilligungsdaten passen nicht zur Testentscheidung.');
+  check(code !== '25' || kfoGrant,'Für die Änderung des KFO-Zuschusses fehlen die Bewilligungsdaten.');
   const limited = ['22','23','26'].includes(code);
   const ended = data.Endedatum || '';
   const decided = data.Datum_der_Entscheidung;
-  if ((isZer || isPar) && code === '26') check(ended,'Bei der Beendigung der Genehmigung wegen Ende des Leistungsanspruchs fehlt das Endedatum.');
+  if ((isZer || isPar || isKfo) && code === '26') check(ended,'Bei der Beendigung der Genehmigung wegen Ende des Leistungsanspruchs fehlt das Endedatum.');
   check(decided <= metadata.date,'Das Datum der Entscheidung liegt nach dem Erstellungsdatum der Testdatei.');
   check(decision !== '2' || code === '10','Die Meldung fehlender Versicherung passt nicht zum Verarbeitungskennzeichen.');
   check(code !== '24' || decision === '1','Eine Änderung der Genehmigung benötigt das Antwortkennzeichen „genehmigt“.');
@@ -184,8 +193,9 @@ function answer(node,metadata) {
   return {
     orderNumber:data.Antragsnummer_Mitteilungsnummer,code,decision,decided,ended,subsidy,
     reasons:details?.Begruendung || [], explanation:details?.Erlaeuterung || '',
-    outcome:limited ? 'Genehmigung beendet' : code === '11' ? 'Ende des Leistungsanspruchs' : code === '24' ? 'Genehmigung geändert' : decision === '2' ? 'Fehlende Versicherung' : decision === '1' ? 'Genehmigt' : 'Abgelehnt',
-    ...((isZer || isPar) && code === '26' ? {terminationReason:'Ende des Leistungsanspruchs'} : {}),
+    outcome:limited ? 'Genehmigung beendet' : code === '11' ? 'Ende des Leistungsanspruchs' : ['24','25'].includes(code) ? 'Genehmigung geändert' : decision === '2' ? 'Fehlende Versicherung' : decision === '1' ? 'Genehmigt' : 'Abgelehnt',
+    ...(kfoGrant ? {kfoApproval:{percent:kfoGrant.Zuschuss_KFO,fromQuarter:kfoGrant.Anspruchsbeginn}} : {}),
+    ...((isZer || isPar || isKfo) && code === '26' ? {terminationReason:'Ende des Leistungsanspruchs'} : {}),
   };
 }
 
@@ -229,7 +239,7 @@ export function readEbzTestReply(bytes) {
 export function readEbzTestExportHeader(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);
-  check(['ZER','PAR','UPT','KGL','KBR','MIT','PMB'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
+  check(['ZER','PAR','UPT','KGL','KBR','MIT','PMB','KFO'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
   if (header.type === 'MIT') {
     const notice = root.children[0];
     identity(notice,'Mitteilung',rootNamespace);

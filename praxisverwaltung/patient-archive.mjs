@@ -19,8 +19,10 @@ const kinds = {
   hkpremainder:'Prüfung der Resthonorare zum Folge-HKP',
   hkpform:'Unterschriebene HKP-Patienteninformation',
   hkpstart:'Nachweis des HKP-Behandlungsbeginns',
+  kfoplan:'Kieferorthopädischer Behandlungsplan',
 };
 const labels = {
+  plannedStart:'Geplanter Behandlungsbeginn',kigEvidence:'KIG-Messwert oder Befundnachweis',
   first:'Vorname',last:'Nachname',birth:'Geburtsdatum',insurance:'Versicherungsart',payer:'Kostenträger',
   member:'Versichertennummer',email:'E-Mail',phone:'Telefon',street:'Straße',city:'PLZ und Ort',
   title:'Titel',date:'Datum',body:'Text',teeth:'Zähne',tooth:'Zahn',status:'Status',findings:'Befund',

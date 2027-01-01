@@ -270,6 +270,17 @@ function summary(db) {
       HAVING min(version)<>1 OR max(version)<>count(*) LIMIT 1`).get();
     assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
   }
+  if (tables.has('ebz_exports') && db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
+    const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
+      JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
+      LEFT JOIN current_records c ON c.id=json_extract(v.data,'$.caseId')
+      WHERE (e.message_type='KFO' AND (r.kind<>'kfoplan' OR substr(e.order_number,14,2)<>'KF'
+        OR c.kind IS NOT 'gkvcase' OR c.patient IS NOT r.patient OR json_extract(c.data,'$.department') IS NOT 'KFO'
+        OR coalesce(json_extract(v.data,'$.plannedStart'),'')<e.simulated_date
+        OR coalesce(json_extract(v.data,'$.kigEvidence'),'')=''))
+        OR (r.kind='kfoplan' AND e.message_type IS NOT 'KFO') LIMIT 1`).get();
+    assert(!invalid,'Ein EBZ-KFO-Testantrag hat einen widersprüchlichen Fall- oder Befundbezug.');
+  }
   if (tables.has('ebz_hkp_amendments')) {
     const invalid = db.prepare(`SELECT h.amendment FROM ebz_hkp_amendments h
       JOIN ebz_exports e ON e.id=h.amendment JOIN ebz_exports o ON o.id=h.original_export

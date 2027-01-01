@@ -6,6 +6,7 @@ import { diagnosisSourceDate } from './diagnosis.mjs';
 import { swsServiceDetails } from './sws-patient-import.mjs';
 import { swsParMeasurement } from './sws-par.mjs';
 import { swsProstheticFields } from './public/sws-prosthetic.mjs';
+import { swsKfoFields } from './public/sws-kfo.mjs';
 import { swsInvoiceDetails } from './sws-invoices.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
@@ -717,6 +718,13 @@ function overview(archive,files) {
           ...Object.fromEntries(swsProstheticFields(recordType,fields).filter(([,value]) => value)),
           'Originalfelder':fields});
         return {...row(event),'Zugehörige Originalzeilen':event.prostheticRecords.map(row)};
+      }),
+      'KFO aus Altsystem':data.events.filter(event => event.recordType === 'F001' || event.recordType === 'F002').map(event => {
+        const row = ({line,recordType,fields}) => ({'Quellzeile':line,'Satzart':recordType,
+          ...Object.fromEntries(swsKfoFields(recordType,fields).filter(([,value]) => value)),
+          'Originalfelder':fields});
+        return {...row(event),...(event.kfoContext ? {'Patientenzusatz':row(event.kfoContext)} : {}),
+          ...(event.kfoRecords ? {'Zugehörige Originalzeilen':event.kfoRecords.map(row)} : {})};
       }),
       'Rechnungszeilen aus Altsystem':data.events.filter(event => event.recordType === 'R001').map(event => {
         const detail = swsInvoiceDetails(event.fields);

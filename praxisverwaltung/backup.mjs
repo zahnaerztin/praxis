@@ -1,5 +1,6 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsParRecord,readSwsProstheticRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsKfoRecord,readSwsParRecord,readSwsProstheticRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+  swsKfoPlanLimit,swsKfoRecordLimit,validateSwsKfoRecords,
   swsParPerPlanLimit,swsParRecordLimit,swsProstheticPlanLimit,swsProstheticRecordLimit,swsServiceSupplementLimit,
   swsServiceSupplementTotalLimit,validateSwsProstheticRecords} from './sws-patient-import.mjs';
 import {existsSync} from 'node:fs';
@@ -114,15 +115,17 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
       if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
         const {archive,expectedArchive} = report;
-        const includesZeEbzFiles = report.format === 'praxiszimmer.migration.review.v5';
+        const includesKfo = report.format === 'praxiszimmer.migration.review.v6';
+        const includesZeEbzFiles = includesKfo || report.format === 'praxiszimmer.migration.review.v5';
         const includesProsthetic = includesZeEbzFiles || report.format === 'praxiszimmer.migration.review.v4';
         const includesLabFiles = includesProsthetic || report.format === 'praxiszimmer.migration.review.v3';
         const archiveKeys = ['batches','ebzFiles','receivables','totals',...(includesLabFiles ? ['labFiles'] : []),
           ...(includesZeEbzFiles ? ['zeEbzFiles'] : [])];
         const totalKeys = ['batches','services','findings','psi','par','invoiceRows','ebzFiles','linkedReceivables','linkedOpening',
-          ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),...(includesZeEbzFiles ? ['zeEbzFiles'] : [])];
+          ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),...(includesZeEbzFiles ? ['zeEbzFiles'] : []),
+          ...(includesKfo ? ['kfoPlans','kfoDetails'] : [])];
         const compareKeys = ['invoiceRows','ebzFiles',...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),
-          ...(includesZeEbzFiles ? ['zeEbzFiles'] : [])];
+          ...(includesZeEbzFiles ? ['zeEbzFiles'] : []),...(includesKfo ? ['kfoPlans'] : [])];
         assert((includesLabFiles || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
           !Array.isArray(archive) && Object.keys(archive).length === archiveKeys.length &&
           archiveKeys.every(key => Object.hasOwn(archive,key)) && archive.totals && typeof archive.totals === 'object' &&
@@ -173,9 +176,11 @@ function summary(db) {
       const fingerprints = new Set(indexed.map(row => row.fingerprint));
       assert(indexed.length === data.count && indexed.every(row => row.patient === patient),invalid);
       const sourceLines = new Set();
+      const kfoContextLines = new Map();
       let supplementCount = 0;
       let parRecordCount = 0;
       let prostheticRecordCount = 0;
+      let kfoRecordCount = 0;
       let priorDate = '';
       for (const event of data.events) {
         assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
@@ -213,12 +218,34 @@ function summary(db) {
           try { validateSwsProstheticRecords(projected.prostheticRecords); }
           catch { throw new Error(invalid); }
         } else assert(event.prostheticRecords === undefined,invalid);
+        if (projected.recordType === 'F002') {
+          assert(Array.isArray(event.kfoRecords) && event.kfoRecords.length <= swsKfoPlanLimit,invalid);
+          kfoRecordCount += event.kfoRecords.length;
+          assert(kfoRecordCount <= swsKfoRecordLimit,invalid);
+          projected.kfoRecords = event.kfoRecords.map((extra,index) =>
+            verifySourceRow(extra,event.line + index + 1,sourceLines,data.format,readSwsKfoRecord));
+          try { validateSwsKfoRecords(projected.kfoRecords); }
+          catch { throw new Error(invalid); }
+          if (event.kfoContext !== undefined) {
+            const context = event.kfoContext;
+            assert(context?.recordType === 'F001' && Number.isSafeInteger(context.line) && context.line > 0 && context.line < event.line,invalid);
+            const shared = kfoContextLines.get(context.line);
+            if (shared) {
+              assert(shared.raw === context.raw && shared.rawDigest === context.rawDigest &&
+                JSON.stringify(shared.fields) === JSON.stringify(context.fields),invalid);
+            } else {
+              verifySourceRow(context,context.line,sourceLines,data.format,readSwsHistoryRecord);
+              kfoContextLines.set(context.line,context);
+            }
+            projected.kfoContext = context;
+          }
+        } else assert(event.kfoRecords === undefined && event.kfoContext === undefined,invalid);
         if (event.invoicePlan !== undefined) {
           assert(projected.recordType === 'R001',invalid);
           projected.invoicePlan = verifySourceRow(event.invoicePlan,event.line + 1,sourceLines,data.format,readSwsInvoicePlan);
         }
         assert(event.date >= priorDate && event.recordType === projected.recordType &&
-          Object.entries(projected).every(([key,value]) => ['supplements','parRecords','prostheticRecords','invoicePlan'].includes(key) ||
+          Object.entries(projected).every(([key,value]) => ['supplements','parRecords','prostheticRecords','kfoRecords','kfoContext','invoicePlan'].includes(key) ||
             JSON.stringify(event[key]) === JSON.stringify(value)) &&
           bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&

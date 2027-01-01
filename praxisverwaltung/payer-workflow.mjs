@@ -21,6 +21,7 @@ const transitions = {
   deny:{from:pending,status:'Abgelehnt',communication:true,proof:true,decision:true},
   hkpExtension:{from:['Genehmigt','Erledigt'],communication:true,proof:true,hkpUpdate:true},
   hkpIncrease:{from:['Genehmigt','Erledigt'],communication:true,proof:true,hkpUpdate:true},
+  hkpCoverageEnd:{from:['Genehmigt','Erledigt'],communication:true,proof:true,hkpUpdate:true},
   contact:{from:active,communication:true},
   deadline:{from:active,deadline:true},
   close:{from:active,status:'Erledigt'},
@@ -31,6 +32,7 @@ const transitions = {
 export function payerOptions(data,previousDecision) {
   return Object.entries(transitions).filter(([action,rule]) => rule.from.includes(data.status) &&
     (!rule.hkpUpdate || previousDecision?.status === 'Genehmigt') &&
+    (!['hkpCoverageEnd','reopen'].includes(action) || !previousDecision?.coverageEnd) &&
     (action !== 'correct' || Boolean(data.event?.before) && data.event.action !== 'correct')).map(([action]) => action);
 }
 
@@ -48,8 +50,8 @@ export function applyPayerEvent(data,input,today,document,hkpBasis,version,previ
   check(!document || rule.communication,'PDF-Nachweise können nur einem Kommunikationsvorgang zugeordnet werden.');
   const due = rule.deadline || rule.proof ? day(input.due,'Wiedervorlagedatum',false) : data.due || '';
   check(!due || !(rule.deadline || rule.proof) || due >= date,'Die Wiedervorlage liegt vor dem Vorgangsdatum.');
-  const validUntil = rule.decision || action === 'hkpExtension' ?
-    day(input.validUntil,'Gültig bis laut Bescheid',action === 'hkpExtension') : '';
+  const validUntil = rule.decision || ['hkpExtension','hkpCoverageEnd'].includes(action) ?
+    day(input.validUntil,'Gültig bis laut Bescheid',['hkpExtension','hkpCoverageEnd'].includes(action)) : '';
   const before = {status:data.status,due:data.due || '',hkpDecisionVersion:data.hkpDecisionVersion || null};
   const event = {action,date,note,before,...(channel ? {channel} : {}),...(reference ? {reference} : {}),
     ...(document ? {document} : {}),...(validUntil ? {validUntil} : {})};
@@ -83,6 +85,11 @@ export function applyPayerEvent(data,input,today,document,hkpBasis,version,previ
       check(validUntil > previousEnd,'Das neue Gültigkeitsende muss nach der bisherigen Frist liegen.');
       updated.validUntil = validUntil;
       updated.extension = {date:updateDate,requestedOn,previousEnd};
+    } else if (action === 'hkpCoverageEnd') {
+      const lastUpdate = [updated.noticeDate,updated.extension?.date,updated.increase?.date].filter(Boolean).sort().at(-1);
+      check(updateDate >= lastUpdate,'Die Mitteilung liegt vor der zuletzt dokumentierten Kassenrückmeldung.');
+      check(validUntil >= updated.noticeDate,'Das Leistungsende liegt vor dem ursprünglichen Bescheid.');
+      updated.coverageEnd = {date:updateDate,validUntil,previousDecisionVersion:before.hkpDecisionVersion};
     } else {
       const subsidy = decimal(input.subsidy,'Neuer Festzuschuss laut Kassenrückmeldung',0,9999999999);
       const hardshipApproved = previousDecision.hardshipApproved === true || input.hkpHardshipApproved === true;

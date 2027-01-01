@@ -34,7 +34,7 @@ import { applyDiagnosisAction,diagnosisDetails,diagnosisSourceDate,diagnosisSour
 import { changeVisit,visitOptions } from './visits.mjs';
 import { berlinInstant } from './berlin-time.mjs';
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
-import { estimateHkpSubsidy } from './hkp-subsidy.mjs';
+import { estimateHkpSubsidy,hkpSubsidyRateChoices } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
 import { renderHkpPatientForm } from './hkp-patient-form.mjs';
 import { renderHkpPatientSupplement } from './hkp-patient-supplement.mjs';
@@ -5796,6 +5796,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function hkpBillingDates(completed,decision) {
     check(completed >= decision.noticeDate && completed <= localDay() && completed <= hkpApprovalEnd(decision),
       'Das dokumentierte Abschlussdatum muss im nachgewiesenen Zeitraum des Bescheids liegen.',409);
+    check(!decision.coverageEnd || completed <= decision.coverageEnd.validUntil,
+      'Die Eingliederung liegt nach dem letzten leistungsberechtigten Tag dieser Krankenkasse. Klären Sie den Kostenträger und seine Kostenübernahme.',409);
   }
   function hkpRepairBillingBasis(plan,completed,payer) {
     check(plan.data.status === 'Angenommen' && plan.data.hkp.approvalWaiver && plan.data.hkp.decision,
@@ -5847,6 +5849,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       verifyHkpApprovalEvidence(invoice.patient,source.payer,approvalEvent);
       check(clinicalItems.every(item => item.date >= decision.noticeDate && item.date <= hkpApprovalEnd(decision)),
         'Prüfen Sie die Leistungsdaten und die Gültigkeit der Bewilligung; außerhalb des Zeitraums ist eine gesonderte Klärung erforderlich.',409);
+      check(!decision.coverageEnd || clinicalItems.every(item => item.date <= decision.coverageEnd.validUntil),
+        'Eine Teilleistung liegt nach dem letzten leistungsberechtigten Tag dieser Krankenkasse. Klären Sie die Kostenträger und die Abrechnung gesondert.',409);
       check(source.funding <= source.gross,'Der geprüfte Teilzuschuss darf die tatsächlichen Gesamtkosten nicht übersteigen.',409);
       check(clinicalItems.every(item => ['Vollständig','Teilleistung'].includes(item.completion)),
         'Prüfen und kennzeichnen Sie den Leistungsstand jeder Gebührenposition.',409);
@@ -5970,7 +5974,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const source = {plan:plan.id,planVersion:plan.version,payer:payer.id,payerVersion:input.payerVersion,
         ...billing,completed,reference,noticeDate:decision.noticeDate,noticeReference:approvalEvent.reference || '',
         ...(decision.approvalVersion ? {payerSupplement:{
-          date:event.action === 'hkpExtension' ? decision.extension.date : decision.increase.date,
+          date:event.action === 'hkpExtension' ? decision.extension.date :
+            event.action === 'hkpCoverageEnd' ? decision.coverageEnd.date : decision.increase.date,
           reference:event.reference || '',approvalVersion:decision.approvalVersion,
         }} : {}),
         hardshipEligible:decision.hardshipApproved === true && plan.data.hkp.care === 'Regelversorgung',
@@ -6039,6 +6044,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         supplement:row.data.hkpSupplement,copy:row.data.copy,date:row.data.date,
       }))};
   });
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/patient-form-preview$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpInformationPlan(account,match[1]);
+    const basis = plan.data.status === 'Entwurf' ? plan : hkpDiscussionBasis(plan);
+    check(basis,'Für die Formularvorschau wird eine aktuelle Entwurfs- oder Besprechungsfassung benötigt.',409);
+    const hkp = basis.data.hkp;
+    return {version:plan.version,form:hkp.care === 'Regelversorgung' ? '3c' : '3d',
+      manualRates:hkp.subsidyBasis ? [] : hkpSubsidyRateChoices.map(String)};
+  });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/patient-form-preview$/, clinicalRoles, async ({req,res,account,match}) => {
     const input = await requestBody(req);
     const plan = hkpInformationPlan(account,match[1]);
@@ -6055,7 +6068,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const issue = {
       date:localDay(),orderNumber:field(input.orderNumber,'Antragsnummer',30),
       clinician:field(input.clinician,'Zahnärztin oder Zahnarzt',180,true),
-      rate:hkp.subsidyBasis?.rate ?? (input.rate ? Number(one(input.rate,['60','70','75','100'],'Geprüfter Festzuschusssatz')) : null),
+      rate:hkp.subsidyBasis?.rate ?? (input.rate ? Number(one(input.rate,hkpSubsidyRateChoices.map(String),'Geprüfter Festzuschusssatz')) : null),
       comparisonSubsidy:form === '3d' && input.comparisonSubsidy != null && input.comparisonSubsidy !== '' ?
         decimal(input.comparisonSubsidy,'Geprüfter Kassenanteil für die Regelversorgung',0,9999999) : null,
     };

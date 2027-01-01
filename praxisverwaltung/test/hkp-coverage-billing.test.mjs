@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:net';
+import {spawnSync} from 'node:child_process';
+import {createApp} from '../server.mjs';
+import {pdfPython} from '../invoice-pdf.mjs';
+
+const today = '2026-12-31', approved = '2026-12-01', end = '2026-12-15';
+const planInput = {type:'HKP',date:approved,title:'Fiktiver HKP',body:'Krone',standard:'Regelversorgung',care:'Regelversorgung',
+  planType:'06',bonus:'0',labLocation:'Berlin',teeth:[{tooth:'16',finding:'ww',standard:'K',therapy:'K'}],
+  findings:[{number:'1.1',regions:'16',count:'1'}],bema:[{number:'20a',count:'1'}],goz:[],
+  hBema:'500',hGoz:'0',materials:'0',subsidy:'239,03'};
+
+test('coverage end binds new and existing full and partial invoice drafts, retaining historical invoices',async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date(today + 'T09:00:00Z')});
+  const probe = createServer();
+  await new Promise(resolve => probe.listen(0,'127.0.0.1',resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const origin = 'http://127.0.0.1:' + port;
+  const server = createApp({origin,demo:true});
+  await new Promise(resolve => server.listen(port,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const call = (cookie = '') => async (path,body,status=200,method=body ? 'POST' : 'GET') => {
+    const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,'content-type':'application/json'},
+      body:body && JSON.stringify(body)});
+    const result = response.headers.get('content-type')?.includes('json') ? await response.json() : Buffer.from(await response.arrayBuffer());
+    assert.equal(response.status,status,Buffer.isBuffer(result) ? path : JSON.stringify({path,result}));
+    return path === 'login' ? call(response.headers.get('set-cookie').split(';')[0]) : result;
+  };
+  const team = await call()('login',{login:'demo',password:'PraxisDemo-2026'});
+  const patient = (await team('patients')).find(p => p.name === 'Mia Hoffmann');
+  const pdf = spawnSync(pdfPython(),['-I','-B','-c',
+    'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72,700,"Fiktiver Bescheid"); p.save()']);
+  assert.equal(pdf.status,0);
+  const document = {title:'Fiktiver Bescheid',filename:'bescheid.pdf',content:pdf.stdout.toString('base64')};
+  async function setup() {
+    const plan = await team('records/plan',{...planInput,patient:patient.id});
+    const path = 'hkp/' + plan.id;
+    const discussed = await team(path + '/action',{version:plan.version,action:'discuss',date:approved,confirmed:true});
+    const accepted = await team(path + '/action',{version:discussed.version,action:'accept',date:approved,confirmed:true,reference:'Zusage'});
+    const payer = await team('records/payer',{patient:patient.id,date:approved,title:'Kasse alt',status:'Offen',body:'Fiktiv',
+      category:'Zahnersatz und HKP',plan:plan.id});
+    const event = (version,action,extra={}) => team('payers/' + payer.id + '/events',{version,action,date:today,note:'Fiktiv',
+      channel:'Post',reference:'Fiktive Rückmeldung',hkpConfirmed:true,...extra});
+    const approval = await event(payer.version,'approve',{noticeDate:approved,subsidy:'239,03',document});
+    const stop = version => event(version,'hkpCoverageEnd',{noticeDate:today,validUntil:end});
+    const invoice = (payerId,version,completed=end,status=200) => team(path + '/invoice',{
+      version:accepted.version,payer:payerId,payerVersion:version,completed,reference:'Eingliederung',confirmed:true},status);
+    return {path,plan,accepted,payer,approval,stop,invoice};
+  }
+  const full = await setup();
+  const item = {type:'BEMA',code:'20a',date:end,tooth:'16',description:'Krone',quantity:'1',fee:'500',factor:'1'};
+  const oldDraft = await full.invoice(full.payer.id,full.approval.version);
+  const oldEmpty = await team('records/' + oldDraft.id);
+  const old = await team('records/' + oldDraft.id,{...oldEmpty.data,version:oldEmpty.version,items:[item]},200,'PUT');
+  const stop = await full.stop(full.approval.version);
+  await team('invoices/' + old.id + '/action',{version:old.version,action:'Freigeben'},409);
+  await team('invoices/' + old.id + '/action',{version:old.version,action:'Verwerfen',reason:'Kassenmeldung prüfen'});
+  await full.invoice(full.payer.id,stop.version,'2026-12-16',409);
+  const boundary = await full.invoice(full.payer.id,stop.version,end);
+  let invoice = await team('records/' + boundary.id);
+  invoice = await team('records/' + invoice.id,{...invoice.data,version:invoice.version,items:[item]},200,'PUT');
+  const issued = await team('invoices/' + invoice.id + '/action',{version:invoice.version,action:'Freigeben'});
+  assert.equal(issued.data.status,'Freigegeben');
+  assert.equal(issued.data.hkpBilling.payerSupplement.date,today);
+  assert.equal((await team('invoices/' + invoice.id + '/pdf')).subarray(0,5).toString(),'%PDF-');
+
+  const historical = await setup();
+  const historicalDraft = await historical.invoice(historical.payer.id,historical.approval.version,end);
+  let historicalInvoice = await team('records/' + historicalDraft.id);
+  historicalInvoice = await team('records/' + historicalInvoice.id,{...historicalInvoice.data,version:historicalInvoice.version,items:[item]},200,'PUT');
+  const historicalIssued = await team('invoices/' + historicalInvoice.id + '/action',{version:historicalInvoice.version,action:'Freigeben'});
+  const historicalPdf = await team('invoices/' + historicalInvoice.id + '/pdf');
+  await historical.stop(historical.approval.version);
+  const retained = await team('records/' + historicalInvoice.id);
+  assert.equal(retained.version,historicalIssued.version);
+  assert.deepEqual(await team('invoices/' + historicalInvoice.id + '/pdf'),historicalPdf);
+
+  const next = await setup();
+  const nextStop = await next.stop(next.approval.version);
+  await next.invoice(next.payer.id,nextStop.version,'2026-12-16',409);
+  const newPayer = await team('records/payer',{patient:patient.id,date:today,title:'Kasse neu',status:'Offen',body:'Fiktiv',
+    category:'Zahnersatz und HKP',plan:next.plan.id});
+  const newApproval = await team('payers/' + newPayer.id + '/events',{version:newPayer.version,action:'approve',date:today,
+    note:'Kostenübernahme',channel:'Post',reference:'Neue Kasse',hkpConfirmed:true,noticeDate:today,subsidy:'239,03'});
+  const newDraft = await next.invoice(newPayer.id,newApproval.version,today);
+  let newInvoice = await team('records/' + newDraft.id);
+  assert.equal(newInvoice.data.hkpBilling.payer,newPayer.id);
+  newInvoice = await team('records/' + newDraft.id,{...newInvoice.data,version:newInvoice.version,
+    items:[{...item,date:today}]},200,'PUT');
+  assert.equal((await team('invoices/' + newDraft.id + '/action',{version:newInvoice.version,action:'Freigeben'})).data.status,'Freigegeben');
+
+  const partial = await setup();
+  const note = await team('records/note',{patient:patient.id,date:today,title:'Abbruch nach Kassenende',body:'Fiktiv',
+    treatmentPlan:{id:partial.plan.id,version:partial.accepted.version}});
+  const reviewInput = {version:partial.accepted.version,confirmed:true,
+    payer:partial.payer.id,payerVersion:partial.approval.version,note:note.id,noteVersion:note.version,reason:'Ausgeblieben',
+    treatmentState:'Präparation',insurerInformation:'Kasse informiert und Teilzuschuss bestätigt',
+    rows:[{findingIndex:0,caseNumber:'8.1',quantity:'1',baseAmount:'239,03',confirmedAmount:'119,52'}]};
+  const oldReview = await team(partial.path + '/partial-review',reviewInput);
+  const staleDraft = await team(partial.path + '/partial-invoice',{version:partial.accepted.version,reviewVersion:oldReview.version,confirmed:true});
+  const partialItem = {type:'BEMA',code:'22',partialBasis:'20a',completion:'Teilleistung',date:'2026-12-16',tooth:'16',
+    description:'Teilleistung',quantity:'1',fee:'200',factor:'1'};
+  const staleEmpty = await team('records/' + staleDraft.id);
+  const stale = await team('records/' + staleDraft.id,{...staleEmpty.data,version:staleEmpty.version,items:[partialItem]},200,'PUT');
+  const partialStop = await partial.stop(partial.approval.version);
+  await team('invoices/' + stale.id + '/action',{version:stale.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'},409);
+  await team('invoices/' + stale.id + '/action',{version:stale.version,action:'Verwerfen',reason:'Kassenmeldung prüfen'});
+  await team(partial.path + '/partial-review/' + oldReview.id + '/revoke',{version:oldReview.version,reason:'Neue Kassenmeldung'});
+  const review = await team(partial.path + '/partial-review',{...reviewInput,payerVersion:partialStop.version});
+  const partialDraft = await team(partial.path + '/partial-invoice',{version:partial.accepted.version,reviewVersion:review.version,confirmed:true});
+  let partialInvoice = await team('records/' + partialDraft.id);
+  const updatePartial = async items => partialInvoice = await team('records/' + partialInvoice.id,
+    {...partialInvoice.data,version:partialInvoice.version,items},200,'PUT');
+  const releasePartial = status => team('invoices/' + partialInvoice.id + '/action',{version:partialInvoice.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'},status);
+  await updatePartial([{...partialItem,date:end},partialItem]);
+  await releasePartial(409);
+  await updatePartial([partialItem]);
+  await releasePartial(409);
+  await updatePartial([{...partialItem,date:end}]);
+  assert.equal((await releasePartial(200)).data.status,'Freigegeben');
+});

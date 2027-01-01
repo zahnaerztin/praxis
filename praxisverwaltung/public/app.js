@@ -3309,6 +3309,7 @@ const payerActions = {
   sent:'Externe Übermittlung dokumentieren',query:'Rückfrage dokumentieren',approve:'Genehmigung dokumentieren',
   partial:'Teilgenehmigung dokumentieren',deny:'Ablehnung dokumentieren',contact:'Kontakt vermerken',
   hkpExtension:'Bewilligte HKP-Fristverlängerung erfassen',hkpIncrease:'Erhöhten HKP-Festzuschuss erfassen',
+  hkpCoverageEnd:'Ende des bisherigen Leistungsanspruchs erfassen',
   deadline:'Wiedervorlage ändern',close:'Vorgang abschließen',reopen:'Vorgang wieder eröffnen',correct:'Letzten Verlaufseintrag berichtigen',
 };
 const payerTypes = ['Zahnersatz und HKP','Parodontalbehandlung','KFO und Aufbissschienen','Versicherungsnachweis','Kostenentscheidung','Sonstiger Vorgang'];
@@ -3384,6 +3385,8 @@ async function payerView(id) {
           ' · Kassenrückmeldung vom ' + esc(displayDate(event.hkpDecision.extension.date)) + '</small>' : '') +
         (event.action === 'hkpIncrease' ? '<small>Kassenrückmeldung vom ' + esc(displayDate(event.hkpDecision.increase.date)) +
           ' · bisher ' + esc(money(event.hkpDecision.increase.previousSubsidy)) + '</small>' : '') +
+        (event.action === 'hkpCoverageEnd' ? '<small>Kassenmitteilung vom ' + esc(displayDate(event.hkpDecision.coverageEnd.date)) +
+          ' · letzter Leistungstag ' + esc(displayDate(event.hkpDecision.coverageEnd.validUntil)) + '</small>' : '') +
         (event.corrects ? '<small>Berichtigung zu Fassung ' + esc(event.corrects) + '</small>' : '') +
       ([event.channel,event.reference].some(Boolean) ? '<small>' + esc([event.channel,event.reference].filter(Boolean).join(' · ')) + '</small>' : '') +
         (event.validUntil ? '<small>Gültig bis ' + esc(displayDate(event.validUntil)) + '</small>' : '') +
@@ -5412,6 +5415,8 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
           (decision.validUntil ? ' · bis ' + esc(displayDate(decision.validUntil)) +
             (decision.validitySource === 'standard' ? ' · errechnet' :
               decision.validitySource === 'extension' ? ' · laut Verlängerung' : ' · laut Bescheid') : '') + '</small>' : '') +
+        (decision.coverageEnd ? '<small>Letzter leistungsberechtigter Tag dieser Krankenkasse: ' + esc(displayDate(decision.coverageEnd.validUntil)) +
+          '. Bei Kassenwechsel neuen Anspruchsnachweis prüfen, den zuletzt genehmigten HKP an die neue Kasse übermitteln und ihre Kostenübernahme in einem eigenen Kostenträgervorgang für diese Planfassung dokumentieren. Eine EBZ-Testdatei übermittelt nichts an die Kasse.</small>' : '') +
         (decision.conditions ? '<small class="long-text">' + esc(decision.conditions) + '</small>' : '') : '<small>Kein Fachbescheid zugeordnet</small>';
       return [
         '<strong>' + esc(entry.insurer) + '</strong><small>Planfassung ' + esc(entry.planVersion || '–') +
@@ -5500,7 +5505,7 @@ async function hkpView(row) {
           (!state.recovery && review.data.status === 'Aktiv' && !decisions.invoice && review.data.plan.version === row.version ?
             button('Teilrechnung vorbereiten','hkp-partial-invoice:' + row.id + ':' + review.id,'file') : '') +
           (!state.recovery && review.data.status === 'Aktiv' ? button('Prüfstand aufheben','hkp-partial-revoke:' + row.id + ':' + review.id,'close') : ''),
-      ]),'','Abbruch-Prüfstände') + '<p>Aktive Prüfstände sperren eine Vollabrechnung. Die Dokumentation begründet keine Forderung.</p>') : '') +
+      ]),'','Abbruch-Prüfstände') + '<p>Aktive Prüfstände sperren eine Vollabrechnung. Die Dokumentation begründet keine Forderung. Ändert sich der Kassenbescheid, verwerfen Sie einen vorhandenen Entwurf und heben den bisherigen Prüfstand bewusst auf. Dokumentieren Sie danach den Abbruch mit der zutreffenden aktuellen Kostenübernahme erneut.</p>') : '') +
       panel('Planpositionen und Nachweise',
       table(['Gebühr','Leistung','Zähne oder Kiefer','Anzahl'],[
         ...h.bema.map(i => ['BEMA ' + i.number,'','',i.count].map(esc)),
@@ -5597,21 +5602,21 @@ async function hkpSignedFormAction(id,evidenceId,action) {
   });
 }
 async function hkpPatientFormPreview(id) {
-  const plan = await api('/records/' + id);
-  const formType = plan.data.hkp.care === 'Regelversorgung' ? '3c' : '3d';
-  const manualSubsidy = !plan.data.hkp.subsidyBasis;
+  const {version,form:formType,manualRates} = await api('/hkp/' + id + '/patient-form-preview');
+  const manualSubsidy = manualRates.length > 0;
   const manualComparison = formType === '3d' && manualSubsidy;
   modal('Patientenformular ' + formType + ' als interne Vorschau',
     '<p>Die Vorschau dient der Prüfung der Formularangaben in der Praxis. Für die Aushändigung verwenden Sie das amtliche Formular.</p>' +
     grid(input('clinician','Zahnärztin oder Zahnarzt',state.account.name,'text',true) +
       input('orderNumber','Antragsnummer, falls vorhanden','') + (manualSubsidy ?
-        select('rate','Geprüfter Festzuschusssatz',[['','Nicht erfasst'],...['60','70','75','100'].map(rate => [rate,rate + ' %'])],'',false) : '') + (manualComparison ?
+        select('rate','Geprüfter Festzuschusssatz',[['','Nicht erfasst'],...manualRates.map(rate => [rate,rate + ' %'])],'',false) : '') + (manualComparison ?
         input('comparisonSubsidy','Geprüfter Kassenanteil für die Regelversorgung (€)') : '') +
-      select('layout','Vorschau',[['overview','Interne Übersicht'],['layout','Layoutprüfung für Seite ' + (formType === '3c' ? '1' : '2')]],'overview')) +
+      select('layout','Vorschau',[['overview','Interne Übersicht'],
+        ['layout','Layoutprüfung für Seiten 1–' + (formType === '3d' ? '3' : '2')]],'overview')) +
     (manualComparison ? '<p>Optionaler Betrag für den Kostenvergleich. Ist der Zuschuss des gewählten Plans auf dessen Kosten gedeckelt, braucht der Vergleich einen gesondert geprüften Betrag.</p>' : ''),
     'Vorschau herunterladen',async form => {
     const response = await fetch('/api/hkp/' + id + '/patient-form-preview',{
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...serialize(form),version:plan.version}),
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...serialize(form),version}),
     });
     if (!response.ok) throw new Error((await response.json()).error);
     const url = URL.createObjectURL(await response.blob());
@@ -5712,9 +5717,10 @@ async function hkpPartialReviewForm(id) {
     input('quantity','Anzahl','1') + input('baseAmount','Voller Einzelzuschuss laut Bescheid (€)','') +
     input('confirmedAmount','Geprüfter Teilzuschuss für diese Zeile (€)','')) + '</fieldset>';
   modal('Behandlungsabbruch dokumentieren',
-    '<p>Planfassung ' + esc(plan.version) + '. Der Prüfstand dokumentiert den Abbruch und sperrt die Vollabrechnung. Es wird keine Forderung angelegt. Prüfen Sie Teilleistungsstufe, Zuschuss, Rundung, BEMA- und Laborleistungen gesondert.</p>' + grid(
+    '<p>Planfassung ' + esc(plan.version) + '. Der Prüfstand dokumentiert den Abbruch und sperrt die Vollabrechnung. Es wird keine Forderung angelegt. Prüfen Sie Teilleistungsstufe, Zuschuss, Rundung, BEMA- und Laborleistungen gesondert. Bei beendetem Leistungsanspruch prüfen Sie die tatsächlichen Leistungsdaten und die zuständige Kasse; das später dokumentierte Abbruchdatum allein ist dafür nicht maßgeblich.</p>' + grid(
       select('approval','Schriftlicher Kassenbescheid',approvals.map(entry => [entry.id + ':' + entry.decision.version,
-        entry.insurer + ' · ' + displayDate(entry.decision.noticeDate)])) +
+        entry.insurer + ' · ' + displayDate(entry.decision.noticeDate) +
+        (entry.decision.coverageEnd ? ' · Anspruch bis ' + displayDate(entry.decision.coverageEnd.validUntil) : '')])) +
       select('treatment','Behandlungseintrag zum Abbruch',notes.map(note => [note.id + ':' + note.version,
         displayDate(note.data.date) + ' · ' + note.data.title])) +
       area('reason','Grund des Abbruchs','') + area('treatmentState','Tatsächlich erbrachter Behandlungsstand','') +
@@ -5802,7 +5808,8 @@ async function hkpInvoiceForm(id) {
   modal(direct ? 'Direktabrechnung Zahnersatz vorbereiten' : 'Eigenanteilsrechnung Zahnersatz vorbereiten',
     '<p>' + esc(plan.data.title) + ' · Planfassung ' + esc(plan.version) + '</p>' + grid(
       select('approval','Bewilligungsbescheid',eligible.map(entry => [
-        entry.id + ':' + entry.decision.version,entry.insurer + ' · ' + displayDate(entry.decision.noticeDate) + ' · ' + money(entry.decision.subsidy),
+        entry.id + ':' + entry.decision.version,entry.insurer + ' · ' + displayDate(entry.decision.noticeDate) + ' · ' + money(entry.decision.subsidy) +
+          (entry.decision.coverageEnd ? ' · Anspruch bis ' + displayDate(entry.decision.coverageEnd.validUntil) : ''),
       ])) + input('completed','Behandlungsabschluss',state.today,'date',true) +
       area('reference','Interner Nachweis des Behandlungsabschlusses','') +
       (direct ? select('copy','Ausgefüllter Vordruck 3e',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') : '')) +
@@ -8900,6 +8907,7 @@ async function payerEventForm(id) {
       (d.due && d.due < state.today ? '<p class="payer-form-hint">Die bisherige Wiedervorlage vom ' + esc(displayDate(d.due)) +
         ' ist vergangen. Wählen Sie bei Bedarf ein neues Datum. Ein leeres Feld entfernt die Wiedervorlage.</p>' : '') + '</div>' +
     '<div data-payer-decision>' + input('validUntil','Gültig bis laut Bescheid','','date') + '</div>' +
+    '<p class="wide" data-payer-coverage-end>Geben Sie den letzten Tag des bisherigen Leistungsanspruchs einschließlich an. Diese Dokumentation bestätigt keine Kostenübernahme durch eine neue Krankenkasse. Die Abrechnung muss gesondert geprüft werden.</p>' +
     (hkpBasis ? '<div class="wide" data-payer-hkp>' + grid(input('noticeDate','Datum des Bescheids oder der Kassenrückmeldung',state.today,'date',true) +
       '<div data-payer-extension>' + input('requestedOn','Übermittelt am','','date',true) + '</div>' +
       '<div data-payer-subsidy>' + input('subsidy','Festzuschuss laut Bescheid in Euro','','text',true) + '</div>' +
@@ -8923,13 +8931,15 @@ async function payerEventForm(id) {
     const decision = ['approve','partial','deny'].includes(action);
     const extension = action === 'hkpExtension';
     const increase = action === 'hkpIncrease';
-    const hkpDecision = decision || extension || increase;
+    const coverageEnd = action === 'hkpCoverageEnd';
+    const hkpDecision = decision || extension || increase || coverageEnd;
     const proof = hkpDecision || ['sent','query'].includes(action);
     form.elements.due.min = form.elements.date.value;
     setFormGroup(form.querySelector('[data-payer-contact]'),proof || action === 'contact');
     setFormGroup(form.querySelector('[data-payer-deadline]'),proof || action === 'deadline');
-    setFormGroup(form.querySelector('[data-payer-decision]'),decision || extension);
-    form.elements.validUntil.required = extension;
+    setFormGroup(form.querySelector('[data-payer-decision]'),decision || extension || coverageEnd);
+    form.elements.validUntil.required = extension || coverageEnd;
+    form.querySelector('[data-payer-coverage-end]').hidden = !coverageEnd;
     if (hkpBasis) {
       setFormGroup(form.querySelector('[data-payer-hkp]'),hkpDecision);
       setFormGroup(form.querySelector('[data-payer-extension]'),extension);

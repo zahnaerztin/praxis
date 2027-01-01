@@ -3,6 +3,7 @@ import { check, day, one } from './domain.mjs';
 
 const findingNumbers = new Set(Object.values(editions).flatMap(edition => Object.keys(edition.amounts)));
 export const isHkpSubsidyFinding = number => findingNumbers.has(number);
+export const hkpSubsidyRateChoices = Object.freeze([...new Set(Object.values(editions).flatMap(edition => edition.rates))].sort((a,b) => a - b));
 
 // Referenzwerte, keine Prüfung der Befunde, Kombinierbarkeit oder des Leistungsanspruchs.
 // Je Zeile: ohne Bonus, Bonus 1, Bonus 2 und 100 %; Beträge in Cent.

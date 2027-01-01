@@ -1,9 +1,10 @@
-"""One-page vector layout study of BMV-Z Anlage 14a, 3c, 04/2025.
+"""Two-page vector layout study of BMV-Z Anlage 14a, 3c, 04/2025.
 
 Coordinates are traced from the published full-page sample image placement.
 No published image is embedded. The result is deliberately not an official form.
 """
 import io
+import importlib.util
 import json
 import sys
 from datetime import date
@@ -22,6 +23,10 @@ FONTS = Path(reportlab.__file__).parent / 'fonts'
 pdfmetrics.registerFont(TTFont('Hkp3c', str(FONTS / 'Vera.ttf')))
 pdfmetrics.registerFont(TTFont('Hkp3cBold', str(FONTS / 'VeraBd.ttf')))
 W, H = A4
+spec = importlib.util.spec_from_file_location('hkp_layout_supplement', Path(__file__).with_name('hkp-layout-supplement.py'))
+supplement = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(supplement)
+draw_supplement_page = supplement.draw_supplement_page
 # Reference image on the published 85-dpi page raster: image rect [85,164]-[584,870].
 # It is a reduced A4 sample, so all positions are normalized to an actual A4 page.
 def x(value):
@@ -212,6 +217,8 @@ def build(data):
     c.setFont('Hkp3cBold',8)
     c.drawCentredString(W/2,12,'PRÜFEXEMPLAR - NICHT ZUR VERWENDUNG')
     c.showPage()
+
+    draw_supplement_page(c,h,'3c',patient.get('name'),german_date(plan.get('date')))
     c.save()
     return output.getvalue()
 
@@ -219,5 +226,6 @@ def build(data):
 try:
     sys.stdout.buffer.write(build(json.loads(sys.stdin.buffer.read().decode('utf-8'))))
 except (ValueError,TypeError,KeyError) as exc:
-    print(str(exc),file=sys.stderr)
+    print({'field-overflow':'Angaben passen nicht in die zweite Seite der Layoutprüfung.',
+           'unsupported-character':'Ein Zeichen wird von der eingebetteten Schrift nicht unterstützt.'}.get(str(exc),str(exc)),file=sys.stderr)
     sys.exit(2)

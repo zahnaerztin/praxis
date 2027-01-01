@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { check } from './domain.mjs';
 import { pdfPython } from './invoice-pdf.mjs';
 import { renderHkp3cLayoutPrototype } from './hkp-3c-layout-prototype.mjs';
+import { hkpSubsidyRateChoices } from './hkp-subsidy.mjs';
 
 const script = fileURLToPath(new URL('./hkp-patient-form.py',import.meta.url));
 const layout3d = fileURLToPath(new URL('./hkp-3d-layout-prototype.py',import.meta.url));
@@ -31,7 +32,7 @@ export function renderHkpPatientForm({form,plan,patient,practice,issue,layout = 
   check((form === '3c') === (h.care === 'Regelversorgung'),
     'Die ausgewählte Vorschau passt nicht zur Versorgungsart.',422);
   check(['overview','layout'].includes(layout),'Diese Layoutprüfung ist nicht verfügbar.',422);
-  check(issue.rate == null || [60,70,75,100].includes(issue.rate),'Der Festzuschusssatz für die Vorschau ist ungültig.',422);
+  check(issue.rate == null || hkpSubsidyRateChoices.includes(issue.rate),'Der Festzuschusssatz für die Vorschau ist ungültig.',422);
   check(Array.isArray(h.teeth) && Array.isArray(h.findings) && Array.isArray(h.bema) && Array.isArray(h.goz),
     'Die Planpositionen für die HKP-Vorschau sind unvollständig.',422);
   check([h.hBema,h.hGoz,h.materials,plan.amount,plan.subsidy].every(amount => Number.isSafeInteger(amount) && amount >= 0) &&

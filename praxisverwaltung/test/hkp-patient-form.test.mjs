@@ -96,26 +96,45 @@ test('3d shows half-up rounding without deriving a comparison from a capped plan
   assert.throws(() => renderHkpPatientForm(input),/bereits ein Festzuschuss aus der Tabelle/);
 });
 
-test('3d page-2 proof is A4 and distinguishes costs, comparison and signature field',() => {
+test('3d layout proof includes three A4 pages with patient, tooth data, costs, comparison and the supplement',() => {
   const input = {...base(),layout:'layout'};
   input.plan.hkp.labLocation = 'München & Berlin';
+  input.issue.rate = 65;
   const pdf = renderHkpPatientForm(input);
   const pages = extracted(pdf);
-  assert.equal(pages.length,1);
-  assert.match(pages[0],/PRÜFEXEMPLAR · KEIN AMTLICHER VORDRUCK/);
-  assert.match(pages[0],/Mia Hoffmann · HKP vom 31\.12\.2026/);
-  assert.match(pages[0],/IV\. Voraussichtliche Kosten/);
-  assert.match(pages[0],/V\. Vergleich mit der Regelversorgung/);
-  assert.match(pages[0],/VI\. Erklärung der versicherten Person/);
-  assert.match(pages[0],/Herstellungsort laut Planung: München & Berlin/);
-  assert.match(pages[0],/Feld für Datum und Unterschrift im amtlichen Vordruck/);
-  assert.match(pages[0],/Vergleichswert der Regelversorgung \(100 %\)\s+398\s+EUR/);
+  assert.equal(pages.length,3);
+  assert.ok(pages.every(page => page.includes('KEIN AMTLICHER VORDRUCK') && page.includes('Mia Hoffmann · HKP vom 31.12.2026')));
+  assert.match(pages[0],/II\. Befund, Regelversorgung und Therapieplanung/);
+  assert.match(pages[0],/21\s+5000\s+Vollkrone\s+1\s+300/);
+  assert.match(pages[1],/IV\. Voraussichtliche Kosten/);
+  assert.match(pages[1],/V\. Vergleich mit der Regelversorgung/);
+  assert.match(pages[1],/VI\. Erklärung der versicherten Person/);
+  assert.match(pages[1],/Herstellungsort laut Planung: München & Berlin/);
+  assert.match(pages[1],/Feld für Datum und Unterschrift im amtlichen Vordruck/);
+  assert.match(pages[1],/Vergleichswert der Regelversorgung \(100 %\)\s+398\s+EUR/);
+  assert.match(pages[1],/Festzuschusssatz für den Vergleich: 65 %/);
+  assert.match(pages[2],/VII\. Weitere Angaben/);
+  assert.match(pages[2],/VIII\. Befunde für Festzuschüsse/);
+  assert.match(pages[2],/IX\. Kostenplanung/);
+  assert.match(pages[2],/BEMA-Nr\. Anzahl/);
   const dimensions = spawnSync(pdfPython(),['-I','-c',
     'import io,sys,json; from pypdf import PdfReader; b=PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages[0].mediabox; print(json.dumps([round(float(b.width)),round(float(b.height))]))'],{input:pdf});
   assert.equal(dimensions.status,0,dimensions.stderr.toString());
   assert.deepEqual(JSON.parse(dimensions.stdout),[595,842]);
   input.plan.hkp.labLocation = 'Test 😀';
   assert.throws(() => renderHkpPatientForm(input),/PDF-Schrift/);
+});
+
+test('3d layout creates continuation sheets for additional GOZ rows and retains page 2',() => {
+  const input = {...base(),layout:'layout'};
+  input.plan.hkp.goz = Array.from({length:30},(_,index) => ({...input.plan.hkp.goz[0],
+    title:'Prüfleistung ' + (index + 1),amount:1000}));
+  const pages = extracted(renderHkpPatientForm(input));
+  assert.ok(pages.length >= 4);
+  assert.ok(pages.slice(1,-2).every(page => page.includes('Zusatzblatt zu IV') && page.includes('PRÜFEXEMPLAR')));
+  assert.match(pages.slice(0,-2).join('\n'),/Prüfleistung 30/);
+  assert.match(pages.at(-2),/Feldprobe Seite 2/);
+  assert.match(pages.at(-1),/VII\. Weitere Angaben/);
 });
 
 test('long patient-facing text and many positions are retained across pages',() => {

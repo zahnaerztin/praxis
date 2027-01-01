@@ -4529,8 +4529,8 @@ async function psiView(row) {
     panel('Sextanten und Zahnschema',psiChart(d.sextants) + psiResults(d,comparison)) +
     panel('Untersuchung',detailList([['Untersuchende Person',d.clinician],['Erhebungsstand',d.complete ? 'Vollständig erfasst' : 'Teilweise erfasst'],
       ['Fachliche Einordnung und weiteres Vorgehen',d.assessment],['Grund der Berichtigung',d.correction]]) +
-      (previous ? '<div class="panel-copy">' + link('Vorige Erhebung vom ' + displayDate(previous.data.date) +
-        ' · Fassung ' + previous.version,'record/' + previous.id,'file') +
+      (previous ? '<div class="panel-copy">' + button('Vorige Erhebung vom ' + displayDate(previous.data.date) +
+        ' · Fassung ' + previous.version,'history:' + previous.id + ':' + previous.version,'file') +
         (!comparison ? '<p>Die vorige Erhebung wurde mit einer anderen Untersuchungsmethode dokumentiert.</p>' : '') + '</div>' : '') +
       (ambiguousPrevious ? '<p class="panel-copy">Die zeitlich letzte frühere Erhebung ist nicht eindeutig bestimmbar. Bitte Uhrzeiten in den Befunden prüfen.</p>' : ''),
       button('Versionen anzeigen','history:' + row.id,'clock')) +
@@ -5477,8 +5477,8 @@ function treatmentNoteDetails(row) {
   const {treatmentPlan:plan,treatmentTargets:targets} = row.data;
   if (!plan && !targets?.length) return '';
   return panel('Zahnbezogene Behandlung',(plan ? '<div class="panel-copy actions">' +
-    link(plan.title,'record/' + plan.id,'plan') +
-    button('Planfassung ' + plan.version + ' ansehen','letter-source:' + plan.id + ':' + plan.version,'clock','quiet') + '</div>' : '') +
+    button(plan.title + ' · Fassung ' + plan.version + ' ansehen','letter-source:' + plan.id + ':' + plan.version,'clock') +
+    link('Aktuellen Plan öffnen','record/' + plan.id,'plan','quiet') + '</div>' : '') +
     (targets?.length ? table(['Zahn','Flächen','Maßnahme','Befundbezug'],targets.map(target => [
       row.patient ? link('Zahn ' + target.tooth,'patient/' + row.patient + '/teeth/' + target.tooth,'file') : esc('Zahn ' + target.tooth),
       esc(treatmentSurfaces(target)),esc(target.measure),
@@ -7487,6 +7487,7 @@ function setupNoteTeeth(form,row,patient,context) {
     id:context.plan.id,version:context.plan.version,title:context.plan.data.title,type:context.plan.data.type,
   } : null);
   const keyOf = source => source ? source.id + ':' + source.version : '';
+  const versionLabel = source => ' · Fassung ' + source.version + (source.current ? ' (aktuell)' : ' (früher)');
   const parseKey = value => {
     if (!value) return null;
     const [id,version] = value.split(':');
@@ -7512,29 +7513,32 @@ function setupNoteTeeth(form,row,patient,context) {
   function sourceChoices(item,preferred) {
     const destination = item.querySelector('[data-treatment-source]');
     const current = preferred || parseKey(destination.querySelector('select')?.value);
-    const options = findings.filter(finding => finding.data.tooth === item.dataset.treatmentTooth &&
-      finding.data.date <= form.elements.date.value).map(finding => [keyOf(finding),
-      displayDate(finding.data.date) + ' · Fassung ' + finding.version]);
+    const sameTooth = findings.filter(finding => finding.tooth === item.dataset.treatmentTooth);
+    const options = sameTooth.filter(finding => finding.date <= form.elements.date.value).map(finding => [keyOf(finding),
+      finding.title + ' · ' + displayDate(finding.date) + versionLabel(finding)]);
+    const outside = sameTooth.find(finding => keyOf(finding) === keyOf(current) && finding.date > form.elements.date.value);
     if (current && !options.some(([key]) => key === keyOf(current))) {
-      options.unshift([keyOf(current),'Zugeordnete Befundfassung ' + current.version]);
+      options.unshift([keyOf(current),outside ? outside.title + ' · ab ' + displayDate(outside.date) + versionLabel(outside) :
+        'Zugeordnete Befundfassung ' + current.version]);
     }
     destination.innerHTML = select('noteSource','Befundbezug',[['','Ohne Befundbezug'],...options],keyOf(current),false);
+    if (outside) flagFutureSource(destination,'Wählen Sie für diesen Zahn einen Befund bis zum Behandlungstag.');
+  }
+  function flagFutureSource(container,message) {
+    const field = container.querySelector('select');
+    field.setCustomValidity(message);
+    field.addEventListener('change',() => field.setCustomValidity(''),{once:true});
   }
   function planChoices(preferred) {
     const key = planBox.querySelector('select')?.value ?? keyOf(preferred);
-    const datedPlans = plans.map(plan => ({plan,effective:treatmentPlanEffectiveDate(plan.data)}));
-    const options = datedPlans.filter(({effective}) => effective && effective <= form.elements.date.value)
-      .map(({plan}) => [keyOf(plan),plan.data.type + ' · ' + plan.data.title + ' · Fassung ' + plan.version]);
-    const outside = datedPlans.find(({plan,effective}) => keyOf(plan) === key && (!effective || effective > form.elements.date.value));
+    const options = plans.filter(plan => plan.effective <= form.elements.date.value)
+      .map(plan => [keyOf(plan),plan.type + ' · ' + plan.title + ' · ' + plan.status + ' am ' + displayDate(plan.effective) + versionLabel(plan)]);
+    const outside = plans.find(plan => keyOf(plan) === key && plan.effective > form.elements.date.value);
     if (key && !options.some(([value]) => value === key)) options.unshift([key,
-      (outside?.plan.data.title || pickedPlan?.title || 'Zugeordneter Behandlungsplan') + ' · Fassung ' + parseKey(key).version +
-      (outside?.effective ? ' · ab ' + displayDate(outside.effective) : '')]);
+      outside ? outside.title + ' · ab ' + displayDate(outside.effective) + versionLabel(outside) :
+        (key === keyOf(pickedPlan) ? pickedPlan.title : 'Zugeordneter Behandlungsplan') + ' · Fassung ' + parseKey(key).version]);
     planBox.innerHTML = select('notePlanChoice','Behandlungsplan und Fassung',[['','Ohne Planbezug'],...options],key,false);
-    const field = planBox.querySelector('select');
-    if (outside) {
-      field.setCustomValidity('Wählen Sie eine Planfassung, die am Behandlungstag bereits vorlag.');
-      field.addEventListener('change',() => field.setCustomValidity(''),{once:true});
-    }
+    if (outside) flagFutureSource(planBox,'Wählen Sie eine Planfassung, die am Behandlungstag bereits vorlag.');
   }
   function appendTarget(target) {
     const {tooth} = target;
@@ -7549,6 +7553,7 @@ function setupNoteTeeth(form,row,patient,context) {
   async function loadSources(owner,preferred,reset=false) {
     const token = ++generation;
     if (reset) {
+      findings = plans = [];
       targets.replaceChildren();
       planBox.replaceChildren();
       selected = site = '';
@@ -7560,13 +7565,13 @@ function setupNoteTeeth(form,row,patient,context) {
       return;
     }
     try {
-      const results = await Promise.all([list('tooth',owner),list('plan',owner)]);
-      if (token !== generation) return;
-      [findings,plans] = results;
+      const source = await api('/patients/' + owner + '/treatment-sources');
+      if (token !== generation || !dialog.open || dialog.querySelector('form') !== form) return;
+      ({findings,plans} = source);
       for (const item of toothRows()) sourceChoices(item);
       planChoices(preferred);
     } catch (error) {
-      if (token === generation) displayError(error);
+      if (token === generation && dialog.open && dialog.querySelector('form') === form) displayError(error);
     }
   }
   chart.addEventListener('tooth-pick',event => {

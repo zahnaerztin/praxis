@@ -31,25 +31,48 @@ test('treatment links use the event date of the exact plan revision, including c
     return data;
   }
   await req('login',{login:'demo',password:'PraxisDemo-2026'});
-  const patient = (await req('patients')).find(person => person.name === 'Mia Hoffmann');
+  const people = await req('patients');
+  const patient = people.find(person => person.name === 'Mia Hoffmann');
+  const other = people.find(person => person.name === 'Jonas Klein');
   db = new DatabaseSync(path);
   const author = db.prepare("SELECT id FROM accounts WHERE login='demo'").get().id;
-  function plan(versions) {
+  function record(kind,versions,owner=patient.id) {
     const id = randomUUID();
-    db.prepare("INSERT INTO records VALUES (?,'plan',?,'2026-12-01',?)").run(id,patient.id,author);
+    db.prepare("INSERT INTO records VALUES (?,?,?,'2026-12-01',?)").run(id,kind,owner,author);
     versions.forEach((value,index) => db.prepare('INSERT INTO revisions VALUES (?,?,?,?,?)')
       .run(id,index + 1,'2026-12-31T12:00:00Z',author,JSON.stringify({title:'Fiktiver Plan',date:'2026-12-01',...value})));
     return id;
   }
+  const plan = (versions,owner) => record('plan',versions,owner);
   const hkp = plan([{type:'HKP',status:'Besprochen',hkp:{discussion:{date:'2026-12-20'}}},
     {type:'HKP',status:'Angenommen',hkp:{discussion:{date:'2026-12-20'},decision:{date:'2026-12-25'}}}]);
   const kva = plan([{type:'KVA',status:'Ausgestellt',kva:{issued:{date:'2026-12-20'}}}]);
   const mkv = plan([{type:'MKV',status:'Unterschrieben',mkv:{signed:{date:'2026-12-20'}}},
     {type:'MKV',status:'Behandlung dokumentiert',mkv:{signed:{date:'2026-12-20'},treatment:{date:'2026-12-28'}}}]);
+  const draft = plan([{type:'HKP',status:'Entwurf'}]);
+  const foreign = plan([{type:'HKP',status:'Besprochen',hkp:{discussion:{date:'2026-12-20'}}}],other.id);
+  const finding = record('tooth',[{title:'Fiktiver Befund',tooth:'16',date:'2026-12-02',body:'Interne Erläuterung'},
+    {title:'Fiktiver berichtigter Befund',tooth:'16',date:'2026-12-24'}]);
+  const endpoint = 'patients/' + patient.id + '/treatment-sources';
+  const sources = await req(endpoint);
+  assert.deepEqual(sources.plans.filter(item => item.id === hkp).map(({version,effective,current}) => [version,effective,current]),[
+    [2,'2026-12-25',true],[1,'2026-12-20',false],
+  ]);
+  assert.ok(sources.plans.some(item => item.id === kva && item.effective === '2026-12-20'));
+  assert.ok(sources.plans.some(item => item.id === mkv && item.version === 1));
+  assert.ok(!sources.plans.some(item => [draft,foreign].includes(item.id)));
+  assert.deepEqual(sources.findings.filter(item => item.id === finding),[
+    {id:finding,version:2,title:'Fiktiver berichtigter Befund',tooth:'16',date:'2026-12-24',current:true},
+    {id:finding,version:1,title:'Fiktiver Befund',tooth:'16',date:'2026-12-02',current:false},
+  ]);
   const note = {patient:patient.id,title:'Fiktive Behandlung',body:'Fiktiv'};
   const create = (id,version,date,status=200) => req('records/note',{...note,date,treatmentPlan:{id,version}},status);
   await create(hkp,1,'2026-12-19',409);
   const discussed = await create(hkp,1,'2026-12-20');
+  const target = {tooth:'16',surfaces:[],measure:'Fiktive Kontrolle',source:{id:finding,version:1}};
+  const linked = await req('records/note',{...note,date:'2026-12-20',targets:[target]});
+  assert.equal(linked.data.treatmentTargets[0].source.version,1);
+  await req('records/note',{...note,date:'2026-12-20',targets:[{...target,source:{id:finding,version:2}}]},409);
   await create(hkp,2,'2026-12-24',409);
   await create(hkp,2,'2026-12-25');
   await create(kva,1,'2026-12-19',409);
@@ -63,6 +86,7 @@ test('treatment links use the event date of the exact plan revision, including c
   await correct(estimate,'2026-12-19',409);
   db.prepare('INSERT INTO revisions VALUES (?,?,?,?,?)').run(kva,2,'2026-12-31T12:00:00Z',author,
     JSON.stringify({title:'Fiktiver Plan',date:'2026-12-01',type:'KVA',status:'Zurückgezogen',kva:{issued:{date:'2026-12-20'}}}));
+  assert.ok(!(await req(endpoint)).plans.some(item => item.id === kva));
   const correctedEstimate = await correct(estimate,'2026-12-21');
   assert.equal(correctedEstimate.data.treatmentPlan.version,1);
   await create(kva,1,'2026-12-21',409);
@@ -70,4 +94,9 @@ test('treatment links use the event date of the exact plan revision, including c
   assert.equal(revised.data.treatmentPlan.version,1);
   await correct(revised,'2026-12-19',409);
   assert.equal((await req('records/' + discussed.id + '/history')).at(-1).data.treatmentPlan.version,1);
+  await req('accounts',{login:'praxisorganisation',name:'Fiktive Praxisorganisation',role:'office',password:'PraxisTest-123456'});
+  await req('login',{login:'praxisorganisation',password:'PraxisTest-123456'});
+  await req(endpoint,undefined,403);
+  await req('login',{login:'mia.demo',password:'PortalDemo-2026'});
+  await req(endpoint,undefined,403);
 });

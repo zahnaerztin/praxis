@@ -1102,6 +1102,27 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(source?.kind === kind && source.patient === patient,'Wählen Sie eine passende Fassung derselben Patientenakte.',404);
     return {id,version:source.version,data:source.data};
   }
+  function treatmentSources(patient) {
+    const findings = [], plans = [];
+    const sources = db.prepare(`WITH sources AS MATERIALIZED (
+      SELECT r.id,r.kind,r.created,c.version AS current_version,json_extract(c.data,'$.status') AS current_status
+      FROM records r JOIN revisions c ON c.record=r.id AND c.version=(SELECT max(version) FROM revisions WHERE record=r.id)
+      WHERE r.patient=? AND r.kind IN ('tooth','plan')
+    )
+    SELECT s.*,v.version,v.data FROM sources s JOIN revisions v ON v.record=s.id
+    ORDER BY s.created DESC,s.id,v.version DESC`);
+    for (const source of sources.iterate(patient)) {
+      const {id,version,kind,current_version,current_status,data} = parseRecord(source);
+      const {title,date,tooth,type,status} = data;
+      const current = version === current_version;
+      if (kind === 'tooth') findings.push({id,version,title,date,tooth,current});
+      else if (type !== 'KVA' || current_status === 'Ausgestellt') {
+        const effective = treatmentPlanEffectiveDate(data);
+        if (effective) plans.push({id,version,title,type,status,effective,current});
+      }
+    }
+    return {findings,plans};
+  }
   function prepareTreatmentLinks(data,input,patient,current) {
     const choice = input.treatmentPlan === undefined ? current?.data.treatmentPlan : input.treatmentPlan;
     check(data.date <= localDay(),'Der Behandlungstag liegt in der Zukunft.');
@@ -1341,6 +1362,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ORDER BY json_extract(n.data,'$.date') DESC,n.created DESC,n.id`,plan.patient,plan.id).map(parseRecord)
       .map(({id,version,data}) => ({id,version,title:data.title,date:data.date,planVersion:data.treatmentPlan.version,
         targets:data.treatmentTargets || []}));
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/treatment-sources$/, clinicalRoles, ({account,match}) => {
+    const patient = readPatient(match[1]);
+    const sources = treatmentSources(patient.id);
+    audit(account.id,'treatment.sources.read',patient.id);
+    return sources;
   });
   route('GET', /^\/api\/session$/, null, ({ account,token }) => ({
     account: account ? accountPublic(account) : null, mfa:mfaStatus(account,token && sha(token)),

@@ -527,17 +527,18 @@ async function swsHistoryPage(id,patient,selected) {
   const kfoFilter = selected === 'kfo';
   const prophylaxisFilter = selected === 'prophylaxis';
   const insuranceFilter = selected === 'insurance';
+  const clinicalNotesFilter = selected === 'risk' ? 'risk' : selected === 'working' ? 'working' : '';
   const jawFilter = selected === 'kbr' ? 'KBR' : selected === 'kgl' ? 'KGL' : '';
   const prostheticFilter = selected === 'prosthetic' || Boolean(selected?.startsWith('prosthetic~'));
   let initialPlan = '';
   if (selected?.startsWith('prosthetic~')) {
     try { initialPlan = decodeURIComponent(selected.slice('prosthetic~'.length)); } catch { initialPlan = ''; }
   }
-  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter || invoiceFilter || prostheticFilter || kfoFilter || jawFilter || prophylaxisFilter || insuranceFilter ? ['',''] : (selected || '').split('~',2);
+  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter || invoiceFilter || prostheticFilter || kfoFilter || jawFilter || prophylaxisFilter || insuranceFilter || clinicalNotesFilter ? ['',''] : (selected || '').split('~',2);
   const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryCounts(batch) || '–'),esc(swsHistoryPeriod(batch.from,batch.to)),
     '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
   return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selectedBatch) +
-    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-invoice-filter="' + (invoiceFilter ? '1' : '') + '" data-prosthetic-filter="' + (prostheticFilter ? '1' : '') + '" data-kfo-filter="' + (kfoFilter ? '1' : '') + '" data-jaw-filter="' + jawFilter + '" data-prophylaxis-filter="' + (prophylaxisFilter ? '1' : '') + '" data-insurance-filter="' + (insuranceFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
+    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-invoice-filter="' + (invoiceFilter ? '1' : '') + '" data-prosthetic-filter="' + (prostheticFilter ? '1' : '') + '" data-kfo-filter="' + (kfoFilter ? '1' : '') + '" data-jaw-filter="' + jawFilter + '" data-prophylaxis-filter="' + (prophylaxisFilter ? '1' : '') + '" data-insurance-filter="' + (insuranceFilter ? '1' : '') + '" data-clinical-notes-filter="' + clinicalNotesFilter + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
     panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
       esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
       (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
@@ -546,6 +547,8 @@ async function swsHistoryPage(id,patient,selected) {
       link('Historische PSI-Befunde ansehen','patient/' + id + '/sws-history/psi','file') +
       link('Historische Prophylaxebefunde ansehen','patient/' + id + '/sws-history/prophylaxis','file') +
       link('Historische Versicherungsnachweise ansehen','patient/' + id + '/sws-history/insurance','file') +
+      link('Historische Risikohinweise ansehen','patient/' + id + '/sws-history/risk','file') +
+      link('Historische Arbeitsbefunde ansehen','patient/' + id + '/sws-history/working','file') +
       link('Historische PAR-Pläne ansehen','patient/' + id + '/sws-history/par','file') +
       link('Historische Zahnersatzpläne suchen','patient/' + id + '/sws-history/prosthetic','file') +
       link('Historische KFO-Pläne suchen','patient/' + id + '/sws-history/kfo','file') +
@@ -556,6 +559,12 @@ async function swsHistoryPage(id,patient,selected) {
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
     (parFilter ? panel('Historische PAR-Pläne','<div class="panel-copy" data-history-par-result aria-live="polite"></div>') : '') +
+    (clinicalNotesFilter ? panel(clinicalNotesFilter === 'risk' ? 'Historische Risikohinweise' : 'Historische Arbeitsbefunde',
+      '<div class="panel-copy"><p>Filtern Sie nach dem Datum aus dem Altsystem. Ohne Zeitraum werden auch Arbeitsbefunde ohne Datum angezeigt.</p>' +
+      '<form data-history-clinical-notes-form>' + grid(input('from','Datum ab','','date') + input('to','Datum bis','','date')) +
+      '<div class="actions"><button class="btn" type="submit">Einträge suchen</button> ' +
+      '<button class="btn" type="button" data-history-clinical-notes-reset>Filter zurücksetzen</button></div></form>' +
+      '<div data-history-clinical-notes-result aria-live="polite"></div></div>') : '') +
     (insuranceFilter ? panel('Historische Versicherungsnachweise','<div class="panel-copy"><p>Filtern Sie nach dem überlieferten Einlese- oder Eingabedatum.</p>' +
       '<form data-history-insurance-form>' + grid(input('from','Datum ab','','date') + input('to','Datum bis','','date')) +
       '<div class="actions"><button class="btn" type="submit">Nachweise suchen</button> ' +
@@ -615,6 +624,8 @@ function swsHistoryCounts(data) {
   if (data.kglCount != null) parts.push(data.kglCount === 1 ? '1 Kiefergelenk-Plan' : data.kglCount + ' Kiefergelenk-Pläne');
   if (data.prophylaxisCount != null) parts.push(data.prophylaxisCount === 1 ? '1 Prophylaxesitzung' : data.prophylaxisCount + ' Prophylaxesitzungen');
   if (data.insuranceCount != null) parts.push(data.insuranceCount === 1 ? '1 Versicherungsnachweis' : data.insuranceCount + ' Versicherungsnachweise');
+  if (data.riskCount != null) parts.push(data.riskCount === 1 ? '1 Risikohinweis' : data.riskCount + ' Risikohinweise');
+  if (data.workingFindingCount != null) parts.push(data.workingFindingCount === 1 ? '1 Arbeitsbefund' : data.workingFindingCount + ' Arbeitsbefunde');
   if (data.invoiceCount != null) parts.push(data.invoiceCount === 1 ? '1 Rechnungssatz' : data.invoiceCount + ' Rechnungssätze');
   return parts.join(' · ');
 }
@@ -920,6 +931,9 @@ function swsHistoryEvents(events,archive) {
   const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
     '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
+    if (event.recordType === 'S017') return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' +
+      esc((event.date ? displayDate(event.date) : 'Ohne Datum') + ' · Historischer Risikohinweis · Zeile ' + event.line) + '</summary>' +
+      (event.riskLines || []).map(line => '<p class="long-text">' + esc(line === '' ? '–' : line) + '</p>').join('') + '</details>';
     if (event.recordType === 'V000') return swsHistoryInsuranceEvent(event);
     if (event.recordType === 'I001') return swsHistoryProphylaxisEvent(event);
     if (event.recordType === 'W001' || event.recordType === 'U001') return swsHistoryJawEvent(event,archive);
@@ -928,15 +942,15 @@ function swsHistoryEvents(events,archive) {
     if (event.recordType === 'R001') return swsHistoryInvoiceEvent(event,archive);
     if (event.recordType === 'P001') return swsHistoryParEvent(event,archive);
     if (event.recordType === 'L006') return swsHistoryPsiEvent(event);
-    if (event.recordType === 'L002') {
+    if (event.recordType === 'L002' || event.recordType === 'S034') {
       const findings = Array.isArray(event.findings) ? event.findings : [];
-      const stateLabel = code => ({j:'Ja',n:'Nein'}[code] || 'Ohne Angabe');
+      const stateLabel = code => code === 'j' ? 'Ja' : code === 'n' ? 'Nein' : code || 'Ohne Angabe';
       const details = [['Zahnstein',stateLabel(event.calculus)],['Munderkrankung',stateLabel(event.oralDisease)],['Bemerkungen',event.remarks]]
         .filter(([,v]) => v !== null && v !== undefined && String(v) !== '');
       const chartFindings = findings.filter(finding => toothPositions.includes(finding.position));
       return '<details class="qm-review" data-history-entry="' + esc(event.line) + '" data-history-finding><summary>' +
-        esc((event.date ? displayDate(event.date) : 'Ohne Datum') + ' · 01-Befund · Zeile ' + event.line) + '</summary>' +
-        detailList(details) + (chartFindings.length ? '<div data-history-chart-host data-findings="' + esc(JSON.stringify(chartFindings)) + '"></div>' +
+        esc((event.date ? displayDate(event.date) : 'Ohne Datum') + ' · ' + (event.recordType === 'S034' ? 'Historischer Arbeitsbefund' : '01-Befund') + ' · Zeile ' + event.line) + '</summary>' +
+        detailList(details) + (chartFindings.length ? '<div data-history-chart-host data-kind="' + (event.recordType === 'S034' ? 'working' : 'finding') + '" data-findings="' + esc(JSON.stringify(chartFindings)) + '"></div>' +
           '<p data-history-chart-detail>Wählen Sie einen markierten Zahn, um dessen Originalcodes zu sehen.</p>' : '') +
         table(['Position','Originalcode','Bedeutung in SWS 2.0'],findings.map(finding => [
           esc(finding.position),esc(finding.symbol),esc(swsFindingLabels.get(finding.symbol) || '–'),
@@ -1008,6 +1022,8 @@ function setupSwsHistory(screen) {
   const prophylaxisResult = screen.querySelector('[data-history-prophylaxis-result]');
   const insuranceForm = screen.querySelector('[data-history-insurance-form]');
   const insuranceResult = screen.querySelector('[data-history-insurance-result]');
+  const clinicalNotesForm = screen.querySelector('[data-history-clinical-notes-form]');
+  const clinicalNotesResult = screen.querySelector('[data-history-clinical-notes-result]');
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
   let ebzPreview = null;
@@ -1020,6 +1036,7 @@ function setupSwsHistory(screen) {
   let jawPlan = '';
   let prophylaxisFilters = {from:'',to:''};
   let insuranceFilters = {from:'',to:''};
+  let clinicalNotesFilters = {from:'',to:''};
   const showError = message => { error.textContent = message; error.hidden = !message; };
   const setBusy = value => {
     busy = value;
@@ -1186,6 +1203,38 @@ function setupSwsHistory(screen) {
       '<button class="btn" type="button" data-history-insurance-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
       '<button class="btn" type="button" data-history-insurance-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
+  async function loadClinicalNotes(page) {
+    const kind = screen.dataset.clinicalNotesFilter;
+    const query = new URLSearchParams({kind,page:String(page)});
+    if (clinicalNotesFilters.from) query.set('from',clinicalNotesFilters.from);
+    if (clinicalNotesFilters.to) query.set('to',clinicalNotesFilters.to);
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-clinical-notes?' + query);
+    if (!screen.isConnected) return;
+    const risk = kind === 'risk';
+    clinicalNotesResult.innerHTML = '<p>' + esc(data.total) + (risk ? ' historische Risikohinweise' : ' historische Arbeitsbefunde') + ' aus der Systemwechseldatei.</p>' +
+      table(['Datum',risk ? 'Textzeilen' : 'Positionsangaben',''],data.entries.map(item => [
+        esc(item.date ? displayDate(item.date) : 'Ohne Datum'),esc(risk ? (item.riskLines || []).length : (item.findings || []).length),
+        link('Eintrag öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
+      ]),'Keine historischen Einträge für diese Auswahl vorhanden.',risk ? 'Historische Risikohinweise' : 'Historische Arbeitsbefunde') +
+      '<nav aria-label="Seiten der historischen Einträge"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
+      '<button class="btn" type="button" data-history-clinical-notes-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-history-clinical-notes-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+  }
+  if (clinicalNotesForm) {
+    clinicalNotesForm.addEventListener('input',() => {
+      clinicalNotesResult.textContent = 'Filter geändert. Wählen Sie „Einträge suchen“, um die Ergebnisse zu aktualisieren.';
+    });
+    clinicalNotesForm.addEventListener('submit',event => {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      const from = clinicalNotesForm.elements.from.value;
+      const to = clinicalNotesForm.elements.to.value;
+      if (from && to && from > to) return showError('Der Beginn des Zeitraums muss vor dem Ende liegen.');
+      clinicalNotesFilters = {from,to};
+      clinicalNotesResult.replaceChildren();
+      run(() => loadClinicalNotes(1));
+    });
+  }
   if (insuranceForm) {
     insuranceForm.addEventListener('input',() => {
       insuranceResult.textContent = 'Filter geändert. Wählen Sie „Nachweise suchen“, um die Ergebnisse zu aktualisieren.';
@@ -1343,6 +1392,17 @@ function setupSwsHistory(screen) {
     if (event.target.matches('input[type="file"]') && event.target.closest('[data-history-lab-form]')) clearLabPreview();
   });
   screen.addEventListener('click',event => {
+    const notesReset = event.target.closest('[data-history-clinical-notes-reset]');
+    if (notesReset) {
+      if (busy) return;
+      clinicalNotesForm.elements.from.value = '';
+      clinicalNotesForm.elements.to.value = '';
+      clinicalNotesFilters = {from:'',to:''};
+      clinicalNotesResult.replaceChildren();
+      return run(() => loadClinicalNotes(1));
+    }
+    const notesPage = event.target.closest('[data-history-clinical-notes-page]');
+    if (notesPage) return run(() => loadClinicalNotes(Number(notesPage.dataset.historyClinicalNotesPage)));
     const insuranceReset = event.target.closest('[data-history-insurance-reset]');
     if (insuranceReset) {
       if (busy) return;
@@ -1560,6 +1620,7 @@ function setupSwsHistory(screen) {
   else if (screen.dataset.jawFilter) run(() => loadJaw(1));
   else if (screen.dataset.prophylaxisFilter) run(() => loadProphylaxis(1));
   else if (screen.dataset.insuranceFilter) run(() => loadInsurance(1));
+  else if (screen.dataset.clinicalNotesFilter) run(() => loadClinicalNotes(1));
   else if (screen.dataset.invoiceFilter) run(() => loadInvoices(1));
   else if (screen.dataset.serviceFilter) run(() => loadServices(1));
   else if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1,screen.dataset.selectedLine));
@@ -1616,7 +1677,8 @@ root.addEventListener('toggle',event => {
   }
   if (host.firstElementChild) return;
   const findings = JSON.parse(host.dataset.findings);
-  const marks = new Map(findings.map(({position}) => [position,{status:'Vorhandener Befund',detail:'Historischer 01-Befund'}]));
+  const findingLabel = host.dataset.kind === 'working' ? 'Historischer Arbeitsbefund' : 'Historischer 01-Befund';
+  const marks = new Map(findings.map(({position}) => [position,{status:'Vorhandener Befund',detail:findingLabel}]));
   const chart = document.createElement('dental-chart');
   chart.setAttribute('mixed','');
   chart.dataset.historyChart = '';
@@ -14407,6 +14469,7 @@ const migrationValues = [
 ];
 const migrationValue = (key,value) => key === 'opening' ? money(value) : String(value);
 const migrationArchiveValues = [
+  ['riskNotes','Archivierte Risikohinweise'],['workingFindings','Archivierte Arbeitsbefunde'],
   ['insurance','Archivierte Versicherungsnachweise'],
   ['prophylaxis','Archivierte Prophylaxesitzungen'],
   ['kbrPlans','Archivierte Kieferbruchpläne'],['kglPlans','Archivierte Kiefergelenkpläne'],
@@ -14759,7 +14822,7 @@ async function migrationReviewPage(from,to,page) {
     '<h3 class="panel-copy">Archivierte Verläufe</h3>' + table(['Übernommen am','Inhalt',''],archive.batches.map(item => [
       esc(timestamp(item.timestamp)),esc(swsHistoryCounts({...item.counts,servicesCount:item.counts.services,
         findingsCount:item.counts.findings,psiCount:item.counts.psi,parCount:item.counts.par,prophylaxisCount:item.counts.prophylaxis,
-        insuranceCount:item.counts.insurance,
+        insuranceCount:item.counts.insurance,riskCount:item.counts.riskNotes,workingFindingCount:item.counts.workingFindings,
         prostheticCount:item.counts.prosthetic,kfoCount:item.counts.kfoPlans,kfoContextCount:item.counts.kfoDetails,
         kbrCount:item.counts.kbrPlans,kglCount:item.counts.kglPlans,invoiceCount:item.counts.invoiceRows})),
       link('Verlauf öffnen','patient/' + item.patient + '/sws-history/' + item.id,'file'),
@@ -14794,6 +14857,8 @@ async function migrationReviewPage(from,to,page) {
         input('archiveKfoPlans','KFO-Pläne (F002) laut Altsystem, optional','','number') +
         input('archiveProphylaxis','Prophylaxesitzungen (I001) laut Altsystem, optional','','number') +
         input('archiveInsurance','Versicherungsnachweise (V000) laut Altsystem, optional','','number') +
+        input('archiveRiskNotes','Risikohinweise (S017) laut Altsystem, optional','','number') +
+        input('archiveWorkingFindings','Arbeitsbefunde (S034) laut Altsystem, optional','','number') +
         input('archiveKbrPlans','Kieferbruchpläne (W001) laut Altsystem, optional','','number') +
         input('archiveKglPlans','Kiefergelenkpläne (U001) laut Altsystem, optional','','number')) : '') +
     area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
@@ -14819,7 +14884,8 @@ function setupMigrationReview(form) {
     ['archiveZeEbzFiles','zeEbzFiles'],['archiveKfoEbzFiles','kfoEbzFiles'],['archiveKbrEbzFiles','kbrEbzFiles'],
     ['archiveKglEbzFiles','kglEbzFiles'],['archiveLabFiles','labFiles'],
     ['archiveProsthetic','prosthetic'],['archiveKfoPlans','kfoPlans'],['archiveKbrPlans','kbrPlans'],['archiveKglPlans','kglPlans'],
-    ['archiveProphylaxis','prophylaxis'],['archiveInsurance','insurance']];
+    ['archiveProphylaxis','prophylaxis'],['archiveInsurance','insurance'],
+    ['archiveRiskNotes','riskNotes'],['archiveWorkingFindings','workingFindings']];
   for (const [name] of archiveFields) {
     const field = form.elements[name];
     if (field) { field.min = 0; field.step = 1; }

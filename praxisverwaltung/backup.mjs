@@ -1,5 +1,5 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsInsuranceRecord,normalizeSwsPatientKey,readSwsJawRecord,readSwsKfoRecord,readSwsParRecord,readSwsProphylaxisRecord,readSwsProstheticRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+import {readSwsHistoryRecord,readSwsPatientKey,readSwsInvoicePlan,readSwsInsuranceRecord,normalizeSwsPatientKey,readSwsJawRecord,readSwsKfoRecord,readSwsParRecord,readSwsProphylaxisRecord,readSwsProstheticRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
   swsInsuranceSessionLimit,swsInsuranceRecordLimit,validateSwsInsuranceRecords,
   swsProphylaxisSessionLimit,swsProphylaxisRecordLimit,validateSwsProphylaxisRecords,
   swsJawPlanLimit,swsJawRecordLimit,validateSwsJawRecords,
@@ -120,7 +120,8 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
       if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
         const {archive,expectedArchive} = report;
-        const includesInsurance = report.format === 'praxiszimmer.migration.review.v11';
+        const includesPatientClinical = report.format === 'praxiszimmer.migration.review.v12';
+        const includesInsurance = includesPatientClinical || report.format === 'praxiszimmer.migration.review.v11';
         const includesProphylaxis = includesInsurance || report.format === 'praxiszimmer.migration.review.v10';
         const includesJawEbz = includesProphylaxis || report.format === 'praxiszimmer.migration.review.v9';
         const includesJaw = includesJawEbz || report.format === 'praxiszimmer.migration.review.v8';
@@ -136,11 +137,12 @@ function summary(db) {
           ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),...(includesZeEbzFiles ? ['zeEbzFiles'] : []),
           ...(includesKfo ? ['kfoPlans','kfoDetails'] : []),...(includesKfoEbz ? ['kfoEbzFiles'] : []),...(includesJaw ? ['kbrPlans','kglPlans'] : []),
           ...(includesJawEbz ? ['kbrEbzFiles','kglEbzFiles'] : []),...(includesProphylaxis ? ['prophylaxis'] : []),
-          ...(includesInsurance ? ['insurance'] : [])];
+          ...(includesInsurance ? ['insurance'] : []),...(includesPatientClinical ? ['riskNotes','workingFindings'] : [])];
         const compareKeys = ['invoiceRows','ebzFiles',...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),
           ...(includesZeEbzFiles ? ['zeEbzFiles'] : []),...(includesKfo ? ['kfoPlans'] : []),...(includesKfoEbz ? ['kfoEbzFiles'] : []),
           ...(includesJaw ? ['kbrPlans','kglPlans'] : []),...(includesJawEbz ? ['kbrEbzFiles','kglEbzFiles'] : []),
-          ...(includesProphylaxis ? ['prophylaxis'] : []),...(includesInsurance ? ['insurance'] : [])];
+          ...(includesProphylaxis ? ['prophylaxis'] : []),...(includesInsurance ? ['insurance'] : []),
+          ...(includesPatientClinical ? ['riskNotes','workingFindings'] : [])];
         assert((includesLabFiles || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
           !Array.isArray(archive) && Object.keys(archive).length === archiveKeys.length &&
           archiveKeys.every(key => Object.hasOwn(archive,key)) && archive.totals && typeof archive.totals === 'object' &&
@@ -201,6 +203,7 @@ function summary(db) {
       let prophylaxisRecordCount = 0;
       let insuranceRecordCount = 0;
       let insuranceSource = null;
+      let patientClinicalSource = null;
       let priorDate = '';
       for (const event of data.events) {
         assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
@@ -209,6 +212,28 @@ function summary(db) {
         sourceLines.add(event.line);
         const bytes = Buffer.from(event.raw,'base64');
         const projected = readSwsHistoryRecord(bytes,data.format);
+        if (projected.recordType === 'S017' || projected.recordType === 'S034') {
+          if (!patientClinicalSource) {
+            const source = data.patientClinicalSource;
+            const anchor = source?.patientKeyRow;
+            assert(tables.has('sws_patient_imports') && source && typeof source === 'object' && !Array.isArray(source) &&
+              typeof source.billingNumber === 'string' && /^\d+$/.test(source.billingNumber) && Array.isArray(source.patientKeyFormat) &&
+              Number.isSafeInteger(data.stamp) && data.stamp >= 0 && anchor && Number.isSafeInteger(anchor.line) && anchor.line > 0 &&
+              !sourceLines.has(anchor.line) && typeof anchor.raw === 'string' && anchor.raw.length <= 1368 &&
+              typeof anchor.rawDigest === 'string',invalid);
+            const anchorBytes=Buffer.from(anchor.raw,'base64');
+            assert(anchorBytes.toString('base64') === anchor.raw && createHash('sha256').update(anchorBytes).digest('hex') === anchor.rawDigest,invalid);
+            let patientKey;
+            try { patientKey=normalizeSwsPatientKey(readSwsPatientKey(anchorBytes,data.format).fields[0],source.patientKeyFormat); }
+            catch { throw new Error(invalid); }
+            const imported=db.prepare('SELECT source FROM sws_patient_imports WHERE patient=?').get(patient);
+            const provenance=createHash('sha256').update(JSON.stringify([source.billingNumber,data.stamp,patientKey])).digest('hex');
+            assert(imported && imported.source === provenance,invalid);
+            sourceLines.add(anchor.line);
+            patientClinicalSource=source;
+          }
+          assert(patientClinicalSource.patientKeyRow.line < event.line,invalid);
+        }
         if (event.supplements !== undefined) {
           assert(!projected.recordType && Array.isArray(event.supplements) && event.supplements.length > 0 &&
             event.supplements.length <= swsServiceSupplementLimit,invalid);
@@ -320,6 +345,7 @@ function summary(db) {
         priorDate = event.date;
       }
       assert(data.insuranceSource === undefined || insuranceSource,invalid);
+      assert(data.patientClinicalSource === undefined || patientClinicalSource,invalid);
       assert(fingerprints.size === 0,invalid);
       indexedTotal += indexed.length;
     }

@@ -9,6 +9,7 @@ const archival = [
   ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungszeilen (R001)'],
   ['prophylaxis','Archivierte Prophylaxesitzungen'],
   ['insurance','Archivierte Versicherungsnachweise'],
+  ['riskNotes','Archivierte Risikohinweise'],['workingFindings','Archivierte Arbeitsbefunde'],
   ['kfoPlans','Archivierte KFO-Pläne'],['kfoDetails','Eigenständige KFO-Patientenzusätze'],
   ['kbrPlans','Archivierte Kieferbruchpläne'],['kglPlans','Archivierte Kiefergelenkpläne'],
   ['prosthetic','Archivierte Zahnersatzpläne'],['ebzFiles','Archivierte EBZ-Dateien'],

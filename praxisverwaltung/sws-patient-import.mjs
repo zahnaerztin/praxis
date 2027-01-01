@@ -66,10 +66,26 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002','W001','U001','I001','V000'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002','W001','U001','I001','V000','S017','S034'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'S017' || recordType === 'S034') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    const clinicalDate = date(fields[0] || '');
+    if (recordType === 'S017') {
+      check(clinicalDate && fields.length >= 2,'Ein Risikohinweis enthält kein gültiges Datum oder keine Textzeile.');
+      return {recordType,date:clinicalDate,fields,riskLines:fields.slice(1)};
+    }
+    check(fields.length >= 4 && (!fields[0] || clinicalDate),'Ein Arbeitsbefund enthält ungültige Angaben.');
+    const positions = fields.slice(4);
+    while (positions.at(-1) === '') positions.pop();
+    const findings = positions.map(field => {
+      check(/^\d{2}[\s\S]+$/u.test(field),'Ein Arbeitsbefund enthält eine ungültige Zahnangabe.');
+      return {position:field.slice(0,2),symbol:field.slice(2)};
+    });
+    return {recordType,date:clinicalDate,fields,calculus:fields[1],oralDisease:fields[2],remarks:fields[3],findings};
+  }
   if (recordType === 'V000') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     check(fields.length === 1 && fields[0]?.trim(),'Ein Versicherungsnachweis enthält keine eindeutige Patientenidentifikation.');
@@ -139,6 +155,14 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   check(serviceDate && fields[5],'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
+}
+export function readSwsPatientKey(raw,{encoding,separator,escape}) {
+  check(raw instanceof Uint8Array && raw.length >= 4 && raw.length <= 1024 && String.fromCharCode(...raw.subarray(0,4)) === 'S000' &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) && typeof separator === 'string' && /^[!-~]$/.test(separator) &&
+    typeof escape === 'string' && /^[!-~]$/.test(escape) && separator !== escape,'Die Patientenidentifikation ist ungültig.');
+  const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+  check(fields.length === 1 && fields[0]?.trim(),'Die Patientenidentifikation fehlt oder ist mehrdeutig.');
+  return {recordType:'S000',fields};
 }
 export function readSwsInsuranceRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
@@ -290,6 +314,7 @@ export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   return {recordType,fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.recordType === 'S017' || event.recordType === 'S034') return [event.recordType,event.fields,occurrence];
   if (event.recordType === 'V000') {
     const canonicalFields = fields => {
       const result = fields.slice();
@@ -402,7 +427,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
   check(historyMatch === undefined || typeof historyMatch === 'function', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
   let separator='^', escape='\\', encoding='', stamp=null, current=null, started=false, ended=false, line=0;
   let patientCount=0, declaredPatientCount=null, keyFormat=null, keyFormatFields=null;
-  let historySelected=false, historyScope=false, matchedSourceId=null;
+  let historySelected=false, historyScope=false, matchedSourceId=null, patientKeyRow=null;
   let serviceGroup=null, supplementCount=0;
   let parScope=false, parSelected=false, parGroup=null, parRecordCount=0;
   let parPlanCount=0, declaredParPlanCount=null;
@@ -822,9 +847,23 @@ function createSwsParser(name, billingNumber, historyMatch) {
       ids.add(sourceId);
       check(rows.length<swsPatientLimit, 'Die SWS-Datei enthält mehr als 25.000 Patienten.', 413);
       current={line,sourceId,input:{first:'',last:'',birth:'',street:'',city:'',email:'',phone:''},omitted:[],_seen:new Set()}; rows.push(current);
+      if (historyMatch) {
+        const matches=historyMatch(stamp,sourceId);
+        check(typeof matches === 'boolean','Die Auswahl für den Behandlungsverlauf ist ungültig.');
+        current._historySelected=matches;
+        if (matches) {
+          check(matchedSourceId === null || matchedSourceId === sourceId,'Die Auswahl enthält mehrere Patientenidentifikationen.');
+          matchedSourceId=sourceId;
+          patientKeyRow={line,raw:Buffer.from(raw).toString('base64')};
+        }
+      }
     } else if (code[0]==='S') {
       check(current, 'Ein Patientenstammsatz lässt sich keiner Patientenidentifikation zuordnen.');
       const f=fields();
+      if (current._historySelected && (code === 'S017' || code === 'S034')) {
+        check(history.length < 2500,'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.',413);
+        history.push({line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')});
+      }
       const omit=label=>{ if (!current.omitted.includes(label)) current.omitted.push(label); };
       if (['S001','S002','S003','S010'].includes(code)) { check(!current._seen.has(code), 'Ein Patientenstammsatz ist mehrfach vorhanden.'); current._seen.add(code); }
       if (code==='S001') {
@@ -882,9 +921,11 @@ function createSwsParser(name, billingNumber, historyMatch) {
         row.issue = 'Name oder gültiges Geburtsdatum fehlen in den Patientenstammdaten.';
       }
       delete row._seen;
+      delete row._historySelected;
     }
     return historyMatch ? {stamp,format:{encoding,separator,escape},exportDate,hasClosingCounts:ended,rows,history,
-      ...(history.some(event => event.recordType === 'V000') ? {insuranceSource:{billingNumber,patientKeyFormat:keyFormatFields}} : {})} : {stamp,rows};
+      ...(history.some(event => event.recordType === 'V000') ? {insuranceSource:{billingNumber,patientKeyFormat:keyFormatFields}} : {}),
+      ...(history.some(event => event.recordType === 'S017' || event.recordType === 'S034') ? {patientClinicalSource:{billingNumber,patientKeyFormat:keyFormatFields,patientKeyRow}} : {})} : {stamp,rows};
   }
   return {record, finish};
 }

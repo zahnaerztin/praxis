@@ -781,6 +781,15 @@ function overview(archive,files) {
         'Mundkrankheit':event.oralDisease === 'j' ? 'Ja' : event.oralDisease === 'n' ? 'Nein' : 'Ohne Angabe',
         'Weiterer Befund':event.remarks,'Positionen und Originalsymbole':event.findings.map(({position,symbol}) => position + ' ' + symbol),
       })),
+      'Risikohinweise aus Altsystem':data.events.filter(event => event.recordType === 'S017').map(event => ({
+        'Datum':event.date,'Quellzeile':event.line,'Originaltext':event.riskLines,
+      })),
+      'Arbeitsbefunde aus Altsystem':data.events.filter(event => event.recordType === 'S034').map(event => ({
+        'Befunddatum':event.date || 'Ohne Datumsangabe','Quellzeile':event.line,
+        'Zahnstein':event.calculus === 'j' ? 'Ja' : event.calculus === 'n' ? 'Nein' : event.calculus || 'Ohne Angabe',
+        'Mundkrankheit':event.oralDisease === 'j' ? 'Ja' : event.oralDisease === 'n' ? 'Nein' : event.oralDisease || 'Ohne Angabe',
+        'Weiterer Befund':event.remarks,'Positionen und Originalsymbole':event.findings.map(({position,symbol}) => position + ' ' + symbol),
+      })),
       'PSI aus Altsystem':data.events.filter(event => event.recordType === 'L006').map(event => ({
         'Befunddatum':event.date,'Originalwerte nach Sextant':event.sextants.map(({id,code}) =>
           id + ' · ' + (code === 'x' ? 'x (zahnlos)' : code || 'Ohne Angabe')),

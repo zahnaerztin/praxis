@@ -850,7 +850,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   const patientMkvBaseline = ({tooth,bema,surfaces,points,credit}) => ({tooth,bema,surfaces,points,credit});
   function visibleRecord(account, row) {
     if (row.kind === 'swshistory') {
-      const {events,insuranceSource,...data} = row.data;
+      const {events,insuranceSource,patientClinicalSource,...data} = row.data;
       return {...row,data};
     }
     if (row.kind === 'diagnosis') return {...row,data:diagnosisViewData(row.patient,row.data)};
@@ -2819,6 +2819,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const psiCount = events.filter(event => event.recordType === 'L006').length;
     const prophylaxisCount = events.filter(event => event.recordType === 'I001').length;
     const insuranceCount = events.filter(event => event.recordType === 'V000').length;
+    const riskCount = events.filter(event => event.recordType === 'S017').length;
+    const workingFindingCount = events.filter(event => event.recordType === 'S034').length;
     const parCount = events.filter(event => event.recordType === 'P001').length;
     const prostheticCount = events.filter(event => event.recordType === 'Z001').length;
     const kfoCount = events.filter(event => event.recordType === 'F002').length;
@@ -2860,8 +2862,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           const labReference = swsLabReference({recordType,fields});
           return {recordType,fields,line,...(labReference ? {labReference,labFile:labFiles.get(labReference.orderNumber)} : {})};
         })} : {})};
-    }),page,pages,total,findingsCount,psiCount,prophylaxisCount,insuranceCount,parCount,prostheticCount,kfoCount,kfoContextCount,kbrCount,kglCount,invoiceCount,
-      servicesCount:total-findingsCount-psiCount-prophylaxisCount-insuranceCount-parCount-prostheticCount-kfoCount-kfoContextCount-kbrCount-kglCount-invoiceCount,
+    }),page,pages,total,findingsCount,psiCount,prophylaxisCount,insuranceCount,riskCount,workingFindingCount,
+      parCount,prostheticCount,kfoCount,kfoContextCount,kbrCount,kglCount,invoiceCount,
+      servicesCount:total-findingsCount-psiCount-prophylaxisCount-insuranceCount-riskCount-workingFindingCount-
+        parCount-prostheticCount-kfoCount-kfoContextCount-kbrCount-kglCount-invoiceCount,
       from:events.find(event => event.date)?.date || '',to:events.at(-1)?.date || ''};
   };
   function checkSwsHistory(draft,page) {
@@ -2883,6 +2887,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='L006') AS psiCount,
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='I001') AS prophylaxisCount,
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='V000') AS insuranceCount,
+      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='S017') AS riskCount,
+      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='S034') AS workingFindingCount,
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='P001') AS parCount,
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='Z001') AS prostheticCount,
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='F002') AS kfoCount,
@@ -2892,7 +2898,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='R001') AS invoiceCount
       FROM current_records c WHERE c.patient=? AND c.kind='swshistory' ORDER BY c.timestamp DESC,c.id`,patient.id)
       .map(batch => ({...batch,servicesCount:batch.count-batch.findingsCount-batch.psiCount-batch.parCount-
-        batch.prophylaxisCount-batch.insuranceCount-batch.prostheticCount-batch.kfoCount-batch.kfoContextCount-
+        batch.prophylaxisCount-batch.insuranceCount-batch.riskCount-batch.workingFindingCount-batch.prostheticCount-batch.kfoCount-batch.kfoContextCount-
         batch.kbrCount-batch.kglCount-batch.invoiceCount}));
     return {linked:Boolean(swsHistoryLink(patient.id)),batches};
   });
@@ -2902,7 +2908,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(source,'Für diese Akte fehlt die Zuordnung aus einer SWS-Stammdatenübernahme.',409);
     const draft = await stageSwsUpload(req,account,token,async (chunks,billingNumber) => {
       const historyMatch = (stamp,sourceId) => source.source === sha(JSON.stringify([billingNumber,stamp,sourceId]));
-      const {fileDigest,stamp,format,hasClosingCounts,rows,history,exportDate,insuranceSource} =
+      const {fileDigest,stamp,format,hasClosingCounts,rows,history,exportDate,insuranceSource,patientClinicalSource} =
         await parseSwsPatientStream(chunks,url.searchParams.get('name'),billingNumber,{historyMatch});
       const identity = rows.find(row => historyMatch(stamp,row.sourceId));
       const current = readPatient(patient.id);
@@ -2932,7 +2938,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           ...(event.invoicePlan ? {invoicePlan:withSourceDigests([event.invoicePlan])[0]} : {})};
       }).sort((a,b) => a.date.localeCompare(b.date) || a.line - b.line);
       return {purpose:'history',patient:patient.id,events,fileDigest,stamp,format,hasClosingCounts,exportDate,insuranceSource,
-        patientVersion:current.version};
+        ...(patientClinicalSource ? {patientClinicalSource:{...patientClinicalSource,
+          patientKeyRow:withSourceDigests([patientClinicalSource.patientKeyRow])[0]}} : {}),patientVersion:current.version};
     });
     const {preview} = checkSwsHistory(draft,1);
     audit(account.id,'sws.history.preview',patient.id);
@@ -2964,6 +2971,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         fileDigest:draft.fileDigest,stamp:draft.stamp,format:draft.format,hasClosingCounts:draft.hasClosingCounts,
         exportDate:draft.exportDate,sourceLabel:draft.sourceLabel,
         ...(current.events.some(event => event.recordType === 'V000') ? {insuranceSource:draft.insuranceSource} : {}),
+        ...(current.events.some(event => ['S017','S034'].includes(event.recordType)) ? {patientClinicalSource:draft.patientClinicalSource} : {}),
         events:current.events},account.id);
       for (const event of current.events) run('INSERT INTO sws_history_items(patient,fingerprint,record) VALUES (?,?,?)',
         draft.patient,event.fingerprint,row.id);
@@ -3221,6 +3229,30 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       .map(({sextants,...event}) => ({...event,recordType:'L006',sextants:JSON.parse(sextants)}));
     audit(account.id,'sws.psi.read',patient.id);
     return {events,total,page,pages};
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-clinical-notes$/, clinicalRoles, ({account,match,url}) => {
+    const patient = readPatient(match[1]);
+    const kind = one(url.searchParams.get('kind'),['risk','working'],'Historische Satzart');
+    const first = day(url.searchParams.get('from'),'Erster Tag',false);
+    const last = day(url.searchParams.get('to'),'Letzter Tag',false);
+    check(!first || !last || first <= last,'Der erste Tag muss vor oder am letzten Tag liegen.');
+    const page = Number(url.searchParams.get('page') ?? 1);
+    const from = ` FROM current_records c,json_each(c.data,'$.events') e
+      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType')=?
+      AND (?='' OR (json_extract(e.value,'$.date')<>'' AND json_extract(e.value,'$.date')>=?))
+      AND (?='' OR (json_extract(e.value,'$.date')<>'' AND json_extract(e.value,'$.date')<=?))`;
+    const filters = [patient.id,kind === 'risk' ? 'S017' : 'S034',first,first,last,last];
+    const {total} = get('SELECT count(*) AS total' + from,...filters);
+    const pages = Math.max(1,Math.ceil(total/swsHistoryPageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    const entries = all('SELECT c.id AS batch,e.value AS entry' + from +
+      " ORDER BY json_extract(e.value,'$.date') DESC,c.timestamp DESC,c.id,json_extract(e.value,'$.line') LIMIT ? OFFSET ?",
+    ...filters,swsHistoryPageSize,(page-1)*swsHistoryPageSize).map(({batch,entry}) => {
+      const {line,date,recordType,riskLines,calculus,oralDisease,remarks,findings} = JSON.parse(entry);
+      return {batch,line,date,recordType,...(kind === 'risk' ? {riskLines} : {calculus,oralDisease,remarks,findings})};
+    });
+    audit(account.id,'sws.clinical_notes.read',patient.id);
+    return {entries,total,page,pages};
   });
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-insurance$/, clinicalRoles, ({account,match,url}) => {
     const patient = readPatient(match[1]);
@@ -8838,6 +8870,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       sum(json_extract(e.value,'$.recordType') IS 'L006') AS psi,
       sum(json_extract(e.value,'$.recordType') IS 'I001') AS prophylaxis,
       sum(json_extract(e.value,'$.recordType') IS 'V000') AS insurance,
+      sum(json_extract(e.value,'$.recordType') IS 'S017') AS riskNotes,
+      sum(json_extract(e.value,'$.recordType') IS 'S034') AS workingFindings,
       sum(json_extract(e.value,'$.recordType') IS 'P001') AS par,
       sum(json_extract(e.value,'$.recordType') IS 'Z001') AS prosthetic,
       sum(json_extract(e.value,'$.recordType') IS 'F002') AS kfoPlans,
@@ -8875,7 +8909,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       labFiles.length + receivables.length <= 25000,
       'Wählen Sie einen kürzeren Zeitraum mit bis zu 25.000 SWS-Archivvorgängen.',413);
     const archive = {batches,ebzFiles,zeEbzFiles,kfoEbzFiles,kbrEbzFiles,kglEbzFiles,labFiles,receivables};
-    const totals = swsMigrationTotals(archive,{prosthetic:true,kfo:true,jaw:true,prophylaxis:true,insurance:true});
+    const totals = swsMigrationTotals(archive,{prosthetic:true,kfo:true,jaw:true,prophylaxis:true,insurance:true,patientClinical:true});
     check(Object.values(totals).every(value => Number.isSafeInteger(value) && value >= 0),
       'Die SWS-Archivwerte überschreiten die sichere Rechengenauigkeit.',413);
     return {...archive,totals};
@@ -8937,7 +8971,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const expectedArchive = input.expectedArchive === undefined ? {} : input.expectedArchive;
     check(expectedArchive && typeof expectedArchive === 'object' && !Array.isArray(expectedArchive) &&
       Object.entries(expectedArchive).every(([key,value]) => ['invoiceRows','ebzFiles','zeEbzFiles','kfoEbzFiles','labFiles',
-        'prosthetic','kfoPlans','kbrPlans','kglPlans','kbrEbzFiles','kglEbzFiles','prophylaxis','insurance'].includes(key) &&
+        'prosthetic','kfoPlans','kbrPlans','kglPlans','kbrEbzFiles','kglEbzFiles','prophylaxis','insurance','riskNotes','workingFindings'].includes(key) &&
         Number.isSafeInteger(value) && value >= 0),
     'Geben Sie für den optionalen SWS-Abgleich ganze Anzahlen ab null an.');
     const reference = field(input.reference,'Nachweis aus dem Altsystem',1000,true);
@@ -8946,7 +8980,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const {period,actual,events,fingerprint,archive} = migrationPreview(window);
       check(input.fingerprint === fingerprint,'Seit der Vorschau hat sich der Importbestand geändert. Prüfen Sie den Zeitraum erneut.',409);
       const note = field(input.note,'Vermerk zur Abweichung',1500,!migrationAgrees({actual,expected,archive,expectedArchive}));
-      const report = {format:'praxiszimmer.migration.review.v11',period,expected,actual,reference,note,events,archive,expectedArchive};
+      const report = {format:'praxiszimmer.migration.review.v12',period,expected,actual,reference,note,events,archive,expectedArchive};
       const digest = sha(JSON.stringify({actor:account.id,report}));
       const existing = get(migrationReviews + ' WHERE m.digest=?',digest);
       if (existing) return migrationReviewSummary(existing);

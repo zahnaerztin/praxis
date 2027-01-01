@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -7,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {saveBackup} from '../backup.mjs';
 import {createApp} from '../server.mjs';
-import {parseSwsPatients} from '../sws-patient-import.mjs';
+import {parseSwsPatients,parseSwsPatientStream} from '../sws-patient-import.mjs';
 
 // Künstliche Testdaten, keine Herstellerdatei und keine echten Patientendaten.
 const source = ({billing='987654321',first='Adele',last='Mustermann',id='1'}={}) => Buffer.from([
@@ -67,6 +68,7 @@ test('SWS-Stammdaten werden nach Prüfung und ausdrücklicher Auswahl sicher imp
   const login = async (login,password) => (await request('login',{body:{login,password}})).cookie;
   const admin = await login('demo','PraxisDemo-2026');
   const portal = await login('mia.demo','PortalDemo-2026');
+  const otherAdmin = await login('demo','PraxisDemo-2026');
   await request('accounts',{cookie:admin,body:{name:'Fiktiver Empfang',login:'sws-office',role:'office',password:'Test-Office-Only-123'}});
   const office = await login('sws-office','Test-Office-Only-123');
   const settings = {billingNumber:'987654321',sourceLabel:'Fiktives SWS-System'};
@@ -74,15 +76,17 @@ test('SWS-Stammdaten werden nach Prüfung und ausdrücklicher Auswahl sicher imp
   const file = source();
   const previewPath = 'migration/sws-patients/preview?name=' + name;
   const commitPath = 'migration/sws-patients';
+  const currentPath = 'migration/sws-patients/current';
   const preview = (bytes=file,cookie=admin,status=200) => request(previewPath,{cookie,body:bytes,binary:true,status});
   const commit = (body,cookie=admin,status=200) => request(commitPath,{cookie,body,status});
   for (const cookie of [office,portal]) {
     await request('migration/sws-settings',{cookie,status:403});
     await request('migration/sws-settings',{cookie,method:'PUT',body:settings,status:403});
     await preview(file,cookie,403);
-    await commit({data:file.toString('base64'),name,token:'invalid',selections:[],confirmed:true},cookie,403);
+    await commit({draft:'invalid',page:1,token:'invalid',selections:[],confirmed:true},cookie,403);
   }
   await request('migration/sws-settings',{cookie:admin,method:'PUT',body:settings});
+  assert.deepEqual((await request(currentPath,{cookie:admin})).result,{draft:null});
   assert.deepEqual((await request('migration/sws-settings',{cookie:admin})).result,settings);
   const today = (await request('session',{cookie:admin})).result.today;
   const migrationPath = `migration?from=${today}&to=${today}`;
@@ -91,18 +95,32 @@ test('SWS-Stammdaten werden nach Prüfung und ausdrücklicher Auswahl sicher imp
   await preview(source({billing:'123456789'}),admin,400);
   const {result:checked} = await preview();
   assert.ok(checked.token);
+  assert.ok(checked.draft);
+  assert.equal(checked.page,1);
+  assert.equal(checked.pages,1);
+  assert.equal(checked.total,1);
+  assert.deepEqual(checked.counts,{ready:1,duplicate:0,invalid:0,imported:0});
+  const draftPath = `migration/sws-patients/previews/${checked.draft}`;
+  assert.deepEqual((await request(currentPath,{cookie:admin})).result,checked);
+  assert.deepEqual((await request(currentPath,{cookie:otherAdmin})).result,{draft:null});
+  for (const cookie of [office,portal]) {
+    await request(draftPath + '?page=1',{cookie,status:403});
+    await request(draftPath,{cookie,method:'DELETE',status:403});
+  }
+  assert.deepEqual((await request(draftPath + '?page=1',{cookie:admin})).result,checked);
+  await request(draftPath + '?page=1',{cookie:otherAdmin,status:404});
   assert.equal(checked.rows.length,1);
   const row = checked.rows[0];
   assert.equal(row.state,'ready');
   assert.equal(row.first,'Adele');
   assert.equal(row.last,'Mustermann');
   assert.equal(row.birth,'1980-05-02');
-  const body = {data:file.toString('base64'),name,token:checked.token,
+  const body = {draft:checked.draft,page:checked.page,token:checked.token,
     selections:[{line:row.line,insurance:'Privat'}],confirmed:true};
   await commit({...body,confirmed:false},admin,400);
   await commit({...body,selections:[{line:row.line}]},admin,400);
   await commit({...body,token:'unrelated'},admin,409);
-  await commit({...body,data:source({first:'Andere'}).toString('base64')},admin,409);
+  await commit({...body,page:2},admin,400);
   assert.equal((await request('patients',{cookie:admin})).result.length,beforePatients.length);
   const imported = (await commit(body)).result;
   assert.equal(imported.created.length,1);
@@ -115,10 +133,16 @@ test('SWS-Stammdaten werden nach Prüfung und ausdrücklicher Auswahl sicher imp
   assert.equal(patient.details.insurance,'Privat');
   assert.equal(patients.length,beforePatients.length + 1);
   await commit(body,admin,409);
+  assert.equal(imported.preview.counts.imported,1);
   assert.equal((await preview()).result.rows[0].state,'duplicate');
   await request('migration/sws-settings',{cookie:admin,method:'PUT',body:{...settings,sourceLabel:'Umbenanntes Altsystem'}});
   const corrected = source({first:'Adela',id:'0001'});
-  const duplicate = (await preview(corrected)).result.rows[0];
+  const correctedPreview = (await preview(corrected)).result;
+  const duplicate = correctedPreview.rows[0];
+  await request(draftPath + '?page=1',{cookie:admin,status:404});
+  await request(`migration/sws-patients/previews/${correctedPreview.draft}`,{cookie:admin,method:'DELETE'});
+  assert.deepEqual((await request(currentPath,{cookie:admin})).result,{draft:null});
+  await request(`migration/sws-patients/previews/${correctedPreview.draft}?page=1`,{cookie:admin,status:404});
   assert.equal(duplicate.state,'duplicate');
   assert.ok(duplicate.matches?.some(match => match.id === patient.id));
   const after = (await request(migrationPath,{cookie:admin})).result;
@@ -132,4 +156,52 @@ test('SWS-Stammdaten werden nach Prüfung und ausdrücklicher Auswahl sicher imp
       JOIN audits a ON a.id=s.audit WHERE s.patient=? AND a.action='patient.import' AND a.target=s.patient`)
       .get(patient.id).total,1);
   } finally { backup.close(); }
+  // Zwei bekannte Dubletten liegen bewusst auf verschiedenen Seiten.
+  const records = Array.from({length:801},(_,i) => [
+    `S000 ${i+1}`,
+    `S001 ${i === 0 || i === 800 ? 'Mustermann^Adele' : 'Testperson' + i + '^Fiktiv'}`,
+    'S002 02051980',
+  ].join('\n'));
+  const large = Buffer.from(['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
+    'X005 987654321^Testpraxis','X015 n^1^1000',...records,'X006 0^0^0^0^801^0^0^0^0^0^0^0^0',''].join('\n'),'latin1');
+  const firstPage = (await preview(large)).result;
+  assert.equal(firstPage.total,801);
+  assert.equal(firstPage.pages,11);
+  assert.equal(firstPage.rows.length,75);
+  assert.equal(firstPage.rows[0].state,'duplicate');
+  const largePath = `migration/sws-patients/previews/${firstPage.draft}`;
+  const lastPage = (await request(largePath + '?page=11',{cookie:admin})).result;
+  await request('patients/' + patient.id,{cookie:admin});
+  assert.deepEqual((await request(currentPath,{cookie:admin})).result,lastPage);
+  assert.equal(lastPage.rows.length,51);
+  assert.equal(lastPage.rows.at(-1).state,'duplicate');
+  assert.equal(firstPage.rows[0].imported,true);
+  assert.equal(lastPage.counts.duplicate,1);
+  assert.equal(lastPage.counts.imported,1);
+  const selected = lastPage.rows.find(row => row.state === 'ready');
+  const largeBody = {draft:firstPage.draft,page:11,token:lastPage.token,
+    selections:[{line:selected.line,insurance:'Privat'}],confirmed:true};
+  await commit({...largeBody,token:firstPage.token},admin,409);
+  await commit({...largeBody,page:1,token:firstPage.token},admin,400);
+  const largeResult = (await commit(largeBody)).result;
+  assert.equal(largeResult.created.length,1);
+  assert.equal(largeResult.preview.rows.find(row => row.line === selected.line).imported,true);
+  await commit(largeBody,admin,409);
+  await request(largePath,{cookie:admin,method:'DELETE'});
+  assert.deepEqual((await request(currentPath,{cookie:admin})).result,{draft:null});
+  await preview();
+  await request('logout',{cookie:admin,body:{}});
+  const afterLogout = await login('demo','PraxisDemo-2026');
+  assert.deepEqual((await request(currentPath,{cookie:afterLogout})).result,{draft:null});
+});
+
+
+test('SWS-Stream verarbeitet CRLF über Blockgrenzen und berechnet den Dateidigest',async () => {
+  const bytes = Buffer.from(source().toString('latin1').replaceAll('\n','\r\n'),'latin1');
+  async function* chunks() { for (const byte of bytes) yield Buffer.from([byte]); }
+  const parsed = await parseSwsPatientStream(chunks(),'SWS-KART.001','987654321');
+  assert.equal(parsed.fileDigest,createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(parsed.rows,parseSwsPatients(bytes,'SWS-KART.001','987654321').rows);
+  const oversized = Buffer.from(source().toString('latin1').replace('S001 Mustermann^Adele','S001 ' + 'A'.repeat(1021)),'latin1');
+  await assert.rejects(() => parseSwsPatientStream([oversized],'SWS-KART.001','987654321'),/1024/);
 });

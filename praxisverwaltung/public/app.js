@@ -9801,7 +9801,7 @@ async function swsPatientsPage() {
       '<div class="actions"><button class="btn" type="submit">Einstellungen speichern</button></div></form>' +
       '<p role="alert" data-settings-error hidden></p><p data-settings-status aria-live="polite"></p></div>') +
     panel('Patientenstammdaten prüfen und übernehmen','<div class="panel-copy" id="sws-patients">' +
-      '<p>Wählen Sie die Datei SWS-KART.nnn aus dem Exportordner SWSEXP. Für die Prüfung und die spätere Übernahme wird sie jeweils an den Praxisserver übertragen. Die Datei darf höchstens 16 MiB und 750 Stammdatensätze enthalten.</p>' +
+      '<p>Wählen Sie die Datei SWS-KART.nnn aus dem Exportordner SWSEXP. Der Praxisserver liest sie einmal ein. Die Datei darf höchstens 128 MiB und 25.000 Patienten enthalten. Die Vorschau endet nach 30 Minuten Inaktivität.</p>' +
       '<p>Übernommen werden nur ausgewählte Patientenstammdaten. Versicherungsdaten aus der Datei, Behandlungen, Abrechnungen, Dokumente und weitere Altdaten werden nicht übernommen. Die Versicherungsart müssen Sie für jede ausgewählte Person selbst festlegen.</p>' +
       '<form data-sws-patients-file><label>Systemwechseldatei<input name="file" type="file" required></label>' +
       '<div class="actions"><button class="btn primary" type="submit">Stammdaten prüfen</button></div></form>' +
@@ -9848,10 +9848,16 @@ function setupSwsPatients(screen) {
   const error = screen.querySelector('[data-patients-error]');
   const result = screen.querySelector('[data-patients-result]');
   const settingsControls = root.querySelectorAll('#sws-settings input,#sws-settings button');
-  let file = null, token = '', busy = false, generation = 0;
+  let preview = null, busy = false, generation = 0, created = [];
   const showError = message => { error.textContent = message; error.hidden = !message; };
-  function reset() { generation++; file = null; token = ''; result.replaceChildren(); showError(''); }
-  fileInput.addEventListener('change',reset);
+  const path = draft => '/migration/sws-patients/previews/' + encodeURIComponent(draft);
+  async function request(url,method = 'GET',body,headers = {}) {
+    const response = await fetch('/api' + url,{method,...(body !== undefined ? {headers,body} : {})});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) { const problem = new Error(data.error || 'Die Anfrage konnte nicht abgeschlossen werden.'); problem.status = response.status; throw problem; }
+    return data;
+  }
+  function reset() { generation++; preview = null; created = []; result.replaceChildren(); showError(''); }
   screen.addEventListener('sws-settings-busy',event => {
     if (event.detail) reset();
     fileInput.disabled = event.detail;
@@ -9859,75 +9865,131 @@ function setupSwsPatients(screen) {
   });
   function setBusy(value) {
     busy = value;
-    fileInput.disabled = value;
-    fileForm.querySelector('button').disabled = value;
-    result.querySelectorAll('input,select,button').forEach(control => { control.disabled = value; });
-    settingsControls.forEach(control => { control.disabled = value; });
+    const controls = [fileInput,fileForm.querySelector('button'),...result.querySelectorAll('input,select,button'),...settingsControls];
+    controls.forEach(control => {
+      if (value) { control.dataset.swsWasDisabled = control.disabled ? '1' : '0'; control.disabled = true; }
+      else if (control.dataset.swsWasDisabled !== undefined) { control.disabled = control.dataset.swsWasDisabled === '1'; delete control.dataset.swsWasDisabled; }
+    });
+  }
+  function render() {
+    const labels = {ready:'Bereit',invalid:'Fehlerhaft',duplicate:'Mögliche Dublette'};
+    const detailLabels = {email:'E-Mail',phone:'Telefon',street:'Straße und Hausnummer',city:'PLZ und Ort'};
+    const rows = preview.rows.map(row => {
+      const name = [row.first,row.last].filter(Boolean).join(' ');
+      const label = (name || 'Datensatz') + ', Zeile ' + row.line;
+      const selection = row.state === 'ready' && !row.imported ? '<input type="checkbox" name="line" value="' + esc(row.line) + '" aria-label="' + esc(label + ' auswählen') + '">' : '–';
+      const insurance = row.state === 'ready' && !row.imported ? '<select name="insurance-' + esc(row.line) + '" aria-label="' + esc('Versicherungsart für ' + label) + '"><option value="">Bitte wählen</option>' +
+        ['Gesetzlich','Privat','Selbstzahler','Sonstige'].map(value => '<option value="' + esc(value) + '">' + esc(value) + '</option>').join('') + '</select>' : '–';
+      const matches = (row.matches || []).map(match => '<a class="text-link" href="#patient/' + esc(match.id) + '/data" target="_blank" rel="noopener">Akte #' + esc(match.number) + '</a>').join(', ');
+      const details = row.details ? '<details><summary>Kontakt und Adresse prüfen</summary>' + detailList(Object.entries(detailLabels).map(([key,label]) => [label,row.details[key]])) + '</details>' : '';
+      const omitted = row.omitted?.length ? '<p>Im Altbestand verbleiben folgende Angaben. ' + esc(row.omitted.join(', ')) + '.</p>' : '';
+      const birth = /^\d{4}-\d{2}-\d{2}$/.test(row.birth || '') ? displayDate(row.birth) : row.birth;
+      return [selection,esc(row.line),esc(name),esc(birth || ''),esc(row.imported ? 'Bereits übernommen' : (labels[row.state] || row.state)),insurance,esc(row.issue || '') + (matches ? '<div>' + matches + '</div>' : '') + details + omitted];
+    });
+    const counts = preview.counts;
+    const ready = preview.rows.some(row => row.state === 'ready' && !row.imported);
+    const createdHtml = created.length ? '<h3>Zuletzt angelegte Patientenakten</h3>' + table(['Zeile','Name','Aktennummer',''],created.map(row => [esc(row.line),esc(row.name),'#' + esc(row.number),'<a class="text-link" href="#patient/' + esc(row.id) + '/data">Akte öffnen</a>']),'') : '';
+    result.innerHTML = '<h3 tabindex="-1" data-sws-result-heading>Ergebnis der Prüfung</h3>' + createdHtml + '<p>Insgesamt ' + esc(preview.total) + ' Patienten · ' + esc(counts.ready) + ' bereit · ' + esc(counts.duplicate) + ' mögliche Dubletten · ' + esc(counts.invalid) + ' fehlerhaft · ' + esc(counts.imported) + ' übernommen.</p>' +
+      '<p>Seite ' + esc(preview.page) + ' von ' + esc(preview.pages) + '. Die Auswahl gilt nur für diese Seite und geht beim Seitenwechsel verloren. Fehlerhafte Datensätze und mögliche Dubletten können nicht ausgewählt werden.</p>' +
+      '<nav aria-label="Vorschauseiten"><div class="actions"><button class="btn" type="button" data-sws-page="' + (preview.page - 1) + '"' + (preview.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-sws-page="' + (preview.page + 1) + '"' + (preview.page >= preview.pages ? ' disabled' : '') + '>Nächste Seite</button></div>' +
+      '<form data-sws-page-form><label>Seite direkt öffnen <input name="page" type="number" min="1" max="' + esc(preview.pages) + '" value="' + esc(preview.page) + '" required></label> <button class="btn" type="submit">Seite öffnen</button></form></nav>' +
+      '<form data-sws-patients-confirm>' + table(['Auswahl','Zeile','Name','Geburtsdatum','Prüfung','Versicherungsart','Hinweise'],rows,'Die Datei enthält keine Datensätze.','Prüfergebnis') +
+      (ready ? '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe die ausgewählten Stammdaten geprüft und stimme ihrer Übernahme zu.</label><div class="actions"><button type="submit" class="btn primary">Ausgewählte Akten dieser Seite anlegen</button></div>' : '') + '</form>' +
+      '<div class="actions"><button class="btn" type="button" data-sws-discard>Vorschau verwerfen</button></div>';
+  }
+  function stale(problem) {
+    const draft = preview?.draft, page = preview?.page;
+    preview = null;
+    result.innerHTML = draft && problem.status !== 404 ? '<p>Die Vorschau ist nicht mehr aktuell. Laden Sie die Seite erneut oder wählen Sie eine neue Datei.</p><div class="actions"><button class="btn" type="button" data-sws-reload>Seite erneut laden</button></div>' : '<p>Die Vorschau ist nicht mehr verfügbar. Wählen Sie eine neue Datei.</p>';
+    if (draft) { result.dataset.draft = draft; result.dataset.page = page; }
+    showError(problem.message || 'Die Vorschau ist nicht mehr aktuell.');
+  }
+  async function loadPage(draft,page) {
+    const current = generation;
+    setBusy(true); showError('');
+    try {
+      const next = await request(path(draft) + '?' + new URLSearchParams({page:String(page)}));
+      if (!screen.isConnected || current !== generation) return;
+      preview = next; render();
+      result.querySelector('[data-sws-result-heading]').focus();
+    } catch (problem) {
+      if (screen.isConnected && current === generation) {
+        if (problem.status === 409 || problem.status === 404) stale(problem);
+        else showError((problem.message || 'Die Seite konnte nicht geladen werden.') + ' Sie können es erneut versuchen oder eine neue Datei wählen.');
+      }
+    } finally { setBusy(false); }
   }
   fileForm.addEventListener('submit',async event => {
     event.preventDefault(); event.stopPropagation();
     if (busy) return;
-    reset();
     const selected = fileInput.files[0];
     if (!selected) return showError('Wählen Sie eine Systemwechseldatei aus.');
-    if (selected.size > 16 * 1024 * 1024) return showError('Die Datei darf höchstens 16 MiB groß sein.');
-    const current = generation;
-    setBusy(true);
-    result.textContent = 'Stammdaten werden geprüft …';
+    if (selected.size > 128 * 1024 * 1024) return showError('Die Datei darf höchstens 128 MiB groß sein.');
+    const current = ++generation;
+    setBusy(true); showError('');
     try {
-      const preview = await api('/migration/sws-patients/preview?' + new URLSearchParams({name:selected.name}),'POST',selected,{'Content-Type':'application/octet-stream'});
+      const next = await request('/migration/sws-patients/preview?' + new URLSearchParams({name:selected.name}),'POST',selected,{'Content-Type':'application/octet-stream'});
       if (!screen.isConnected || current !== generation) return;
-      file = selected; token = preview.token;
-      const labels = {ready:'Bereit',invalid:'Fehlerhaft',duplicate:'Mögliche Dublette'};
-      const detailLabels = {email:'E-Mail',phone:'Telefon',street:'Straße und Hausnummer',city:'PLZ und Ort'};
-      const rows = preview.rows.map(row => {
-        const name = [row.first,row.last].filter(Boolean).join(' ');
-        const label = (name || 'Datensatz') + ', Zeile ' + row.line;
-        const selection = row.state === 'ready' ? '<input type="checkbox" name="line" value="' + esc(row.line) + '" aria-label="' + esc(label + ' auswählen') + '">' : '–';
-        const insurance = row.state === 'ready' ? '<select name="insurance-' + esc(row.line) + '" aria-label="' + esc('Versicherungsart für ' + label) + '"><option value="">Bitte wählen</option>' +
-          ['Gesetzlich','Privat','Selbstzahler','Sonstige'].map(value => '<option value="' + esc(value) + '">' + esc(value) + '</option>').join('') + '</select>' : '–';
-        const matches = (row.matches || []).map(match => '<a class="text-link" href="#patient/' + esc(match.id) + '/data" target="_blank" rel="noopener">Akte #' + esc(match.number) + '</a>').join(', ');
-        const details = row.details ? '<details><summary>Kontakt und Adresse prüfen</summary>' +
-          detailList(Object.entries(detailLabels).map(([key,label]) => [label,row.details[key]])) + '</details>' : '';
-        const omitted = row.omitted?.length ? '<p>Im Altbestand verbleiben folgende Angaben. ' + esc(row.omitted.join(', ')) + '.</p>' : '';
-        const birth = /^\d{4}-\d{2}-\d{2}$/.test(row.birth || '') ? displayDate(row.birth) : row.birth;
-        return [selection,esc(row.line),esc(name),esc(birth || ''),esc(labels[row.state] || row.state),insurance,esc(row.issue || '') + (matches ? '<div>' + matches + '</div>' : '') + details + omitted];
-      });
-      const ready = preview.rows.filter(row => row.state === 'ready').length;
-      result.innerHTML = '<h3>Ergebnis der Prüfung</h3><p>' + esc(preview.rows.length) + ' Zeilen geprüft · ' + esc(ready) + ' zur Auswahl bereit. Fehlerhafte Datensätze und mögliche Dubletten können nicht ausgewählt werden.</p>' +
-        '<form data-sws-patients-confirm>' + table(['Auswahl','Zeile','Name','Geburtsdatum','Prüfung','Versicherungsart','Hinweise'],rows,'Die Datei enthält keine Datensätze.','Prüfergebnis') +
-        (ready ? '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe die ausgewählten Stammdaten geprüft und stimme ihrer Übernahme zu.</label>' +
-          '<div class="actions"><button type="submit" class="btn primary">Ausgewählte Akten anlegen</button></div>' : '') + '</form>';
+      preview = next; created = []; render();
     } catch (problem) {
-      if (screen.isConnected && current === generation) { result.replaceChildren(); showError(problem.message || 'Die Datei konnte nicht geprüft werden.'); }
+      if (screen.isConnected && current === generation) { reset(); showError(problem.message || 'Die Datei konnte nicht geprüft werden.'); }
+    } finally { setBusy(false); }
+  });
+  result.addEventListener('click',async event => {
+    const pageButton = event.target.closest('[data-sws-page]');
+    if (pageButton && preview && !busy) return loadPage(preview.draft,Number(pageButton.dataset.swsPage));
+    if (event.target.closest('[data-sws-reload]') && !busy) return loadPage(result.dataset.draft,Number(result.dataset.page));
+    if (!event.target.closest('[data-sws-discard]') || !preview || busy) return;
+    const current = generation;
+    setBusy(true); showError('');
+    try {
+      await request(path(preview.draft),'DELETE');
+      if (screen.isConnected && current === generation) { reset(); fileInput.value = ''; result.textContent = 'Die Vorschau wurde verworfen.'; }
+    } catch (problem) {
+      if (screen.isConnected && current === generation) {
+        if (problem.status === 404 || problem.status === 409) stale(problem);
+        else showError(problem.message || 'Die Vorschau konnte nicht verworfen werden.');
+      }
     } finally { setBusy(false); }
   });
   result.addEventListener('submit',async event => {
+    if (event.target.matches('[data-sws-page-form]')) {
+      event.preventDefault(); event.stopPropagation();
+      if (!busy && preview && event.target.reportValidity()) await loadPage(preview.draft,Number(event.target.elements.page.value));
+      return;
+    }
     if (!event.target.matches('[data-sws-patients-confirm]')) return;
     event.preventDefault(); event.stopPropagation();
-    if (busy) return;
+    if (busy || !preview) return;
     const form = event.target;
     const selections = [...form.querySelectorAll('input[name="line"]:checked')].map(item => ({line:Number(item.value),insurance:form.elements['insurance-' + item.value].value}));
     if (!selections.length) return showError('Wählen Sie mindestens eine Person aus.');
     if (selections.some(item => !item.insurance)) return showError('Wählen Sie für jede ausgewählte Person eine Versicherungsart.');
     if (!form.elements.confirmed.checked) return showError('Bestätigen Sie die Prüfung und Übernahme der ausgewählten Stammdaten.');
-    if (!file || !token) return showError('Prüfen Sie die Datei erneut.');
-    const current = generation, selected = file, selectedToken = token;
+    const current = generation, {draft,page,token} = preview;
     setBusy(true); showError('');
     try {
-      const bytes = new Uint8Array(await selected.arrayBuffer());
-      let data = '';
-      for (let i = 0; i < bytes.length; i += 0x6000) data += btoa(String.fromCharCode(...bytes.subarray(i,i + 0x6000)));
+      const imported = await request('/migration/sws-patients','POST',JSON.stringify({draft,page,token,selections,confirmed:true}),{'Content-Type':'application/json'});
       if (!screen.isConnected || current !== generation) return;
-      const imported = await api('/migration/sws-patients','POST',{data,name:selected.name,token:selectedToken,selections,confirmed:true});
-      if (!screen.isConnected || current !== generation) return;
-      file = null; token = ''; fileInput.value = '';
-      result.innerHTML = '<h3>Patientenakten angelegt</h3>' + table(['Zeile','Name','Aktennummer',''],(imported.created || []).map(row => [esc(row.line),esc(row.name),'#' + esc(row.number),
-        '<a class="text-link" href="#patient/' + esc(row.id) + '/data">Akte öffnen</a>']),'Es wurden keine Patientenakten angelegt.');
+      created = imported.created || []; preview = imported.preview; render();
+      result.querySelector('[data-sws-result-heading]').focus();
     } catch (problem) {
-      if (screen.isConnected && current === generation) { reset(); showError((problem.message || 'Die Übernahme konnte nicht abgeschlossen werden.') + ' Prüfen Sie die Datei erneut, bevor Sie eine weitere Übernahme starten.'); }
+      if (screen.isConnected && current === generation) stale(problem.status === 404 ? problem : {status:409,message:(problem.message || 'Die Übernahme konnte nicht abgeschlossen werden.') + ' Laden Sie die Seite erneut, um den aktuellen Stand zu prüfen.'});
     } finally { setBusy(false); }
   });
+  // Die aktuelle Vorschau gehört zur Anmeldesitzung und bleibt beim Verlassen der Seite erhalten.
+  (async () => {
+    const current = generation;
+    setBusy(true);
+    try {
+      const saved = await request('/migration/sws-patients/current');
+      if (!screen.isConnected || current !== generation) return;
+      if (saved.draft) { preview = saved; render(); }
+    } catch (problem) {
+      if (screen.isConnected && current === generation) showError(problem.message || 'Die gespeicherte Vorschau konnte nicht geladen werden.');
+    } finally { setBusy(false); }
+  })();
 }
 async function migrationReviewPage(from,to,page) {
   const query = new URLSearchParams();

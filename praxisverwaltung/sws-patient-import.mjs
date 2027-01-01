@@ -1,4 +1,8 @@
+import { createHash } from 'node:crypto';
 import { check } from './domain.mjs';
+
+export const swsSourceLimit = 128 * 1024 * 1024;
+const swsPatientLimit = 25_000;
 
 // SWS 2.0, sections 0.3, 0.6 and 2.1. DOS code pages are kept local so the
 // result does not depend on the operating system's installed encodings.
@@ -54,22 +58,16 @@ function sourcePatientKey(value,format) {
   return String(number);
 }
 
-export function parseSwsPatients(bytes, name, billingNumber) {
-  check(bytes instanceof Uint8Array, 'Die SWS-Datei muss als Bytefolge vorliegen.');
-  check(bytes.length>0 && bytes.length<=16*1024*1024, 'Die SWS-Datei ist leer oder größer als 16 MiB.');
+function createSwsParser(name, billingNumber) {
   check(typeof billingNumber === 'string' && /^\d+$/.test(billingNumber), 'Die Abrechnungsnummer der Praxis fehlt oder ist ungültig.');
-  let separator='^', escape='\\', encoding='', stamp=null, current=null, started=false, ended=false, offset=0, line=0;
+  let separator='^', escape='\\', encoding='', stamp=null, current=null, started=false, ended=false, line=0;
   let patientCount=0, declaredPatientCount=null, keyFormat=null;
   const seen=new Set(), ids=new Set(), rows=[];
   const unique=new Set(['X000','X001','X002','X003','X004','X005','X006','X015']);
-  while (offset<bytes.length) {
-    let end=offset;
-    while (end<bytes.length && bytes[end]!==10) end++;
-    let stop=end;
-    if (end<bytes.length && stop>offset && bytes[stop-1]===13) stop--;
+
+  function record(raw) {
     line++;
-    check(stop-offset>=4 && stop-offset<=1024, 'Ein SWS-Satz ist ungültig oder überschreitet 1024 Bytes.');
-    const raw=bytes.subarray(offset,stop);
+    check(raw.length>=4 && raw.length<=1024, 'Ein SWS-Satz ist ungültig oder überschreitet 1024 Bytes.');
     for (const b of raw) check(b>=32 && b!==127, 'Die Datei enthält unzulässige Steuerzeichen.');
     const code=String.fromCharCode(...raw.subarray(0,4));
     check(/^[A-Z]\d{3}$/.test(code), 'Die SWS-Datei enthält eine ungültige Satzkennung.');
@@ -84,8 +82,7 @@ export function parseSwsPatients(bytes, name, billingNumber) {
     if (encoding) decode(raw.subarray(4),encoding);
     if (code[0]!=='S' && !unique.has(code)) {
       if (code[0]!=='X') current=null;
-      offset=end+1;
-      continue;
+      return;
     }
     let payload=Array.from(raw.subarray(4),b=>String.fromCharCode(b)).join('');
     if (payload.startsWith(separator) && !(parameter && payload.length===1)) payload=payload.slice(1);
@@ -121,7 +118,7 @@ export function parseSwsPatients(bytes, name, billingNumber) {
       const sourceId = sourcePatientKey(f[0],keyFormat);
       check(!ids.has(sourceId), 'Eine Patientenidentifikation ist mehrfach vorhanden.');
       ids.add(sourceId);
-      check(rows.length<750, 'Die SWS-Datei enthält mehr als 750 Patienten.');
+      check(rows.length<swsPatientLimit, 'Die SWS-Datei enthält mehr als 25.000 Patienten.', 413);
       current={line,sourceId,input:{first:'',last:'',birth:'',street:'',city:'',email:'',phone:''},omitted:[],_seen:new Set()}; rows.push(current);
     } else if (code[0]==='S') {
       check(current, 'Ein Patientenstammsatz lässt sich keiner Patientenidentifikation zuordnen.');
@@ -146,16 +143,71 @@ export function parseSwsPatients(bytes, name, billingNumber) {
         if (f.some((v,i)=>v && i!==0 && i!==3 && !(i===2 && !f[0]))) omit('Weitere Kontaktdaten');
       } else if (f.some(Boolean)) omit('Weitere nicht übertragene Stammdaten');
     }
-    offset=end+1;
   }
-  check(['X000','X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen.');
-  check(declaredPatientCount===null || declaredPatientCount===patientCount, 'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');
-  const filename=typeof name==='string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
-  check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
-  check(Number(filename[1])===stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');
-  for (const row of rows) {
-    if (!row.issue && (!row._seen.has('S001') || !row._seen.has('S002') || !row.input.first || !row.input.last || !row.input.birth)) row.issue='Name oder gültiges Geburtsdatum fehlen in den Patientenstammdaten.';
-    delete row._seen;
+
+  function finish() {
+    check(['X000','X003','X004','X005'].every(code => seen.has(code)), 'Erforderliche SWS-Parameter fehlen.');
+    check(declaredPatientCount === null || declaredPatientCount === patientCount,
+      'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');
+    const filename = typeof name === 'string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
+    check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
+    check(Number(filename[1]) === stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');
+    for (const row of rows) {
+      if (!row.issue && (!row._seen.has('S001') || !row._seen.has('S002') || !row.input.first || !row.input.last || !row.input.birth)) {
+        row.issue = 'Name oder gültiges Geburtsdatum fehlen in den Patientenstammdaten.';
+      }
+      delete row._seen;
+    }
+    return {stamp,rows};
   }
-  return {stamp,rows};
+  return {record, finish};
+}
+
+// Only the current record is retained across chunks. A trailing CR may occupy
+// one extra byte until the next chunk supplies its LF.
+function createLineReader(parser) {
+  const line = new Uint8Array(1025);
+  let length = 0;
+  return {
+    write(chunk) {
+      for (const byte of chunk) {
+        if (byte === 10) {
+          const end = length > 0 && line[length-1] === 13 ? length-1 : length;
+          parser.record(line.subarray(0, end));
+          length = 0;
+        } else {
+          check(length < 1025 && (length < 1024 || byte === 13), 'Ein SWS-Satz ist ungültig oder überschreitet 1024 Bytes.');
+          line[length++] = byte;
+        }
+      }
+    },
+    finish() {
+      if (length) parser.record(line.subarray(0, length));
+      return parser.finish();
+    }
+  };
+}
+
+export function parseSwsPatients(bytes, name, billingNumber) {
+  check(bytes instanceof Uint8Array, 'Die SWS-Datei muss als Bytefolge vorliegen.');
+  check(bytes.length <= swsSourceLimit, 'Die SWS-Datei ist größer als 128 MiB.', 413);
+  check(bytes.length > 0, 'Die SWS-Datei ist leer.');
+  const reader = createLineReader(createSwsParser(name, billingNumber));
+  reader.write(bytes);
+  return reader.finish();
+}
+
+export async function parseSwsPatientStream(chunks, name, billingNumber) {
+  const reader = createLineReader(createSwsParser(name, billingNumber));
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of chunks) {
+    check(chunk instanceof Uint8Array, 'Die SWS-Datei muss als Bytefolge vorliegen.');
+    size += chunk.length;
+    check(size <= swsSourceLimit, 'Die SWS-Datei ist größer als 128 MiB.', 413);
+    hash.update(chunk);
+    reader.write(chunk);
+  }
+  check(size > 0, 'Die SWS-Datei ist leer.');
+  return {...reader.finish(), fileDigest: hash.digest('hex')};
 }

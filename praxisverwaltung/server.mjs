@@ -60,7 +60,7 @@ import { draftLabOrder,applyLabOrderAction } from './lab-order.mjs';
 import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invoice.mjs';
 import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
-import { parseSwsPatients } from './sws-patient-import.mjs';
+import { parseSwsPatientStream,swsSourceLimit } from './sws-patient-import.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -166,9 +166,9 @@ async function requestBytes(req,limit) {
   }
   return Buffer.concat(chunks,length);
 }
-async function requestBody(req,limit = 8 * 1024 * 1024) {
+async function requestBody(req) {
   check(req.headers['content-type']?.split(';')[0] === 'application/json', 'JSON-Anfrage erforderlich.',415);
-  const bytes = await requestBytes(req,limit);
+  const bytes = await requestBytes(req,8 * 1024 * 1024);
   let value;
   try { value = JSON.parse(bytes.toString('utf8')); }
   catch { throw new Problem(400,'Ungültige JSON-Anfrage.'); }
@@ -1565,7 +1565,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {codes:outcome.codes,mfa:mfaStatus(account,sha(outcome.token))};
   });
   route('POST', /^\/api\/logout$/, authenticatedRoles, ({ res,account,token }) => {
-    run('DELETE FROM sessions WHERE token=?',sha(token));
+    const session = sha(token);
+    run('DELETE FROM sessions WHERE token=?',session);
+    const draft = swsDrafts.get(account.id);
+    if (draft?.session === session) discardSwsDraft(account.id,draft);
     audit(account.id,'logout');
     res.setHeader('Set-Cookie',cookie('',0));
     return { ok:true };
@@ -2340,7 +2343,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       for (const key of patientIdentityKeys(details)) {
         if (!occurrences.has(key)) continue;
         if (!existing.has(key)) existing.set(key,[]);
-        existing.get(key).push({id,number});
+        const group = existing.get(key);
+        if (group.length < 5) group.push({id,number});
       }
     }
     const rows = parsed.map(({line,details,keys,issue,input,omitted}) => {
@@ -2349,7 +2353,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const {first,last,birth,...otherDetails} = details;
       const matches = [...new Map(keys.flatMap(key => existing.get(key) || []).map(match => [match.id,match])).values()];
       const prior = imported.get(line);
-      if (prior) return {line,state:'duplicate',first,last,birth,matches:[prior],
+      if (prior) return {line,state:'duplicate',imported:true,first,last,birth,matches:[prior],
         issue:'Diese Patientenkennung ist bereits aus dem Altsystem übernommen worden.',...notice};
       const repeated = keys.some(key => occurrences.get(key) > 1);
       if (matches.length || repeated) return {line,state:'duplicate',first,last,birth,
@@ -2396,8 +2400,28 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return {created};
     });
   });
-  const swsSourceLimit = 16 * 1024 * 1024;
-  const swsBase64Limit = Math.ceil(swsSourceLimit / 3) * 4;
+  const swsPageSize = 75;
+  const swsDraftLifetime = 30 * 60 * 1000;
+  const swsDrafts = new Map();
+  let swsUploadActive = false;
+  let swsSettingsGeneration = 0;
+  function discardSwsDraft(owner, draft = swsDrafts.get(owner)) {
+    if (!draft || swsDrafts.get(owner) !== draft) return;
+    clearTimeout(draft.expiryTimer);
+    swsDrafts.delete(owner);
+  }
+  function renewSwsDraft(draft,page) {
+    clearTimeout(draft.expiryTimer);
+    draft.page = page;
+    draft.expires = Date.now() + swsDraftLifetime;
+    draft.expiryTimer = setTimeout(() => discardSwsDraft(draft.owner,draft),swsDraftLifetime).unref();
+  }
+  function ownedSwsDraft(id,account,session,status = 404) {
+    const draft = swsDrafts.get(account.id);
+    check(draft && draft.id === id && draft.session === sha(session) && draft.expires > Date.now(),
+      'Die Vorschau ist nicht mehr verfügbar. Wählen Sie die Systemwechseldatei erneut aus.',status);
+    return draft;
+  }
   const swsSettings = () => {
     const stored = get("SELECT data FROM settings WHERE key='sws-patient-import'");
     return stored ? JSON.parse(stored.data) : {billingNumber:'',sourceLabel:''};
@@ -2410,69 +2434,113 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const sourceLabel = field(input.sourceLabel,'Bezeichnung des Altsystems',120,true);
     check(!/[\p{Cc}]/u.test(sourceLabel),'Die Bezeichnung des Altsystems enthält unzulässige Zeichen.');
     const settings = {billingNumber,sourceLabel};
-    return transaction(db,() => {
+    const changed = transaction(db,() => {
       const current = swsSettings();
       if (current.billingNumber !== billingNumber || current.sourceLabel !== sourceLabel) {
         run('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data',
           'sws-patient-import',JSON.stringify(settings));
         audit(account.id,'sws.patient.settings');
+        return true;
       }
-      return settings;
+      return false;
     });
+    if (changed) {
+      swsSettingsGeneration++;
+      for (const owner of swsDrafts.keys()) discardSwsDraft(owner);
+    }
+    return settings;
   });
-  function prepareSwsPatientImport(bytes,name,account) {
-    const settings = swsSettings();
-    check(settings.billingNumber && settings.sourceLabel,'Hinterlegen Sie zuerst die Daten für den Praxiswechsel.',409);
-    const {stamp,rows:sourceRows} = parseSwsPatients(bytes,name,settings.billingNumber);
-    const imported = new Map();
-    const entries = sourceRows.map(entry => {
-      if (!entry.sourceId) return entry;
-      const source = sha(JSON.stringify([settings.billingNumber,stamp,entry.sourceId]));
-      const prior = get(`SELECT p.id,p.number FROM sws_patient_imports s
-        JOIN patients p ON p.id=s.patient WHERE s.source=?`,source);
-      if (prior) imported.set(entry.line,prior);
-      return {...entry,source};
-    });
-    const {parsed,rows} = reviewPatientImport(entries,{requireInsurance:false,imported});
-    const fileDigest = sha(bytes);
-    const token = createHmac('sha256',patientImportKey)
-      .update(JSON.stringify(['sws',account.id,settings,name,fileDigest,rows])).digest('hex');
-    return {parsed,rows,token,fileDigest};
+  function reviewSwsPage(draft,page) {
+    const total = draft.entries.length;
+    const pages = Math.max(1,Math.ceil(total / swsPageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    check(swsSettings().billingNumber === draft.billingNumber,
+      'Die Abrechnungsnummer wurde geändert. Prüfen Sie die Datei erneut.',409);
+    const lineBySource = new Map(draft.entries.map(entry => [entry.source,entry.line]));
+    const prior = all(`SELECT p.id,p.number,s.source FROM json_each(?) j
+      JOIN sws_patient_imports s ON s.source=j.value JOIN patients p ON p.id=s.patient`,
+      JSON.stringify([...lineBySource.keys()]));
+    const imported = new Map(prior.map(({source,...patient}) => [lineBySource.get(source),patient]));
+    const {parsed,rows} = reviewPatientImport(draft.entries,{requireInsurance:false,imported});
+    const counts = {ready:0,duplicate:0,invalid:0,imported:0};
+    for (const row of rows) counts[row.imported ? 'imported' : row.state]++;
+    const start = (page - 1) * swsPageSize;
+    const visible = rows.slice(start,start + swsPageSize);
+    const token = createHmac('sha256',patientImportKey).update(JSON.stringify([draft.id,page,visible])).digest('hex');
+    return {parsed:parsed.slice(start,start + swsPageSize),preview:{draft:draft.id,page,pages,total,counts,rows:visible,token}};
   }
-  route('POST', /^\/api\/migration\/sws-patients\/preview$/, ['admin'], async ({req,account,url}) => {
+  route('POST', /^\/api\/migration\/sws-patients\/preview$/, ['admin'], async ({req,account,url,token}) => {
     check(req.headers['content-type']?.split(';')[0] === 'application/octet-stream','Wählen Sie eine Systemwechseldatei.',415);
-    const bytes = await requestBytes(req,swsSourceLimit);
-    const {rows,token} = prepareSwsPatientImport(bytes,url.searchParams.get('name'),account);
-    audit(account.id,'sws.patient.preview');
-    return {rows,token};
+    check(!req.headers['content-length'] || Number(req.headers['content-length']) <= swsSourceLimit,
+      'Die Systemwechseldatei darf höchstens 128 MiB groß sein.',413);
+    const {billingNumber,sourceLabel} = swsSettings();
+    check(billingNumber && sourceLabel,'Hinterlegen Sie zuerst die Daten für den Praxiswechsel.',409);
+    check(!swsUploadActive,'Eine Systemwechseldatei wird gerade eingelesen. Versuchen Sie es anschließend erneut.',409);
+    check(swsDrafts.has(account.id) || swsDrafts.size < 4,'Es sind bereits vier Importvorschauen offen. Verwerfen Sie eine Vorschau oder warten Sie bis zum Ablauf.',409);
+    const generation = swsSettingsGeneration;
+    const session = sha(token);
+    swsUploadActive = true;
+    try {
+      const {stamp,rows,fileDigest} = await parseSwsPatientStream(req.iterator({destroyOnReturn:false}),url.searchParams.get('name'),billingNumber);
+      check(generation === swsSettingsGeneration && swsSettings().billingNumber === billingNumber,
+        'Die Einstellungen wurden während des Einlesens geändert. Prüfen Sie die Datei erneut.',409);
+      check(get('SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?',session,account.id,Date.now()),
+        'Die Anmeldung ist abgelaufen. Melden Sie sich erneut an.',401);
+      const draft = {id:randomUUID(),owner:account.id,session,billingNumber,fileDigest,
+        entries:rows.map(({sourceId,...entry}) => ({...entry,source:sha(JSON.stringify([billingNumber,stamp,sourceId]))}))};
+      const {preview} = reviewSwsPage(draft,1);
+      audit(account.id,'sws.patient.preview');
+      discardSwsDraft(account.id);
+      swsDrafts.set(account.id,draft);
+      renewSwsDraft(draft,1);
+      return preview;
+    } finally { swsUploadActive = false; }
   });
-  route('POST', /^\/api\/migration\/sws-patients$/, ['admin'], async ({req,account}) => {
-    const {data,name,token,selections,confirmed} = await requestBody(req,swsBase64Limit + 128 * 1024);
+  route('GET', /^\/api\/migration\/sws-patients\/current$/, ['admin'], ({account,token}) => {
+    const draft = swsDrafts.get(account.id);
+    if (!draft || draft.session !== sha(token) || draft.expires <= Date.now()) return {draft:null};
+    const {preview} = reviewSwsPage(draft,draft.page);
+    renewSwsDraft(draft,draft.page);
+    return preview;
+  });
+  route('GET', /^\/api\/migration\/sws-patients\/previews\/([0-9a-f-]+)$/, ['admin'], ({account,token,match,url}) => {
+    const draft = ownedSwsDraft(match[1],account,token);
+    const {preview} = reviewSwsPage(draft,Number(url.searchParams.get('page') ?? 1));
+    renewSwsDraft(draft,preview.page);
+    return preview;
+  });
+  route('DELETE', /^\/api\/migration\/sws-patients\/previews\/([0-9a-f-]+)$/, ['admin'], ({account,token,match}) => {
+    const draft = ownedSwsDraft(match[1],account,token);
+    discardSwsDraft(account.id,draft);
+    return {discarded:true};
+  });
+  route('POST', /^\/api\/migration\/sws-patients$/, ['admin'], async ({req,account,token:session}) => {
+    const {draft:id,page,token,selections,confirmed} = await requestBody(req);
     check(confirmed === true,'Bestätigen Sie den Umfang und die geprüfte Auswahl.');
-    check(Array.isArray(selections) && selections.length > 0 && selections.length <= 750 &&
+    check(Array.isArray(selections) && selections.length > 0 && selections.length <= swsPageSize &&
       selections.every(entry => entry && Number.isSafeInteger(entry.line)) &&
       new Set(selections.map(entry => entry.line)).size === selections.length,'Wählen Sie mindestens eine gültige Zeile genau einmal.');
     const selected = new Map(selections.map(({line,insurance}) => [line,one(insurance,patientInsuranceKinds,'Versicherungsart')]));
-    check(typeof data === 'string' && data.length > 0 && data.length <= swsBase64Limit,'Wählen Sie die geprüfte Systemwechseldatei.');
-    const bytes = Buffer.from(data,'base64');
-    check(bytes.length <= swsSourceLimit && bytes.toString('base64') === data,'Die Systemwechseldatei ist ungültig oder zu groß.');
-    return transaction(db,() => {
-      const current = prepareSwsPatientImport(bytes,name,account);
+    const draft = ownedSwsDraft(id,account,session,409);
+    const result = transaction(db,() => {
+      const current = reviewSwsPage(draft,page);
       check(typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) &&
-        timingSafeEqual(Buffer.from(token,'hex'),Buffer.from(current.token,'hex')),
-      'Die Vorschau ist nicht mehr aktuell. Prüfen Sie die Datei erneut.',409);
-      check(current.rows.filter(row => row.state === 'ready' && selected.has(row.line)).length === selected.size,
-        'Wählen Sie nur Zeilen aus, die zur Übernahme bereit sind.');
+        timingSafeEqual(Buffer.from(token,'hex'),Buffer.from(current.preview.token,'hex')),
+      'Die Vorschau ist nicht mehr aktuell. Laden Sie die Seite erneut.',409);
+      check(current.preview.rows.filter(row => row.state === 'ready' && selected.has(row.line)).length === selected.size,
+        'Wählen Sie nur bereite Zeilen der angezeigten Seite aus.');
       const created = current.parsed.filter(row => selected.has(row.line)).map(({line,details,source}) => {
         const id = savePatient({...details,insurance:selected.get(line)});
         const {number,name} = get('SELECT number,name FROM patients WHERE id=?',id);
         const entry = audit(account.id,'patient.import',id);
         run('INSERT INTO sws_patient_imports(source,patient,audit,file_digest) VALUES (?,?,?,?)',
-          source,id,entry.lastInsertRowid,current.fileDigest);
+          source,id,entry.lastInsertRowid,draft.fileDigest);
         return {line,id,number,name};
       });
-      return {created};
+      return {created,preview:reviewSwsPage(draft,page).preview};
     });
+    renewSwsDraft(draft,result.preview.page);
+    return result;
   });
   route('POST', /^\/api\/patients$/, staffRoles, async ({ req,account }) => {
     const details = patientFields(await requestBody(req));
@@ -10031,6 +10099,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   server.on('close',() => {
     clearInterval(callbackCleanup);
+    for (const owner of swsDrafts.keys()) discardSwsDraft(owner);
     const pending = appointmentMail.stop();
     if (pending) pending.finally(() => db.close());
     else db.close();

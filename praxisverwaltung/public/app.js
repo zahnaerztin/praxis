@@ -4981,15 +4981,16 @@ async function ebzDetail(id) {
       detailList([
         ['Erstellt',displayDate(m.date) + ' · ' + m.time],['Importiert',timestamp(imported_at) + ' · ' + imported_by],
         ['Logische Version',m.schema], ...(m.type === 'ANW' ? [[kbr || cpt || pmb ? 'Datum der Rückmeldung' : 'Entscheidungsdatum',displayDate(m.decided)],['Verarbeitungskennzeichen',m.code],
-          ...(m.code === '26' && ['ZE','PA'].includes(entry.area) && !hkpExtension ? [['Grund der Beendigung','Ende des Leistungsanspruchs bei der bisherigen Krankenkasse']] : []),
-          ...(m.ended ? [[kbr || pmb ? 'Ende des Leistungsanspruchs' : 'Ende der Genehmigung',displayDate(m.ended)]] : []), ...(m.reasons.length ? [['Begründungsschlüssel',m.reasons.join(', ')]] : [])]
+          ...(m.code === '26' && !hkpExtension && (['ZE','PA'].includes(entry.area) || kfo && entry.message_type === 'KFO') ? [['Grund der Beendigung','Ende des Leistungsanspruchs bei der bisherigen Krankenkasse']] : []),
+          ...(m.ended ? [[kfo && entry.message_type === 'KFO' && m.code === '26' ? 'Gemeldetes Ende des Leistungsanspruchs · bisherige Krankenkasse' : kbr || pmb ? 'Ende des Leistungsanspruchs' : 'Ende der Genehmigung',displayDate(m.ended)]] : []), ...(m.reasons.length ? [['Begründungsschlüssel',m.reasons.join(', ')]] : [])]
           : [['KIM-Message-ID',m.messageId],['Zugeordnet über',m.dispatchId ? 'Dokumentierte Testübergabe' : 'Antragsnummer'],
             ...(m.orderNumber ? [[kbr || pmb ? 'Anzeigenummer laut Fehlernachricht' : 'Antragsnummer laut Fehlernachricht',m.orderNumber]] : []),
             ...(m.expectedPayerId ? [['IK laut Testantrag',m.expectedPayerId],['IK der technischen Rückmeldung',m.payerId]] : [])]),
         ...(m.subsidy ? [['Zuschussschlüssel',m.subsidy.key],['Gesamter Festzuschuss',money(m.subsidy.total)],['Härtefall',m.subsidy.hardship ? 'Ja' : 'Nein']] : []),
         ...(m.kfoApproval ? [['KFO-Zuschuss',m.kfoApproval.percent + ' %'],['Anspruchsbeginn',m.kfoApproval.fromQuarter]] : []),
       ]) +
-      (m.code === '26' && ['ZE','PA'].includes(entry.area) && !hkpExtension ? '<p class="panel-copy">Diese Testmeldung beendet die bisherige Genehmigung zum angegebenen Datum. Sie bestätigt keine Kostenübernahme einer neuen Krankenkasse. Der neue Anspruchsnachweis und die Kostenübernahme sind gesondert zu prüfen.</p>' : '') +
+      (m.code === '26' && kfo && entry.message_type === 'KFO' ? '<p class="panel-copy">Die bisherige Krankenkasse meldet dieses Ende des Leistungsanspruchs im Test. Prüfen Sie für die Abrechnung des Wechselquartals den Versicherungsnachweis und die Übernahmeerklärung der neuen Krankenkasse.</p>' :
+        m.code === '26' && ['ZE','PA'].includes(entry.area) && !hkpExtension ? '<p class="panel-copy">Diese Testmeldung beendet die bisherige Genehmigung zum angegebenen Datum. Sie bestätigt keine Kostenübernahme einer neuen Krankenkasse. Der neue Anspruchsnachweis und die Kostenübernahme sind gesondert zu prüfen.</p>' : '') +
       (m.explanation ? '<p class="panel-copy long-text">' + esc(m.explanation) + '</p>' : '') +
       (m.subsidy ? table(['Befundnummer','Anzahl','Festzuschuss'],m.subsidy.items.map(i => [esc(i.number),esc(i.count),esc(money(i.amount))])) : '') +
       (m.errors ? table(['Fehlernummer','Fehlertext','Feldverweis'],m.errors.map(e => [esc(e.code),esc(e.text),esc(e.path)])) : '') +

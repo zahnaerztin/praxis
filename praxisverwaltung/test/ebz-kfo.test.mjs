@@ -29,7 +29,9 @@ test('KFO test plan is schema-valid in both versions',async t => {
         {group:'diagnosisLower',code:'24',teeth:['32']},
         {group:'therapyUpper',code:'14',teeth:['12']},
       ],
-      biteFindings:[{code:'27',tenths:15}],
+      biteFindings:[{code:'27',tenths:15},{code:'28',teeth:['11','21']},{code:'32'},{code:'41'},
+        {code:'99',text:'Fiktiver ergänzender Befund & Verlauf'}],
+      biteTherapy:[{code:'01'},{code:'07',teeth:['11','21']},{code:'99',text:'Fiktives Therapieziel'}],
       services:[{code:'5',count:1},{code:'7a',count:2},{code:'117',count:2},{code:'116',count:4},{code:'118',count:2}]}}};
     const output=buildEbzTestKfo({source:expanded,patient,practice,input:{...input,submissionDate}});
     assert.equal(output.schema,schema);
@@ -41,6 +43,8 @@ test('KFO test plan is schema-valid in both versions',async t => {
     assert.match(output.xml,/<kfoa:Gebuehrennummer_BEMA>7a<\/kfoa:Gebuehrennummer_BEMA>/);
     assert.ok(output.xml.includes('<kfoa:Anamnesekennzeichen>06</kfoa:Anamnesekennzeichen><kfoa:Zahnangaben><kfoa:Zahnangabe>11</kfoa:Zahnangabe><kfoa:Zahnangabe>61</kfoa:Zahnangabe>'));
     assert.ok(output.xml.includes('<kfoa:Bisslagekennzeichen>27</kfoa:Bisslagekennzeichen><kfoa:Millimeterangabe>15</kfoa:Millimeterangabe>'));
+    assert.match(output.xml,/<kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Diagnose>Fiktiver ergänzender Befund &amp; Verlauf/);
+    assert.match(output.xml,/<kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Therapie>Fiktives Therapieziel/);
     if (dir) {
       const file=join(dir,schema+'.xml'); await writeFile(file,output.xml);
       const validation=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
@@ -51,6 +55,18 @@ test('KFO test plan is schema-valid in both versions',async t => {
 
 test('KFO assessment validates criteria and regular plan eligibility',() => {
   assert.throws(() => prepareKfoPlan({...clinical,kig:'D3'}),/KIG/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'25',tenths:10}]}),/unbekannt/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'26'}]}),/Mittellinienverschiebung/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'26',tenths:4}]}),/Mittellinienverschiebung/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'26',tenths:5},{code:'27',tenths:5}]}),/nicht zugleich/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'28'}]}),/Zahnangaben/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'99'}]}),/Erläuterung/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'03',teeth:['11']}]}),/unzulässige Zusatzangabe/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteTherapy:[{code:'07'}]}),/Zahnangaben/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteTherapy:[{code:'01'},{code:'01'}]}),/einmal/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'41'}]}),/einseitigen/);
+  assert.throws(() => prepareKfoPlan({...clinical,biteFindings:[{code:'41',unilateral:true},{code:'29'}]}),/derselben Seite/);
+  assert.doesNotThrow(() => prepareKfoPlan({...clinical,therapyUpper:[],therapyLower:[],biteTherapy:[{code:'01'}],biteFindings:[{code:'41',unilateral:true}]}));
   assert.throws(() => prepareKfoPlan({...clinical,lowerKig:'E4'}),/KIG/);
   assert.throws(() => prepareKfoPlan({...clinical,kigConfirmed:false}),/KIG/);
   assert.throws(() => prepareKfoPlan({...clinical,lower119:{...clinical.lower119,2:2}}),/Punkte/);

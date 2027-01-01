@@ -51,7 +51,38 @@ export const kfoToothOptions = {
   },
 };
 
-export const kfoBiteOptions = {
-  '26':'Gnathische Mittellinienverschiebung rechts',
-  '27':'Gnathische Mittellinienverschiebung links',
+const options = (items,detail = 'none') => Object.fromEntries(items.map(([code,label]) => [code,{label,detail}]));
+export const kfoBiteDiagnosis = {
+  ...options([
+    ['03','Sagittale Stufe distal bis 3 mm'],['04','Sagittale Stufe distal über 3 bis 6 mm'],
+    ['05','Sagittale Stufe distal über 6 bis 9 mm'],['06','Sagittale Stufe distal über 9 mm'],
+    ['07','Sagittale Stufe mesial bis 3 mm'],['08','Sagittale Stufe mesial über 3 mm'],
+    ['13','Offener Biss bis 1 mm'],['14','Offener Biss über 1 bis 2 mm'],['15','Offener Biss über 2 bis 4 mm'],
+    ['16','Offener Biss über 4 mm habituell'],['17','Offener Biss über 4 mm skelettal'],
+    ['18','Tiefbiss über 1 bis 3 mm'],['19','Tiefbiss über 3 mm ohne oder mit Gingivakontakt'],
+    ['20','Tiefbiss über 3 mm mit traumatischem Gingivakontakt'],
+  ]),
+  ...options([['21','Bukkal-/Lingualokklusion'],['22','Kopfbiss'],['23','Beidseitiger Kreuzbiss'],
+    ['24','Einseitiger Kreuzbiss'],['28','Frontaler Kreuzbiss']],'teeth'),
+  ...options([['26','Gnathische Mittellinienverschiebung rechts'],['27','Gnathische Mittellinienverschiebung links']],'tenths'),
+  ...options([
+    ['29','Distalbiss rechts 1–2 mm'],['30','Distalbiss rechts ½ Prämolarenbreite'],['31','Distalbiss rechts über ½ bis 1 Prämolarenbreite'],
+    ['32','Distalbiss links 1–2 mm'],['33','Distalbiss links ½ Prämolarenbreite'],['34','Distalbiss links über ½ bis 1 Prämolarenbreite'],
+    ['35','Mesialbiss rechts 1–2 mm'],['36','Mesialbiss rechts ½ Prämolarenbreite'],['37','Mesialbiss rechts über ½ bis 1 Prämolarenbreite'],
+    ['38','Mesialbiss links 1–2 mm'],['39','Mesialbiss links ½ Prämolarenbreite'],['40','Mesialbiss links über ½ bis 1 Prämolarenbreite'],
+    ['41','Regelbiss rechts'],['42','Regelbiss links'],['43','Retrognathie der Mandibula'],['44','Prognathie der Mandibula'],
+    ['45','Retrognathie der Maxilla'],['46','Prognathie der Maxilla'],['47','Wachstumstyp brachyfazial'],
+    ['48','Wachstumstyp dolichofazial'],['49','Wachstumstyp mesiofazial'],
+  ]),
+  ...options([['99','Sonstige Bisslage-Diagnose']],'text'),
+};
+export const kfoBiteTherapy = {
+  ...options([['01','Physiologischen Overjet einstellen'],['02','Offenen Biss verringern'],
+    ['03','Physiologischen Overbite einstellen'],['04','Neutralbisslage einstellen']]),
+  ...options([['05','Bukkal-/Lingualokklusion überstellen'],['06','Kopfbiss überstellen'],['07','Kreuzbiss überstellen']],'teeth'),
+  ...options([['08','Gnathische Mittellinienverschiebung korrigieren'],['09','Mandibuläres Wachstum fördern'],
+    ['10','Mandibuläres Wachstum hemmen'],['11','Maxilläres Wachstum fördern'],['12','Maxilläres Wachstum hemmen'],
+    ['13','Mandibula vorverlagern'],['14','Maxilla protrahieren'],['15','Dentoalveoläre Kompensation bei Klasse II'],
+    ['16','Dentoalveoläre Kompensation bei Klasse III']]),
+  ...options([['99','Sonstiges Bisslage-Therapieziel']],'text'),
 };

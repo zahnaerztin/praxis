@@ -48,7 +48,9 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     services:[{code:'5',count:1},{code:'7a',count:2},{code:'117',count:2},{code:'116',count:4},{code:'118',count:2}],
     toothFindings:[{group:'anamnesis',code:'06',teeth:['11']},
       {group:'diagnosisLower',code:'24',teeth:['32']},{group:'therapyUpper',code:'14',teeth:['12']}],
-    biteFindings:[{code:'26',tenths:15}],
+    biteFindings:[{code:'26',tenths:15},{code:'29'},{code:'42'},{code:'28',teeth:['11','21']},
+      {code:'99',text:'Fiktiver ergänzender Bissbefund'}],
+    biteTherapy:[{code:'05',teeth:['11']},{code:'08'},{code:'99',text:'Fiktives ergänzendes Therapieziel'}],
     quarters:12,totalCents:300000,laborCents:50000};
   const common = {synthetic:true,patientAgreement:true,payerId:'100000001',billingNumber:'030000001',
     dentistNumber:'000000191',dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',
@@ -80,6 +82,21 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     await call(plansPath,{...form,clinical:{...clinical,toothFindings:[clinical.toothFindings[0],clinical.toothFindings[0]]}},400);
     await call(plansPath,{...form,clinical:{...clinical,biteFindings:[{code:'26'}]}},400);
     await call(plansPath,{...form,clinical:{...clinical,biteFindings:[{code:'26',tenths:15},{code:'27',tenths:15}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteFindings:[{code:'41'}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteFindings:[{code:'41'},{code:'29'}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteFindings:[{code:'42'},{code:'32'}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteFindings:[{code:'99'}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteFindings:[{code:'28'}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteTherapy:[{code:'05'}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteTherapy:[{code:'99'}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,biteTherapy:[{code:'08'},{code:'08'}]}},400);
+    const rightNormal = await call(plansPath,{...form,title:'Fiktiver Gegenbefund',
+      clinical:{...clinical,biteFindings:[{code:'32'},{code:'41'}]}});
+    assert.ok(rightNormal.id);
+    const confirmedSide = await call(plansPath,{...form,title:'Fiktiv bestätigter einseitiger Biss',
+      clinical:{...clinical,biteFindings:[{code:'41',unilateral:true}]}});
+    assert.deepEqual((await call('kfo/plans/' + confirmedSide.id)).plan.data.clinical.biteFindings,
+      [{code:'41',unilateral:true}]);
     await call(plansPath,{...form,kigEvidence:''},400);
     await call(plansPath,{...form,plannedStart:'2030-01-05'},422);
     const plan = await call(plansPath,form);
@@ -105,6 +122,10 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
     assert.match(xml,/<kfoa:Diagnosekennzeichen>24<\/kfoa:Diagnosekennzeichen>.*?<kfoa:Zahnangabe>32<\/kfoa:Zahnangabe>/);
     assert.match(xml,/<kfoa:Therapiekennzeichen>14<\/kfoa:Therapiekennzeichen>.*?<kfoa:Zahnangabe>12<\/kfoa:Zahnangabe>/);
     assert.match(xml,/<kfoa:Bisslagekennzeichen>26<\/kfoa:Bisslagekennzeichen>.*?<kfoa:Millimeterangabe>15<\/kfoa:Millimeterangabe>/);
+    assert.match(xml,/<kfoa:Bisslagekennzeichen>28<\/kfoa:Bisslagekennzeichen>.*?<kfoa:Zahnangabe>11<\/kfoa:Zahnangabe>.*?<kfoa:Zahnangabe>21<\/kfoa:Zahnangabe>/);
+    assert.match(xml,/<kfoa:Bisslagekennzeichen>42<\/kfoa:Bisslagekennzeichen>/);
+    assert.match(xml,/<kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Diagnose>Fiktiver ergänzender Bissbefund<\/kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Diagnose>/);
+    assert.match(xml,/<kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Therapie>Fiktives ergänzendes Therapieziel<\/kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Therapie>/);
     const detail = await call('kfo/plans/' + plan.id);
     assert.equal(detail.plan.id,plan.id);
     assert.ok(detail.applications.some(item => item.id === saved.id));

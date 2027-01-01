@@ -5,6 +5,9 @@ import { check } from './domain.mjs';
 import { diagnosisSourceDate } from './diagnosis.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
+import { kfo120Assessment } from './public/kfo-assessment.mjs';
+import { kfoBiteDiagnosis,kfoBiteTherapy,kfoToothOptions } from './public/kfo-findings.mjs';
+import { kfoAnamnesis,kfoDiagnosis,kfoTherapy,kfoDevices,kfoServices,kfoFindingGroups } from './public/kfo-plan-options.mjs';
 
 const MiB = 1024 * 1024;
 const kinds = {
@@ -185,6 +188,59 @@ function valueHtml(value, format = '', key = '') {
 
 const versionAnchor = (record,version) => 'eintrag-' + record + '-fassung-' + version;
 
+function kfoPlanFields(data) {
+  const clinical = data.clinical || {};
+  const euro = new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'});
+  const amount = cents => Number.isInteger(cents) ? euro.format(cents / 100) : '';
+  const displayDay = value => value ? value.split('-').reverse().join('.') : '';
+  const description = (options,key) => options.find(([code]) => code === key)?.[1] || key;
+  const descriptions = (options,keys = []) => keys.map(key => description(options,key)).join(', ');
+  const pointsByCriterion = score => Object.fromEntries(Object.entries(score)
+    .filter(([criterion]) => criterion !== 'extra3').map(([criterion,points]) => ['Kriterium ' + criterion,points + ' Punkte']));
+  const assessment120 = kfo120Assessment(clinical.lower120);
+  const biteRows = (rows = [],catalog) => rows.map(({code,teeth,tenths,text,unilateral}) => ({
+    'Kennzeichen':code + ' · ' + (catalog[code]?.label || code),
+    ...(teeth?.length ? {'Zähne':teeth.join(', ')} : {}),
+    ...(Number.isInteger(tenths) ? {'Messwert':(tenths / 10).toLocaleString('de-DE') + ' mm'} : {}),
+    ...(text ? {'Erläuterung':text} : {}),
+    ...(unilateral ? {'Einseitige Bissabweichung':true} : {}),
+  }));
+  return valueHtml({
+    'Befunddatum':displayDay(data.date),
+    'Geplanter Behandlungsbeginn':displayDay(data.plannedStart),
+    'Kieferorthopädische Indikationsgruppe':clinical.kig || '',
+    'Klinisch bestätigte KIG-Einstufung':Boolean(clinical.kigConfirmed),
+    'Unterkiefer-Engstand':clinical.lowerKig === '00' ? 'Kein E3/E4' : clinical.lowerKig || '',
+    'Messwert oder Befundnachweis':data.kigEvidence || '',
+    'Anamnese':descriptions(kfoAnamnesis,clinical.anamnesis),
+    'Diagnose Oberkiefer':descriptions(kfoDiagnosis,clinical.diagnosisUpper),
+    'Diagnose Unterkiefer':descriptions(kfoDiagnosis,clinical.diagnosisLower),
+    'Therapie Oberkiefer':descriptions(kfoTherapy,clinical.therapyUpper),
+    'Therapie Unterkiefer':descriptions(kfoTherapy,clinical.therapyLower),
+    'Zahnbezogene Angaben':(clinical.toothFindings || []).map(({group,code,teeth}) => {
+      const kind = group.replace(/Upper$|Lower$/,'');
+      return {'Bereich':description(kfoFindingGroups,group),'Kennzeichen':code + ' · ' + (kfoToothOptions[kind]?.[code] || code),
+        'Zähne':teeth.join(', ')};
+    }),
+    'Bisslage (Diagnose)':biteRows(clinical.biteFindings,kfoBiteDiagnosis),
+    'Bisslage (Therapie)':biteRows(clinical.biteTherapy,kfoBiteTherapy),
+    'Geräte':descriptions(kfoDevices,clinical.devices),
+    'BEMA 119 Oberkiefer':clinical.upper119 ? pointsByCriterion(clinical.upper119) : '',
+    'BEMA 119 Unterkiefer':clinical.lower119 ? pointsByCriterion(clinical.lower119) : '',
+    'BEMA 120 Unterkiefer':assessment120 ? {
+      ...pointsByCriterion(clinical.lower120),
+      ...(clinical.lower120.extra3 ? {'Zweite Verschiebungsrichtung':clinical.lower120.extra3 + ' Punkte'} : {}),
+      'Punktesumme':assessment120.points,'Schwierigkeitsgrad':assessment120.grade,
+    } : '',
+    'Weitere BEMA-Leistungen':(clinical.services || []).map(({code,count}) => ({
+      'Gebührennummer':code,'Leistung':description(kfoServices,code),'Anzahl':count,
+    })),
+    'Voraussichtliche Quartale':clinical.quarters ?? '',
+    'Gesamtkosten':amount(clinical.totalCents),
+    'Material- und Laborkosten':amount(clinical.laborCents),
+  });
+}
+
 function overview(archive,files) {
   const entries = new Map(archive.entries.map(entry => [entry.id,entry]));
   function revisionReference(record,version,label) {
@@ -304,7 +360,7 @@ function overview(archive,files) {
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
-    ['hkpstart',hkpStartFields],['plan',planFields],
+    ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',kfoPlanFields],
     ['swshistory',data => valueHtml({
       'Leistungen aus Altsystem':data.events.map(event => ({
         'Leistungsdatum':event.date,'Bezeichnung im Altsystem':event.code,'Zahnangaben':event.teeth,

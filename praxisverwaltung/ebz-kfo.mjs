@@ -1,7 +1,7 @@
 import {check,day,one} from './domain.mjs';
-import {buildTestApplication,ebzBlock as block,ebzDate,ebzTag as tag} from './ebz.mjs';
+import {buildTestApplication,ebzBlock as block,ebzDate,ebzTag as tag,ebzValue} from './ebz.mjs';
 import {kfo120Assessment,kfo120Points} from './public/kfo-assessment.mjs';
-import {kfoBiteOptions,kfoToothOptions} from './public/kfo-findings.mjs';
+import {kfoBiteDiagnosis,kfoBiteTherapy,kfoToothOptions} from './public/kfo-findings.mjs';
 
 const kigCodes = 'D4 D5 O3 O4 O5 T3 E3 E4 K3 K4 P3 P4 U4 B4 S4 S5 M4 M5 A5'.split(' ');
 const anamneseCodes = '01 02 03 04 05 07 08 10 11 12 13 14 16 17'.split(' ');
@@ -75,12 +75,43 @@ function toothDetails(value) {
     'Ein Kennzeichen mit Zahnangaben darf je Abschnitt nur einmal vorkommen.');
   return result;
 }
-function biteDetails(value) {
-  check(Array.isArray(value) && value.length <= 1,'Erfassen Sie höchstens eine Richtung der gnathischen Mittellinienverschiebung.');
-  return value.map(row => {
-    check(row && Object.hasOwn(kfoBiteOptions,row.code),'Wählen Sie die Richtung der gnathischen Mittellinienverschiebung.');
-    return {code:String(row.code),tenths:integer(row.tenths,'Mittellinienverschiebung in Zehntelmillimetern (5 bis 200)',5,200)};
+function biteDetails(value,catalog,label) {
+  check(Array.isArray(value) && value.length <= 99,label + ' ist ungültig.');
+  const result = value.map(row => {
+    check(row && typeof row.code === 'string' && Object.hasOwn(catalog,row.code),label + ': unbekanntes Kennzeichen.');
+    const detail = catalog[row.code].detail;
+    const unilateral = catalog === kfoBiteDiagnosis && ['41','42'].includes(row.code);
+    const permitted = ['code',...(detail === 'none' ? [] : [detail]),...(unilateral ? ['unilateral'] : [])];
+    check(Object.keys(row).every(key => permitted.includes(key)),label + ': unzulässige Zusatzangabe.');
+    const output = {code:row.code};
+    if (detail === 'tenths') output.tenths = integer(row.tenths,'Mittellinienverschiebung in Zehntelmillimetern',5,200);
+    if (detail === 'teeth') {
+      const allowed = '12345678'.split('').flatMap(q => Array.from({length:Number(q) < 5 ? 8 : 5},(_,i) => q + (i+1)));
+      output.teeth = selection(row.teeth,allowed,'Zahnangaben zur Bisslage',true);
+      check(output.teeth.length <= 32,'Zur Bisslage sind höchstens 32 Zähne zulässig.');
+    }
+    if (detail === 'text') output.text = ebzValue(row.text,label + ': Erläuterung',600);
+    if (unilateral && Object.hasOwn(row,'unilateral')) {
+      check(row.unilateral === true,label + ': Bestätigung der einseitigen Abweichung ist ungültig.');
+      output.unilateral = true;
+    }
+    return output;
   });
+  check(new Set(result.map(row => row.code)).size === result.length,label + ': jedes Kennzeichen darf nur einmal vorkommen.');
+  if (catalog === kfoBiteDiagnosis) {
+    const codes = new Set(result.map(row => row.code));
+    check(!(codes.has('26') && codes.has('27')),'Die Mittellinienverschiebung kann nicht zugleich nach rechts und links angegeben werden.');
+    check(!(codes.has('41') && codes.has('42')),'Bei einseitiger Bissabweichung kann nicht beidseits ein Regelbiss vorliegen.');
+    const right = ['29','30','31','35','36','37'],left = ['32','33','34','38','39','40'];
+    for (const [code,same,opposite] of [['41',right,left],['42',left,right]]) {
+      const row = result.find(entry => entry.code === code);
+      if (!row) continue;
+      check(!same.some(key => codes.has(key)), 'Ein Regelbiss widerspricht einer Bissabweichung auf derselben Seite.');
+      check(opposite.some(key => codes.has(key)) || row.unilateral === true,
+        'Bestätigen Sie den einseitigen Distal- oder Mesialbiss auf der Gegenseite.');
+    }
+  }
+  return result;
 }
 export function prepareKfoPlan(input) {
   check(input && typeof input === 'object','Der KFO-Behandlungsplan fehlt.');
@@ -89,7 +120,8 @@ export function prepareKfoPlan(input) {
   check(lowerKig === '00' || Number(lowerKig[1]) <= Number(kig[1]),'Die höchste KIG-Einstufung darf nicht niedriger als der Unterkieferbefund sein.');
   check(input.kigConfirmed === true,'Bestätigen Sie die anhand des klinischen Befundes ermittelte KIG-Einstufung.');
   const toothFindings = toothDetails(input.toothFindings ?? []);
-  const biteFindings = biteDetails(input.biteFindings ?? []);
+  const biteFindings = biteDetails(input.biteFindings ?? [],kfoBiteDiagnosis,'Bisslage-Diagnose');
+  const biteTherapy = biteDetails(input.biteTherapy ?? [],kfoBiteTherapy,'Bisslage-Therapie');
   const anamnesis = selection(input.anamnesis,anamneseCodes,'Anamnese');
   const diagnosisUpper = selection(input.diagnosisUpper,diagnosisCodes,'Diagnose Oberkiefer');
   const diagnosisLower = selection(input.diagnosisLower,diagnosisCodes,'Diagnose Unterkiefer');
@@ -98,7 +130,7 @@ export function prepareKfoPlan(input) {
   check(anamnesis.length || toothFindings.some(row => row.group === 'anamnesis'),'Wählen Sie mindestens eine Anamneseangabe.');
   check(diagnosisUpper.length || diagnosisLower.length || biteFindings.length || toothFindings.some(row => row.group.startsWith('diagnosis')),
     'Wählen Sie mindestens eine Diagnose.');
-  check(therapyUpper.length || therapyLower.length || toothFindings.some(row => row.group.startsWith('therapy')),
+  check(therapyUpper.length || therapyLower.length || biteTherapy.length || toothFindings.some(row => row.group.startsWith('therapy')),
     'Wählen Sie mindestens ein Therapieziel.');
   const devices = selection(input.devices,deviceCodes,'Geräte',true);
   const upper119 = score(input.upper119,'BEMA 119 Oberkiefer'),lower119 = score(input.lower119,'BEMA 119 Unterkiefer');
@@ -110,7 +142,7 @@ export function prepareKfoPlan(input) {
   const laborCents = input.laborCents === '' || input.laborCents === null || input.laborCents === undefined ? null :
     integer(input.laborCents,'Material- und Laborkosten in Cent',1,9999999);
   check(laborCents === null || laborCents <= totalCents,'Material- und Laborkosten dürfen die Gesamtkosten nicht übersteigen.');
-  return {kig,lowerKig,kigConfirmed:true,anamnesis,diagnosisUpper,diagnosisLower,therapyUpper,therapyLower,toothFindings,biteFindings,
+  return {kig,lowerKig,kigConfirmed:true,anamnesis,diagnosisUpper,diagnosisLower,therapyUpper,therapyLower,toothFindings,biteFindings,biteTherapy,
     devices,upper119,lower119,lower120,services,quarters,totalCents,laborCents};
 }
 function findingGroup(clinical,key,name,item,field) {
@@ -121,10 +153,13 @@ function findingGroup(clinical,key,name,item,field) {
     ...(teeth ? [block('kfoa','Zahnangaben',teeth.map(tooth => tag('kfoa','Zahnangabe',tooth)))] : []),
   ])));
 }
-function biteGroup(rows) {
+function biteGroup(rows,therapy = false) {
   if (!rows.length) return '';
-  return block('kfoa','Angaben_zur_Bisslage',rows.map(({code,tenths}) => block('kfoa','Bisslage',[
-    tag('kfoa','Bisslagekennzeichen',code),tag('kfoa','Millimeterangabe',tenths),
+  return block('kfoa','Angaben_zur_Bisslage',rows.map(({code,tenths,teeth,text}) => block('kfoa','Bisslage',[
+    tag('kfoa','Bisslagekennzeichen',code),
+    ...(teeth ? [block('kfoa','Zahnangaben',teeth.map(tooth => tag('kfoa','Zahnangabe',tooth)))] : []),
+    ...(tenths !== undefined ? [tag('kfoa','Millimeterangabe',tenths)] : []),
+    ...(text ? [tag('kfoa',therapy ? 'Zusaetzliche_Erlaeuterung_Bisslage_Therapie' : 'Zusaetzliche_Erlaeuterung_Bisslage_Diagnose',text)] : []),
   ])));
 }
 function assessment(name,entries) {
@@ -169,6 +204,7 @@ export function buildEbzTestKfo({source,patient,practice,input,now}) {
       block('kfoa','Angaben_zur_Therapie',[
         findingGroup(c,'therapyUpper','Oberkiefer','Therapie','Therapiekennzeichen'),
         findingGroup(c,'therapyLower','Unterkiefer','Therapie','Therapiekennzeichen'),
+        biteGroup(c.biteTherapy,true),
       ]),
       block('kfoa','Verwendete_Geraete',c.devices.map(code => block('kfoa','Geraet',[tag('kfoa','Geraetekennzeichen',code)]))),
       block('kfoa','Diagnostik_und_Behandlung',[

@@ -3467,14 +3467,17 @@ async function portalDocuments(selectedCopy='') {
     ]),'Ihre Praxis hat noch keine Patienteninformationen bereitgestellt.')) +
     panel('Behandlungspläne',recordTable(plans,{},'plan')) + panel('PDF-Dokumente',recordTable(files,{},'attachment'));
 }
-const copyFileExtension = {attachment:'pdf',radiograph:'dcm',scan:'stl'};
+const copyFileExtension = {attachment:'pdf',radiograph:'dcm',scan:'stl',patientinfo:'pdf',plan:'pdf',letter:'pdf'};
+const copyFileLabel = {attachment:'Hochgeladenes PDF',radiograph:'Röntgendatei',scan:'Scan',
+  patientinfo:'Aufklärungsunterlage',plan:'Kostenvoranschlag',letter:'Praxisbrief'};
 const copyProgressLabel = (action,coverage) => ({
   publish:coverage === 'partial' ? 'Teilweise bereitgestellt' : 'Bereitgestellt',
   external:'Anderweitig übergeben',deny:'Abgelehnt',withdraw:'Zurückgezogen',reopen:'Offen',
 })[action] || 'Offen';
 const caseCopyFileList = files => '<ul class="panel-copy">' + files.map(file =>
   '<li>' + esc(String(file.position).padStart(3,'0') + '.' + copyFileExtension[file.kind]) +
-  ' · ' + esc(file.title) + ' · ' + esc(scanSize(file.size)) + '</li>').join('') + '</ul>';
+  ' · ' + esc(file.title) + (file.version ? ' · Fassung ' + esc(file.version) : '') +
+  ' · ' + esc(scanSize(file.size)) + '</li>').join('') + '</ul>';
 function portalCaseCopies(rows,selectedCopy='') {
   return panel('Kopien meiner Behandlungsakte',rows.length ? rows.map(row =>
     '<details class="qm-review"' + (row.id === selectedCopy ? ' open' : '') + '><summary>' +
@@ -3541,14 +3544,15 @@ async function caseCopyActionForm(id,action) {
   const row = await api('/case-copies/' + id);
   const version = row.events[0]?.version || 0;
   const publish = action === 'publish';
-  const files = publish ? (await list(null,row.patient)).filter(file => Object.hasOwn(copyFileExtension,file.kind)) : [];
+  const files = publish ? await api('/case-copies/' + id + '/files') : [];
+  const selectionKey = ({id,version}) => id + ':' + version;
   if (publish && !files.length) throw new Error('Legen Sie die zur Herausgabe geprüften Dateien in der Patientenakte ab.');
   const option = {publish:'Dateien im Portal bereitstellen',external:'Andere Übergabe dokumentieren',
     deny:'Ablehnung dokumentieren',reopen:'Anfrage erneut öffnen'}[action];
-  const fileControls = publish ? '<p class="panel-copy">Wählen Sie die geprüften PDFs, Röntgendateien und Scans aus. Öffnen Sie die Originale zur Sichtung in einem neuen Tab.</p>' +
-    files.map(file => '<div class="actions"><label class="check-field"><input type="checkbox" name="file" value="' + esc(file.id) + '">' +
-      esc(file.data.title + ' · ' + copyFileExtension[file.kind].toUpperCase()) + '</label>' +
-      '<a class="text-link" target="_blank" rel="noopener" href="#record/' + esc(file.id) + '">In der Akte ansehen</a></div>').join('') +
+  const fileControls = publish ? '<p class="panel-copy">Öffnen Sie die Dateien zur Sichtung und wählen Sie die Fassungen für die Aktenkopie aus.</p>' +
+    files.map(file => '<div class="actions"><label class="check-field"><input type="checkbox" name="file" value="' + esc(selectionKey(file)) + '">' +
+      esc(file.title + ' · ' + copyFileLabel[file.kind] + ' · Fassung ' + file.version) + '</label>' +
+      '<a class="text-link" target="_blank" rel="noopener" href="' + esc(file.url) + '">Datei ansehen</a></div>').join('') +
     select('coverage','Umfang der Übergabe',[['','Bitte auswählen'],['complete','Vollständig für diese Anfrage'],['partial','Teilweise für diese Anfrage']],'') +
     '<label class="check-field"><input type="checkbox" name="confirmed" required>Ich habe Umfang, Dateien, Angaben Dritter und das empfangende Konto geprüft.</label>' : '';
   modal(option,detailList([['Patientenakte',row.name],['Gewünschter Umfang',row.scope]]) + fileControls +
@@ -3557,7 +3561,7 @@ async function caseCopyActionForm(id,action) {
       area('response','Mitteilung für die anfragende Person','',!publish)),
   option,async form => {
     const ids = new Set(new FormData(form).getAll('file'));
-    const selections = files.filter(file => ids.has(file.id)).map(({id,version}) => ({id,version}));
+    const selections = files.filter(file => ids.has(selectionKey(file))).map(({id,version}) => ({id,version}));
     await api('/case-copies/' + id,'POST',{...serialize(form),version,action,files:selections,confirmed:form.elements.confirmed?.checked === true});
     success('Entscheidung zur Aktenkopie gespeichert.');
     await render();

@@ -96,6 +96,15 @@ function summary(db) {
     assert(!invalid,'Eine IP-Portalanfrage hat eine widersprüchliche Konto- oder Nachweiszuordnung.');
   }
   if (tables.has('case_copy_requests')) {
+    const copyPdfSources = [
+      {kind:'patientinfo',table:'patientinfo_handouts',key:'record',status:''},
+      {kind:'plan',table:'kva_documents',key:'estimate',status:" AND p.kind='estimate' AND json_extract(v.data,'$.type')='KVA' AND json_extract(v.data,'$.status')='Ausgestellt'"},
+      {kind:'letter',table:'correspondence_documents',key:'record',status:" AND json_extract(v.data,'$.status')='Ausgestellt'"},
+    ];
+    const copyPdfChecks = copyPdfSources.map(({kind,table,key,status}) => tables.has(table) ?
+      `WHEN '${kind}' THEN NOT EXISTS (SELECT 1 FROM ${table} p JOIN revisions v ON v.record=f.record AND v.version=f.version
+        WHERE p.${key}=f.record AND p.version=f.version AND p.digest=f.digest AND length(p.pdf)=f.size${status})` :
+      `WHEN '${kind}' THEN 1`).join('\n');
     const invalid = db.prepare(`SELECT e.request FROM case_copy_events e
       JOIN case_copy_requests q ON q.id=e.request LEFT JOIN accounts a ON a.id=e.recipient
       WHERE (e.version>1 AND NOT EXISTS (SELECT 1 FROM case_copy_events previous
@@ -110,6 +119,8 @@ function summary(db) {
         WHEN 'attachment' THEN length(a.content) IS NOT f.size
         WHEN 'scan' THEN s.patient IS NOT q.patient OR s.digest IS NOT f.digest OR length(s.content) IS NOT f.size
         WHEN 'radiograph' THEN d.patient IS NOT q.patient OR d.digest IS NOT f.digest OR length(d.content) IS NOT f.size
+        ${copyPdfChecks}
+        ELSE 1
       END
       UNION ALL SELECT r.request FROM case_copy_receipts r JOIN case_copy_events e
         ON e.request=r.request AND e.version=r.event WHERE e.action<>'publish' LIMIT 1`).get();
@@ -117,6 +128,14 @@ function summary(db) {
     for (const {content,digest} of db.prepare(`SELECT a.content,f.digest FROM case_copy_files f
       JOIN attachments a ON a.record=f.record WHERE f.kind='attachment' GROUP BY f.record,f.digest`).iterate()) {
       assert(createHash('sha256').update(content).digest('hex') === digest,'Ein PDF einer freigegebenen Aktenkopie ist beschädigt.');
+    }
+    for (const {kind,table,key} of copyPdfSources.filter(source => tables.has(source.table))) {
+      for (const {pdf,digest} of db.prepare(`SELECT p.pdf,f.digest FROM case_copy_files f JOIN ${table} p
+        ON p.${key}=f.record AND p.version=f.version ${kind === 'plan' ? "AND p.kind='estimate'" : ''}
+        WHERE f.kind=? GROUP BY f.record,f.version,f.digest`).iterate(kind)) {
+        assert(Buffer.from(pdf.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(pdf).digest('hex') === digest,
+          'Ein PDF einer freigegebenen Aktenkopie ist beschädigt.');
+      }
     }
   }
   if (tables.has('portal_delegate_grants')) {

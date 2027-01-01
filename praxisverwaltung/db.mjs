@@ -2,6 +2,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+const caseCopyFilesTable = `
+  CREATE TABLE IF NOT EXISTS case_copy_files (
+    request TEXT NOT NULL, event INTEGER NOT NULL, position INTEGER NOT NULL CHECK(position>0),
+    record TEXT NOT NULL, version INTEGER NOT NULL, title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('attachment','scan','radiograph','patientinfo','plan','letter')),
+    size INTEGER NOT NULL CHECK(size>0), digest TEXT NOT NULL CHECK(length(digest)=64),
+    PRIMARY KEY(request,event,position), UNIQUE(request,event,record,version),
+    FOREIGN KEY(request,event) REFERENCES case_copy_events(request,version),
+    FOREIGN KEY(record,version) REFERENCES revisions(record,version)
+  ) STRICT;
+`;
+
 const mailTables = `
   CREATE TABLE IF NOT EXISTS appointment_mail_preferences (
     account TEXT PRIMARY KEY REFERENCES accounts(id), address_hash TEXT, enabled_at INTEGER,
@@ -514,14 +526,7 @@ export function openDatabase(path) {
       CHECK((action='publish')=(recipient IS NOT NULL) AND (recipient IS NULL)=(coverage IS NULL)),
       PRIMARY KEY(request,version)
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS case_copy_files (
-      request TEXT NOT NULL, event INTEGER NOT NULL, position INTEGER NOT NULL CHECK(position>0),
-      record TEXT NOT NULL, version INTEGER NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('attachment','scan','radiograph')),
-      size INTEGER NOT NULL CHECK(size>0), digest TEXT NOT NULL CHECK(length(digest)=64),
-      PRIMARY KEY(request,event,position), UNIQUE(request,event,record),
-      FOREIGN KEY(request,event) REFERENCES case_copy_events(request,version),
-      FOREIGN KEY(record,version) REFERENCES revisions(record,version)
-    ) STRICT;
+    ${caseCopyFilesTable}
     CREATE TABLE IF NOT EXISTS case_copy_receipts (
       request TEXT NOT NULL, event INTEGER NOT NULL, recorded TEXT NOT NULL,
       PRIMARY KEY(request,event), FOREIGN KEY(request,event) REFERENCES case_copy_events(request,version)
@@ -777,6 +782,16 @@ export function openDatabase(path) {
       });
     } finally { db.exec('PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;'); }
   }
+  const caseCopySchema = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='case_copy_files'").get().sql;
+  if (!caseCopySchema.includes("'patientinfo'")) transaction(db,() => {
+    db.exec(`DROP TRIGGER IF EXISTS case_copy_files_no_update;
+      DROP TRIGGER IF EXISTS case_copy_files_no_delete;
+      ALTER TABLE case_copy_files RENAME TO old_case_copy_files;
+      ${caseCopyFilesTable}
+      INSERT INTO case_copy_files SELECT * FROM old_case_copy_files;
+      DROP TABLE old_case_copy_files;`);
+    if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Ungültige Aktenkopie nach Schemaänderung.');
+  });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
     'ebz_hkp_amendments','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',

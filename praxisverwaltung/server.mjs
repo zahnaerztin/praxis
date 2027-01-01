@@ -1775,10 +1775,23 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row,'Aktenkopie nicht gefunden.',404);
     return row;
   }
+  function caseCopyDocumentExists(kind,record,version) {
+    if (kind === 'patientinfo') return !!get('SELECT 1 FROM patientinfo_handouts WHERE record=? AND version=?',record,version);
+    if (kind === 'plan') return !!get(`SELECT 1 FROM kva_documents d JOIN revisions v ON v.record=d.estimate AND v.version=d.version
+      WHERE d.estimate=? AND d.version=? AND d.kind='estimate'
+      AND json_extract(v.data,'$.type')='KVA' AND json_extract(v.data,'$.status')='Ausgestellt'`,record,version);
+    if (kind === 'letter') return !!get(`SELECT 1 FROM correspondence_documents d JOIN revisions v ON v.record=d.record AND v.version=d.version
+      WHERE d.record=? AND d.version=? AND json_extract(v.data,'$.status')='Ausgestellt'`,record,version);
+    return false;
+  }
   function caseCopyAsset(item,patient) {
     const source = caseCopyFileTypes[item.kind];
     check(source,'Diese Datei kann nicht Teil einer Aktenkopie sein.');
     const filename = String(item.position).padStart(3,'0') + '.' + source.type;
+    if (source.versioned) {
+      const condition = item.kind === 'plan' ? "estimate=? AND version=? AND kind='estimate'" : 'record=? AND version=?';
+      return archiveFile(filename,item.title,item.record,source.table,'pdf',condition,[item.record,item.version],true,item.size);
+    }
     return archiveFile(filename,item.title,item.record,source.table,'content',
       source.crossCheck ? 'record=? AND patient=?' : 'record=?',
       source.crossCheck ? [item.record,patient] : [item.record],source.hasDigest,item.size);
@@ -1786,13 +1799,24 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function caseCopySelection(patient,references) {
     check(Array.isArray(references) && references.length > 0 && references.length <= 100,
       'Wählen Sie mindestens eine und höchstens 100 geprüfte Dateien.');
-    check(new Set(references.map(item => item?.id)).size === references.length,'Wählen Sie jede Datei einmal.');
+    check(new Set(references.map(item => item?.id + ':' + item?.version)).size === references.length,'Wählen Sie jede Datei einmal.');
     const files = references.map((item,index) => {
       const file = readRecord(field(item?.id,'Datei',36,true));
       check(file?.patient === patient && Object.hasOwn(caseCopyFileTypes,file.kind),'Eine Datei gehört nicht zu dieser Akte.',404);
-      check(file.version === item.version,'Eine Datei wurde seit der Sichtung geändert.',409);
-      const selected = {position:index + 1,record:file.id,version:file.version,title:file.data.title,kind:file.kind,size:file.data.size};
+      const source = caseCopyFileTypes[file.kind];
+      const revision = source.versioned && Number.isSafeInteger(item.version) && item.version > 0 ?
+        get('SELECT data FROM revisions WHERE record=? AND version=?',file.id,item.version) : null;
+      check(source.versioned ? revision : file.version === item.version,'Eine Datei wurde seit der Sichtung geändert.',409);
+      if (source.versioned) check(caseCopyDocumentExists(file.kind,file.id,item.version),'Dokumentfassung nicht gefunden.',404);
+      const data = revision ? JSON.parse(revision.data) : file.data;
+      const selected = {position:index + 1,record:file.id,version:item.version,title:data.title,kind:file.kind,
+        ...(source.versioned ? {} : {size:data.size})};
       const asset = caseCopyAsset(selected,patient);
+      if (source.versioned) {
+        const content = asset.read(0,asset.size);
+        check(content?.length === asset.size && Buffer.from(content.subarray(0,5)).toString() === '%PDF-' && sha(content) === asset.digest,
+          'Das archivierte PDF ist beschädigt.',503);
+      }
       return {...selected,size:asset.size,digest:asset.digest || sha(asset.read(0,asset.size))};
     });
     check(files.reduce((sum,file) => sum + file.size,0) <= 3500 * 1024 * 1024,
@@ -1828,6 +1852,42 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const available = !!get("SELECT 1 FROM accounts WHERE patient=? AND role='patient' AND active=1",row.patient);
     audit(account.id,'case.copy.read',row.id);
     return {...caseCopyHistory(row),available};
+  });
+  route('GET', /^\/api\/case-copies\/([0-9a-f-]+)\/files$/, clinicalRoles, ({account,match}) => {
+    const request = get('SELECT id,patient FROM case_copy_requests WHERE id=?',match[1]);
+    check(request,'Anfrage nicht gefunden.',404);
+    const uploaded = all(`SELECT id,version,kind,data,timestamp FROM current_records
+      WHERE patient=? AND kind IN ('attachment','scan','radiograph')`,request.patient).map(row =>
+      ({id:row.id,version:row.version,kind:row.kind,title:JSON.parse(row.data).title,timestamp:row.timestamp,url:'#record/' + row.id}));
+    const documents = all(`SELECT r.id,r.kind,v.version,v.data,v.timestamp FROM records r
+      JOIN revisions v ON v.record=r.id
+      WHERE r.patient=? AND (
+        (r.kind='patientinfo' AND EXISTS (SELECT 1 FROM patientinfo_handouts h WHERE h.record=r.id AND h.version=v.version)) OR
+        (r.kind='plan' AND json_extract(v.data,'$.type')='KVA' AND json_extract(v.data,'$.status')='Ausgestellt'
+          AND EXISTS (SELECT 1 FROM kva_documents k WHERE k.estimate=r.id AND k.version=v.version AND k.kind='estimate')) OR
+        (r.kind='letter' AND json_extract(v.data,'$.status')='Ausgestellt'
+          AND EXISTS (SELECT 1 FROM correspondence_documents d WHERE d.record=r.id AND d.version=v.version))
+      )`,request.patient).map(row => ({id:row.id,version:row.version,kind:row.kind,title:JSON.parse(row.data).title,
+        timestamp:row.timestamp,url:'/api/case-copies/' + request.id + '/files/' + row.id + '/' + row.version}));
+    audit(account.id,'case.copy.files',request.id);
+    return [...uploaded,...documents].sort((a,b) => b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id) || b.version-a.version)
+      .map(({timestamp,...item}) => item);
+  });
+  route('GET', /^\/api\/case-copies\/([0-9a-f-]+)\/files\/([0-9a-f-]+)\/(\d+)$/, clinicalRoles, ({res,account,match}) => {
+    const request = get('SELECT id,patient FROM case_copy_requests WHERE id=?',match[1]);
+    check(request,'Anfrage nicht gefunden.',404);
+    const file = readRecord(match[2]);
+    const version = Number(match[3]);
+    check(file?.patient === request.patient && caseCopyFileTypes[file.kind]?.versioned && Number.isSafeInteger(version) && version > 0 &&
+      caseCopyDocumentExists(file.kind,file.id,version),'Datei nicht gefunden.',404);
+    const asset = caseCopyAsset({record:file.id,version,kind:file.kind,title:file.data.title,position:1},request.patient);
+    const contents = asset.read(0,asset.size);
+    check(contents?.length === asset.size && Buffer.from(contents.subarray(0,5)).toString() === '%PDF-' && sha(contents) === asset.digest,
+      'Das archivierte PDF ist beschädigt.',503);
+    audit(account.id,'case.copy.file.read',request.id + ':' + file.id + ':' + version);
+    res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'inline; filename="Unterlage-Fassung-' + version + '.pdf"',
+      'Content-Length':contents.length});
+    res.end(contents);
   });
   route('POST', /^\/api\/case-copies\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -1869,7 +1929,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const download = event?.action === 'publish' && event.recipient === account.id;
       return {id,recorded,channel,scope,version:event?.version || 0,event:event?.action || '',
         response:['external','deny'].includes(event?.action) || download ? event.response : '',
-        ...(download ? {coverage:event.coverage,files:caseCopyFiles(id,event.version).map(({position,title,kind,size}) => ({position,title,kind,size})),
+        ...(download ? {coverage:event.coverage,files:caseCopyFiles(id,event.version).map(({position,title,kind,size,version}) =>
+          ({position,title,kind,size,version})),
           availableAt:event.recorded,receivedAt:event.receivedAt} : {})};
     });
   });
@@ -1910,7 +1971,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Aktenkopie nicht gefunden.',404);
       const files = caseCopyFiles(row.id,current.version).map(item => {
         const {record,read,...asset} = caseCopyAsset(item,row.patient);
-        return {...asset,digest:item.digest,read:(offset,length) => {
+        const label = caseCopyFileTypes[item.kind].versioned ? asset.label + ' · Fassung ' + item.version : asset.label;
+        return {...asset,label,digest:item.digest,read:(offset,length) => {
           check(currentCopyEvent(row.id)?.version === current.version,'Die Freigabe wurde aufgehoben.',409);
           return read(offset,length);
         }};

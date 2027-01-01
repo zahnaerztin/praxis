@@ -2456,7 +2456,6 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(Array.isArray(input.teeth) && input.teeth.length > 0 && input.teeth.length <= toothPositions.length,
       'Erfassen Sie mindestens einen Zahn und höchstens einen Befund je Zahnposition.');
     const date = day(input.date,'Befunddatum');
-    validateToothDate(date,match[1]);
     const entries = input.teeth.map(entry => {
       check(entry && typeof entry === 'object' && entry.toothStatus,'Wählen Sie für jeden erfassten Zahn einen Zustand.');
       return {...validateRecord('tooth',{...entry,date}),examId};
@@ -2471,6 +2470,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Diese Erfassung wurde bereits mit anderen Angaben gespeichert. Öffnen Sie den Befund zur Berichtigung.',409);
         return {examId,records:stored.map(row => row.id)};
       }
+      validateToothDate(date,patient.id);
       const records = entries.map(data => saveRecord('tooth',patient.id,data,account.id).id);
       audit(account.id,'odontogram.record',patient.id);
       return {examId,records};

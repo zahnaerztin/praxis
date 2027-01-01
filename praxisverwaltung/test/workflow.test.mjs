@@ -2717,6 +2717,10 @@ test('odontograms record mixed dentition atomically and preserve dated surface f
   const savedHistory = (await req('records/' + note.id + '/history',{cookie:admin})).data;
   assert.equal(savedHistory.at(-1).data.treatmentTargets.length,2);
   assert.equal((await req(planNotes,{cookie:admin})).data[0].targets[0].measure,'Berichtigte fiktive Versorgung');
+  await req('patients/' + first.id,{cookie:admin,method:'PUT',body:{...first.details,version:first.version,birth:'2025-11-03'}});
+  assert.deepEqual((await req(path,{cookie:admin,body:exam})).data,result);
+  await req(path,{cookie:admin,body:{...exam,examId:randomUUID()},status:400});
+  assert.deepEqual((await req('records/' + id + '/history',{cookie:admin})).data,history);
 });
 
 test('payment followups freeze open balances, check access and preserve delivery and archival PDFs',async t => {

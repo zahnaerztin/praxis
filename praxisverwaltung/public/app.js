@@ -9469,6 +9469,65 @@ function migrationPeriodFilter(from,to) {
     input('from','Zeitraum von',from,'date',true) + input('to','Zeitraum bis',to,'date',true)) +
     '<div class="actions"><button class="btn primary" type="submit">Zeitraum anzeigen</button></div></form>';
 }
+function swsPreviewPanel() {
+  return panel('Systemwechseldatei vorprüfen','<div class="panel-copy" id="sws-preview">' +
+    '<p>Wählen Sie eine Datei SWS-KART.nnn aus dem Exportordner SWSEXP. Die Vorprüfung zeigt die vorhandenen Satzarten ' +
+    'und vergleicht ihre Anzahl mit den Angaben im Export. Die Datei darf höchstens 16 MiB groß sein und bleibt in diesem Browser.</p>' +
+    '<form><label>Systemwechseldatei<input type="file" required></label>' +
+    '<div class="actions"><button class="btn" type="submit">Datei vorprüfen</button></div></form>' +
+    '<p role="alert" data-sws-error hidden></p><div data-sws-result aria-live="polite"></div>' +
+    '<p>Für die vollständige Übernahme müssen die Inhalte und die zugehörigen EBZ- und Fremdlabordateien separat geprüft werden. ' +
+    '<a class="text-link" href="https://www.ina.gematik.de/detailansicht/standard/spezifikation-der-systemwechselschnittstelle-10199" ' +
+    'target="_blank" rel="noopener noreferrer">SWS-Spezifikation öffnen</a></p></div>');
+}
+function setupSwsPreview(screen) {
+  const form = screen.querySelector('form');
+  const fileInput = form.querySelector('input');
+  const submit = form.querySelector('button');
+  const error = screen.querySelector('[data-sws-error]');
+  const result = screen.querySelector('[data-sws-result]');
+  fileInput.addEventListener('change',() => {
+    result.replaceChildren();
+    error.hidden = true;
+  });
+  form.addEventListener('submit',async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    const file = fileInput.files[0];
+    if (!file || submit.disabled) return;
+    submit.disabled = true;
+    fileInput.disabled = true;
+    error.hidden = true;
+    result.textContent = 'Datei wird vorgeprüft …';
+    try {
+      const {inspectSwsSource,swsPreviewMaxBytes} = await import('./sws-preview.mjs');
+      if (file.size > swsPreviewMaxBytes) throw new Error('Die Datei darf höchstens 16 MiB groß sein.');
+      let bytes;
+      try { bytes = new Uint8Array(await file.arrayBuffer()); }
+      catch { throw new Error('Die Datei konnte nicht gelesen werden. Wählen Sie sie erneut aus.'); }
+      if (!screen.isConnected) return;
+      const {version,encoding,exportDate,stamp,counts,warnings} = inspectSwsSource(bytes,file.name);
+      const rows = counts.map(({code,label,observed,declared}) => [
+        esc(code),esc(label),esc(observed),declared == null ? '–' : esc(declared) +
+          (declared !== observed ? ' ' + status('Abweichung') : ''),
+      ]);
+      const findings = warnings.length ? '<h4>Prüfhinweise</h4><ul>' +
+        warnings.map(warning => '<li>' + esc(warning) + '</li>').join('') + '</ul>' :
+        '<p>Bei den geprüften Merkmalen wurden keine Auffälligkeiten gefunden.</p>';
+      result.innerHTML = '<h3>Ergebnis der Vorprüfung</h3>' + detailList([
+        ['Schnittstellenversion',version],['Zeichensatz',encoding],['Exportdatum',displayDate(exportDate)],['Stempelnummer',String(stamp)],
+      ]) + findings + table(['Satzart','Inhalt','Gezählt','Laut Export'],rows,'Keine Satzarten gefunden.','Satzarten der Systemwechseldatei');
+    } catch (problem) {
+      if (!screen.isConnected) return;
+      result.replaceChildren();
+      error.textContent = problem.message || 'Die Datei konnte nicht vorgeprüft werden.';
+      error.hidden = false;
+    } finally {
+      fileInput.disabled = false;
+      submit.disabled = false;
+    }
+  });
+}
 async function migrationReviewPage(from,to,page) {
   const query = new URLSearchParams();
   if (from) query.set('from',from);
@@ -9480,7 +9539,7 @@ async function migrationReviewPage(from,to,page) {
   try {
     preview = await api('/migration' + (query.size ? '?' + query : ''));
   } catch (problem) {
-    return heading + panel('Zeitraum',migrationPeriodFilter(from,to) +
+    return heading + swsPreviewPanel() + panel('Zeitraum',migrationPeriodFilter(from,to) +
       '<p class="panel-copy" role="alert">' + esc(problem.message || 'Die Übernahmen konnten nicht geladen werden.') + '</p>');
   }
   const {period,actual,fingerprint,events,eventCount,reviews,reviewPage,reviewPages} = preview;
@@ -9516,7 +9575,7 @@ async function migrationReviewPage(from,to,page) {
     '<p data-migration-comparison aria-live="polite"></p>' +
     '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe den Zeitraum, die Summen und den Nachweis geprüft.</label>' +
     '<p role="alert" data-migration-error hidden></p><div class="actions"><button class="btn primary" type="submit">Abgleich speichern</button></div></form>';
-  return heading + panel('Zeitraum',migrationPeriodFilter(period.from,period.to)) +
+  return heading + swsPreviewPanel() + panel('Zeitraum',migrationPeriodFilter(period.from,period.to)) +
     panel('Übernommene Bestände',totals) + panel('Abgleich mit dem Altsystem',compare) +
     panel('Übernahmen im Zeitraum','<p class="panel-copy">' + esc(eventCount) + ' Vorgänge im Zeitraum. Angezeigt werden höchstens 100.</p>' +
       table(['Zeitpunkt','Art','Restbetrag',''],entries,'In diesem Zeitraum wurden keine Übernahmen erfasst.','Übernahmen')) +
@@ -10520,6 +10579,8 @@ async function render() {
       if (importer) setupPatientImport(importer);
       const migration = root.querySelector('#migration-review-form');
       if (migration) setupMigrationReview(migration);
+      const swsPreview = root.querySelector('#sws-preview');
+      if (swsPreview) setupSwsPreview(swsPreview);
       const chart = root.querySelector('[data-workspace-tooth]');
       if (chart) refreshToothWorkspace(chart);
     }

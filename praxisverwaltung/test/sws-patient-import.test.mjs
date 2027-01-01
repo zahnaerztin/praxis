@@ -18,13 +18,16 @@ const source = ({billing='987654321',first='Adele',last='Mustermann',id='1'}={})
 ].join('\n'),'latin1');
 
 test('SWS-Stammdaten bewahren Umlaute in den vier dokumentierten Zeichensätzen',() => {
-  const encodings = [['ANSI',0xfc],['ASCII',0x7c],['C437',0x81],['C850',0x81]];
+  const encodings = [['ANSI',0xfc],['ASCII',0x7d],['C437',0x81],['C850',0x81]];
   for (const [encoding,umlaut] of encodings) {
     const file = Buffer.from(source({last:'M~ller'}).toString('latin1')
       .replace('X000 ANSI','X000 ' + encoding).replace('~',String.fromCharCode(umlaut)),'latin1');
     const {rows:[row]} = parseSwsPatients(file,'SWS-KART.001','987654321');
     assert.equal(row.input.last,'Müller',encoding);
   }
+  const din = String.fromCharCode(0x5b,0x5c,0x5c,0x5d,0x7b,0x7c,0x7d,0x7e,0x40,0x23);
+  const file = Buffer.from(source({last:din}).toString('latin1').replace('X000 ANSI','X000 ASCII'),'latin1');
+  assert.equal(parseSwsPatients(file,'SWS-KART.001','987654321').rows[0].input.last,'ÄÖÜäöüß§#');
 });
 
 test('SWS-Stammdaten melden abweichende Bestandszahlen und halten unvollständig abbildbare Adressen zurück',() => {
@@ -113,6 +116,7 @@ test('SWS-Stammdaten werden nach Prüfung und ausdrücklicher Auswahl sicher imp
   assert.equal(patients.length,beforePatients.length + 1);
   await commit(body,admin,409);
   assert.equal((await preview()).result.rows[0].state,'duplicate');
+  await request('migration/sws-settings',{cookie:admin,method:'PUT',body:{...settings,sourceLabel:'Umbenanntes Altsystem'}});
   const corrected = source({first:'Adela',id:'0001'});
   const duplicate = (await preview(corrected)).result.rows[0];
   assert.equal(duplicate.state,'duplicate');

@@ -2359,11 +2359,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const settings = swsSettings();
     check(settings.billingNumber && settings.sourceLabel,'Hinterlegen Sie zuerst die Daten für den Praxiswechsel.',409);
     const {stamp,rows:sourceRows} = parseSwsPatients(bytes,name,settings.billingNumber);
-    const label = settings.sourceLabel.normalize('NFKC').toLocaleLowerCase('de-DE');
     const imported = new Map();
     const entries = sourceRows.map(entry => {
       if (!entry.sourceId) return entry;
-      const source = sha(JSON.stringify([settings.billingNumber,label,stamp,entry.sourceId]));
+      const source = sha(JSON.stringify([settings.billingNumber,stamp,entry.sourceId]));
       const prior = get(`SELECT p.id,p.number FROM sws_patient_imports s
         JOIN patients p ON p.id=s.patient WHERE s.source=?`,source);
       if (prior) imported.set(entry.line,prior);

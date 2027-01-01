@@ -5,14 +5,15 @@ import { check } from './domain.mjs';
 const cp850 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u00ad±‗¾¶§÷¸°¨·¹³²■ ';
 const cp437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
 const ansiDecoder = new TextDecoder('windows-1252');
+// DIN 66003 DRV, GKV-Anlage 15, Abschnitt 3.3.
+const din66003 = {0x40:'§',0x5b:'Ä',0x5c:'Ö',0x5d:'Ü',0x7b:'ä',0x7c:'ö',0x7d:'ü',0x7e:'ß'};
 
 function decode(raw, encoding) {
-  const german = {35:'§',64:'Ä',91:'Ö',92:'Ü',93:'ä',123:'ö',124:'ü',125:'ß'};
   let text = '';
   if (encoding === 'ANSI') text = ansiDecoder.decode(raw);
   else for (const b of raw) {
     check(encoding !== 'ASCII' || b < 128, 'Die Datei enthält für den angegebenen Zeichensatz ungültige Zeichen.');
-    text += encoding === 'ASCII' ? (german[b] ?? String.fromCharCode(b)) : b < 128 ? String.fromCharCode(b) : (encoding === 'C850' ? cp850 : cp437)[b-128];
+    text += encoding === 'ASCII' ? (din66003[b] ?? String.fromCharCode(b)) : b < 128 ? String.fromCharCode(b) : (encoding === 'C850' ? cp850 : cp437)[b-128];
   }
   check(!/[\u0000-\u001f\u007f-\u009f\ufffd]/u.test(text), 'Die Datei enthält unzulässige Steuerzeichen.');
   return text;
@@ -79,7 +80,7 @@ export function parseSwsPatients(bytes, name, billingNumber) {
     check(encoding || code==='X000', 'Der SWS-Zeichensatz muss am Dateianfang stehen.');
     const parameter=code==='X001' || code==='X002';
     // Split on byte values before decoding: in DIN 66003, for example,
-    // the default escape byte also represents the letter Ü in data.
+    // the default escape byte also represents the letter Ö in data.
     if (encoding) decode(raw.subarray(4),encoding);
     if (code[0]!=='S' && !unique.has(code)) {
       if (code[0]!=='X') current=null;

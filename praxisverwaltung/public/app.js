@@ -9720,7 +9720,7 @@ async function swsPatientsPage() {
   return '<a class="text-link back" href="#migration-review">‹ Datenübernahme</a>' +
     pageHead('SWS-Patientenstammdaten übernehmen','Prüfen Sie die Stammdaten und wählen Sie jede zu übernehmende Person einzeln aus.') +
     panel('Einstellungen der Praxisleitung','<div class="panel-copy" id="sws-settings">' +
-      '<p>Geben Sie die KZV-Abrechnungsnummer Ihrer Praxis ein. Verwenden Sie für jede Nachlieferung aus demselben Altsystem dieselbe Herkunftsbezeichnung.</p>' +
+      '<p>Geben Sie die KZV-Abrechnungsnummer Ihrer Praxis und eine Bezeichnung für das Altsystem ein.</p>' +
       '<form>' + grid(input('billingNumber','Ziel-Abrechnungsnummer',settings.billingNumber || '', 'text',true) +
         input('sourceLabel','Herkunftsbezeichnung',settings.sourceLabel || '', 'text',true)) +
       '<div class="actions"><button class="btn" type="submit">Einstellungen speichern</button></div></form>' +

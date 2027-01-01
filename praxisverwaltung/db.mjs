@@ -209,6 +209,18 @@ export function openDatabase(path) {
       BEGIN SELECT RAISE(ABORT,'SWS EBZ evidence is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS sws_prosthetic_ebz_no_delete BEFORE DELETE ON sws_prosthetic_ebz_files
       BEGIN SELECT RAISE(ABORT,'SWS EBZ evidence is append-only'); END;
+    CREATE TABLE IF NOT EXISTS sws_kfo_ebz_files (
+      batch TEXT NOT NULL REFERENCES records(id), line INTEGER NOT NULL CHECK(line > 0),
+      order_number TEXT NOT NULL, type TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('test','production')),
+      filename TEXT NOT NULL, xml BLOB NOT NULL CHECK(length(xml) BETWEEN 1 AND 262144), digest TEXT NOT NULL,
+      uploaded TEXT NOT NULL, author TEXT NOT NULL REFERENCES accounts(id), PRIMARY KEY(batch,line)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS sws_kfo_ebz_order ON sws_kfo_ebz_files(order_number);
+    CREATE INDEX IF NOT EXISTS sws_kfo_ebz_uploaded ON sws_kfo_ebz_files(uploaded,batch,line);
+    CREATE TRIGGER IF NOT EXISTS sws_kfo_ebz_no_update BEFORE UPDATE ON sws_kfo_ebz_files
+      BEGIN SELECT RAISE(ABORT,'SWS EBZ evidence is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS sws_kfo_ebz_no_delete BEFORE DELETE ON sws_kfo_ebz_files
+      BEGIN SELECT RAISE(ABORT,'SWS EBZ evidence is append-only'); END;
     CREATE TABLE IF NOT EXISTS sws_lab_files (
       patient TEXT NOT NULL REFERENCES patients(id), order_number TEXT NOT NULL,
       batch TEXT NOT NULL REFERENCES records(id), line INTEGER NOT NULL CHECK(line > 0),

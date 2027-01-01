@@ -50,3 +50,8 @@ export function swsParEbzReference({recordType,fields}) {
 export function swsProstheticEbzReference({recordType,fields}) {
   return recordType === 'Z100' ? swsEbzReference(fields,/^(?:0\d{12}|(?:21|26)\d{11})ZE[A-Za-z0-9]{15}$/) : undefined;
 }
+
+export function swsKfoEbzReference({recordType,fields}) {
+  if (recordType !== 'F100' || fields[2] === '2') return undefined;
+  return swsEbzReference(fields,/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/);
+}

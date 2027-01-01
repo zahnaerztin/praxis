@@ -13,8 +13,8 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
-import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz} from './ebz-reply.mjs';
-import {swsParEbzReference,swsProstheticEbzReference} from './sws-par.mjs';
+import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz,readSwsKfoEbz} from './ebz-reply.mjs';
+import {swsParEbzReference,swsProstheticEbzReference,swsKfoEbzReference} from './sws-par.mjs';
 import {readSwsLabIdentity,swsLabReference} from './sws-labor.mjs';
 import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
 import {verifySwsMigrationArchive} from './sws-migration-review.mjs';
@@ -115,17 +115,18 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
       if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
         const {archive,expectedArchive} = report;
-        const includesKfo = report.format === 'praxiszimmer.migration.review.v6';
+        const includesKfoEbz = report.format === 'praxiszimmer.migration.review.v7';
+        const includesKfo = includesKfoEbz || report.format === 'praxiszimmer.migration.review.v6';
         const includesZeEbzFiles = includesKfo || report.format === 'praxiszimmer.migration.review.v5';
         const includesProsthetic = includesZeEbzFiles || report.format === 'praxiszimmer.migration.review.v4';
         const includesLabFiles = includesProsthetic || report.format === 'praxiszimmer.migration.review.v3';
         const archiveKeys = ['batches','ebzFiles','receivables','totals',...(includesLabFiles ? ['labFiles'] : []),
-          ...(includesZeEbzFiles ? ['zeEbzFiles'] : [])];
+          ...(includesZeEbzFiles ? ['zeEbzFiles'] : []),...(includesKfoEbz ? ['kfoEbzFiles'] : [])];
         const totalKeys = ['batches','services','findings','psi','par','invoiceRows','ebzFiles','linkedReceivables','linkedOpening',
           ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),...(includesZeEbzFiles ? ['zeEbzFiles'] : []),
-          ...(includesKfo ? ['kfoPlans','kfoDetails'] : [])];
+          ...(includesKfo ? ['kfoPlans','kfoDetails'] : []),...(includesKfoEbz ? ['kfoEbzFiles'] : [])];
         const compareKeys = ['invoiceRows','ebzFiles',...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),
-          ...(includesZeEbzFiles ? ['zeEbzFiles'] : []),...(includesKfo ? ['kfoPlans'] : [])];
+          ...(includesZeEbzFiles ? ['zeEbzFiles'] : []),...(includesKfo ? ['kfoPlans'] : []),...(includesKfoEbz ? ['kfoEbzFiles'] : [])];
         assert((includesLabFiles || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
           !Array.isArray(archive) && Object.keys(archive).length === archiveKeys.length &&
           archiveKeys.every(key => Object.hasOwn(archive,key)) && archive.totals && typeof archive.totals === 'object' &&
@@ -327,6 +328,46 @@ function summary(db) {
         evidence.orderNumber === file.order_number && evidence.type === file.type && evidence.mode === file.mode &&
         reference.fileType === evidence.fileType && audits.length === 1 && audits[0].timestamp === file.uploaded,invalid);
       if (!evidence.patient) assert(outgoing.get(file.batch,plan.line,plan.prostheticRecords.at(-1).line,
+        file.order_number,file.mode,file.uploaded),invalid);
+    }
+  }
+  const kfoEbzImports = db.prepare("SELECT count(*) AS total FROM audits WHERE action='sws.kfo.ebz.import'").get().total;
+  assert(tables.has('sws_kfo_ebz_files') || kfoEbzImports === 0,'In der Sicherung fehlt das Archiv der KFO-EBZ-Originale.');
+  if (tables.has('sws_kfo_ebz_files')) {
+    const invalid = 'Ein historisches EBZ-Original stimmt nicht mit seiner KFO-Quellzeile überein.';
+    const duplicate = db.prepare(`SELECT f.order_number,f.mode FROM sws_kfo_ebz_files f JOIN records r ON r.id=f.batch
+      GROUP BY f.order_number,f.mode HAVING count(DISTINCT r.patient)>1 LIMIT 1`).get();
+    assert(!duplicate,invalid);
+    const outgoing = db.prepare(`SELECT 1 FROM sws_kfo_ebz_files
+      WHERE batch=? AND line>? AND line<=? AND order_number=? AND mode=? AND uploaded<=?
+      AND type IN ('KFO','MIT') LIMIT 1`);
+    const audit = db.prepare("SELECT timestamp FROM audits WHERE action='sws.kfo.ebz.import' AND target=? AND actor=?");
+    assert(kfoEbzImports === db.prepare('SELECT count(*) AS total FROM sws_kfo_ebz_files').get().total,invalid);
+    const sources = db.prepare(`SELECT r.kind,r.patient,v.data FROM records r
+      JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.id=?`);
+    let activeBatch,source;
+    for (const file of db.prepare('SELECT * FROM sws_kfo_ebz_files ORDER BY batch,line').iterate()) {
+      if (activeBatch !== file.batch) {
+        activeBatch = file.batch;
+        const row = sources.get(file.batch);
+        assert(row?.kind === 'swshistory' && typeof row.patient === 'string' && row.patient,invalid);
+        let history;
+        try { history = JSON.parse(row.data); } catch { throw new Error(invalid); }
+        source = new Map(history.events.filter(event => event.recordType === 'F002').flatMap(plan =>
+          plan.kfoRecords.filter(row => row.recordType === 'F100').map(row => [row.line,{plan,reference:swsKfoEbzReference(row)}])));
+      }
+      assert(Number.isSafeInteger(file.line) && file.line > 0 && typeof file.uploaded === 'string' &&
+        Number.isFinite(Date.parse(file.uploaded)) && new Date(file.uploaded).toISOString() === file.uploaded &&
+        typeof file.digest === 'string' && /^[a-f0-9]{64}$/.test(file.digest) && file.xml &&
+        file.xml.length > 0 && file.xml.length <= 262144 && createHash('sha256').update(file.xml).digest('hex') === file.digest,invalid);
+      const {plan,reference} = source.get(file.line) || {};
+      let evidence;
+      try { evidence = readSwsKfoEbz(file.xml); } catch { throw new Error(invalid); }
+      const audits = audit.all(file.batch + ':' + file.line + ':' + file.digest,file.author);
+      assert(reference && reference.name === file.filename && reference.orderNumber === file.order_number &&
+        evidence.orderNumber === file.order_number && evidence.type === file.type && evidence.mode === file.mode &&
+        reference.fileType === evidence.fileType && audits.length === 1 && audits[0].timestamp === file.uploaded,invalid);
+      if (!evidence.patient) assert(outgoing.get(file.batch,plan.line,plan.kfoRecords.at(-1).line,
         file.order_number,file.mode,file.uploaded),invalid);
     }
   }

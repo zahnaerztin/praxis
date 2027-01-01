@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readEbzTestReply,readSwsProstheticEbz} from '../ebz-reply.mjs';
+import {readEbzTestReply,readSwsKfoEbz,readSwsProstheticEbz} from '../ebz-reply.mjs';
 
 // Künstliche Identitäten. Die Daten prüfen die Archivzuordnung der XML-Hülle.
 const versions = [
@@ -65,6 +65,23 @@ test('historische Schemata bleiben vom aktiven EBZ-Testantwortleser getrennt',()
     for (const type of ['ANW','FEH']) assert.throws(() => readEbzTestReply(fixture(version,type,{mode:'TEBZ0'})));
   }
   assert.throws(() => readEbzTestReply(fixture(versions.at(-1),'ANW',{mode:'EEBZ0'})),/Testdaten/);
+});
+
+test('historische KFO-Dateien behalten die EBZ-Version und unterscheiden Folgeanträge von Änderungsanträgen',() => {
+  const kfoFixture = (version,type,options) => Buffer.from(fixture(version,type,options).toString('utf8')
+    .replaceAll('ZER','KFO').replaceAll('zer:','kfo:').replaceAll('xmlns:zer=','xmlns:kfo=')
+    .replaceAll('2612ZE','2612KF'));
+  for (const version of versions) {
+    for (const type of ['ZER','MIT','ANW','FEH']) {
+      const bytes = kfoFixture(version,type);
+      const result = readSwsKfoEbz(bytes);
+      assert.equal(result.procedure,'KF');
+      assert.equal(result.type,type === 'ZER' ? 'KFO' : type);
+      assert.equal(result.fileType,{ZER:'1',MIT:'3',ANW:'4',FEH:'5'}[type]);
+      assert.throws(() => readSwsProstheticEbz(bytes));
+    }
+    assert.throws(() => readSwsKfoEbz(kfoFixture(version,'ZER',{processing:'21'})),/Verarbeitungskennzeichen/);
+  }
 });
 
 test('ZE-Archiv lehnt widersprüchliche Schema-, Patienten- und Praxisangaben ab',() => {

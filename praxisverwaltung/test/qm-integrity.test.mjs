@@ -60,4 +60,19 @@ test('QM release history keeps acknowledgements and measures require a documente
   await request(measurePath,{...action,status:'Archiviert',version:2},400,'PUT');
   const archived = await request(measurePath,{...action,status:'Archiviert',evidence:'Wirkung geprüft',version:2},200,'PUT');
   assert.equal(archived.data.evidence,'Wirkung geprüft');
+
+  const goal = {...action,title:'Freigaben nachverfolgen',category:'Qualitätsziel',
+    goal:{metric:'Kenntnisnahmen pro Freigabe',source:'QM-Handbuch',baseline:'7 von 10',target:'10 von 10'}};
+  await request('records/qm',{...goal,date:''},400);
+  const target = await request('records/qm',goal);
+  assert.equal(await hasTask(target.id),true);
+  const targetPath = 'records/' + target.id;
+  const measured = {...goal,version:target.version,goal:{...goal.goal,actual:'9 von 10',assessed:today}};
+  await request(targetPath,{...measured,goal:{...measured.goal,assessed:tomorrow}},400,'PUT');
+  await request(targetPath,{...measured,status:'Erledigt'},400,'PUT');
+  await request(targetPath,{...measured,status:'Archiviert',evidence:'Ziel teilweise erreicht.'},409,'PUT');
+  const assessed = await request(targetPath,{...measured,status:'Erledigt',evidence:'Ziel teilweise erreicht.'},200,'PUT');
+  assert.equal(assessed.data.goal.actual,'9 von 10');
+  assert.equal(await hasTask(target.id),false);
+  assert.equal((await request('qm/' + target.id)).row.data.goal.assessed,today);
 });

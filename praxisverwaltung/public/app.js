@@ -6666,6 +6666,8 @@ async function recordForm(kind,id,patientId,extra) {
       if (kind === 'qm' && value.category === 'Gesprächsvorlage') {
         value.guidance = Object.fromEntries(conversationFields.map(([key]) => [key,value['guide_' + key]]));
       }
+      if (kind === 'qm' && value.category === 'Qualitätsziel')
+        value.goal = Object.fromEntries(qmGoalFields.map(([key]) => [key,value['goal_' + key]]));
       if (kind === 'consent' && !row && value.conversationChoice) {
         const [id,version] = value.conversationChoice.split(':');
         value.conversationTemplate = {id,version:Number(version)};
@@ -6752,17 +6754,31 @@ async function recordForm(kind,id,patientId,extra) {
   if (kind === 'qm') {
     const form = dialog.querySelector('form');
     const sync = () => {
-      const controlled = qmDocumentCategories.includes(form.elements.category.value);
-      setFormGroup(form.querySelector('[data-qm-language]'),['Aufklärungsvorlage','Gesprächsvorlage'].includes(form.elements.category.value));
-      setFormGroup(form.querySelector('[data-qm-guidance]'),form.elements.category.value === 'Gesprächsvorlage');
+      const {category,status,date,evidence,goal_actual:actual,goal_assessed:assessed} = form.elements;
+      const controlled = qmDocumentCategories.includes(category.value);
+      const goal = category.value === 'Qualitätsziel';
+      const measure = category.value === 'Maßnahme';
+      setFormGroup(form.querySelector('[data-qm-language]'),['Aufklärungsvorlage','Gesprächsvorlage'].includes(category.value));
+      setFormGroup(form.querySelector('[data-qm-guidance]'),category.value === 'Gesprächsvorlage');
       setFormGroup(form.querySelector('[data-qm-doc]'),controlled);
       setFormGroup(form.querySelector('[data-qm-case]'),!controlled);
-      for (const option of form.elements.status.options) option.disabled = controlled && ['Erledigt','Archiviert'].includes(option.value);
-      if (form.elements.status.selectedOptions[0]?.disabled) form.elements.status.value = 'Entwurf';
-      form.elements.evidence.required = !controlled && form.elements.category.value === 'Maßnahme' && form.elements.status.value === 'Erledigt';
+      setFormGroup(form.querySelector('[data-qm-goal]'),goal);
+      for (const option of status.options) {
+        option.disabled = (option.value === 'Erledigt' && controlled) ||
+          (option.value === 'Archiviert' && (controlled || !row || ((goal || measure) && d.status !== 'Erledigt')));
+      }
+      if (status.selectedOptions[0]?.disabled) status.value = 'Entwurf';
+      const closing = ['Erledigt','Archiviert'].includes(status.value);
+      date.required = goal;
+      date.closest('label').firstChild.textContent = controlled ? 'Erste Prüfung' : goal ? 'Prüftermin' : 'Fälligkeit';
+      evidence.required = (goal || measure) && closing;
+      actual.required = goal && (closing || Boolean(assessed.value));
+      assessed.required = goal && (closing || Boolean(actual.value.trim()));
+      assessed.max = state.today;
     };
     sync();
     form.addEventListener('change',sync);
+    form.elements.goal_actual.addEventListener('input',sync);
   }
 }
 function setupConversationGuidance(form,templates) {

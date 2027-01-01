@@ -30,7 +30,8 @@ test('clinical review retains anamnesis revision and rejects dates before birth'
   const anamnesis = await req('anamnesis/staff',form);
   const path = 'patients/' + patient.id + '/health-profile';
   const source = {kind:'Patientengespräch',reference:'Fiktive Auskunft'};
-  const review = await req(path,{version:0,action:'review',category:'medication',outcome:'Keine bekannt',source,reason:'Abgleich'});
+  const review = await req(path,{version:0,action:'review',category:'medication',outcome:'Keine bekannt',source,
+    reviewView:{patient:patient.id,anamnesis:{id:anamnesis.id,version:anamnesis.version}},reason:'Abgleich'});
   assert.deepEqual(review.data.reviews.medication.anamnesis,{id:anamnesis.id,version:anamnesis.version});
   const corrected = await req('anamnesis/' + anamnesis.id + '/action',{
     ...form,action:'correct',version:anamnesis.version,correction:'Fiktive Berichtigung'});

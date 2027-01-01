@@ -1491,6 +1491,7 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
     return result;
   };
   await req(path(own.id),{cookie:office,form:form(ascii),status:403});
+  await req(path(own.id),{cookie:admin,form:form(ascii,{...base,date:'1988-08-11'}),status:400});
   await req(path(other.id),{cookie:admin,form:form(ascii),status:400});
   await req(path(own.id),{cookie:admin,form:form(ascii,base,'not-a-scan.pdf'),status:400});
   await req(path(own.id),{cookie:admin,form:form(ascii.subarray(0,ascii.length-22)),status:422});
@@ -1510,6 +1511,8 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   await req('scans/' + first.row.id + '/file',{cookie:patient,status:403});
   await req('scans/' + first.row.id + '/file',{cookie:office,status:403});
   assert.deepEqual((await req('scans/' + second.row.id + '/file',{cookie:admin})).data,binary);
+  await req('scans/' + first.row.id,{cookie:admin,method:'PUT',status:400,
+    body:{...base,date:'1988-08-11',version:first.row.version,correction:'Ungültiges Aufnahmedatum'}});
   const corrected = (await req('scans/' + first.row.id,{cookie:admin,method:'PUT',
     body:{...base,region:'Unterkiefer',version:first.row.version,correction:'Fiktive Korrektur des Aufnahmebereichs'}})).data;
   assert.equal(corrected.data.region,'Unterkiefer');
@@ -1520,7 +1523,6 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   const multiChunkPdf = Buffer.from('%PDF-1.4\n' + '% Fiktiver PDF-Inhalt\n'.repeat(60_000) + '%%EOF\n');
   const attachment = (await req('records/attachment',{cookie:admin,body:{patient:own.id,title:'Fiktive Unterlage',
     filename:'Unterlage.pdf',content:multiChunkPdf.toString('base64')}})).data;
-  await req(path(own.id),{cookie:admin,form:form(ascii,{...base,date:'1988-08-11'}),status:400});
   const archivePath = 'patients/' + own.id + '/archive';
   await req(archivePath,{status:401});
   await req(archivePath,{cookie:patient,status:403});
@@ -1540,8 +1542,6 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   assert.deepEqual(Buffer.from(archive['PDF/' + attachment.id + '.pdf']),multiChunkPdf);
   assert.equal(index.files.length,Object.keys(archive).length-1);
   for (const file of index.files) {
-  await req('scans/' + first.row.id,{cookie:admin,method:'PUT',status:400,
-    body:{...base,date:'1988-08-11',version:first.row.version,correction:'Ungültiges Aufnahmedatum'}});
     assert.equal(file.size,archive[file.path].length);
     assert.equal(file.sha256,createHash('sha256').update(archive[file.path]).digest('hex'));
   }
@@ -2893,6 +2893,7 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   await req(path(first),{cookie:admin,form:form(fixtureDicom({birth:'19920101'})),status:409});
   await req(path(other),{cookie:admin,form:form(original),status:400});
   await req(path(first),{cookie:admin,form:form(original,{date:'2025-01-04'}),status:400});
+  await req(path(first),{cookie:admin,form:form(original,{date:'1990-01-04',dateReason:'Fiktiver Grund'}),status:400});
   const saved = (await req(path(first),{cookie:admin,form:form(original)})).data.row;
   assert.equal(saved.data.context.version,note.version);
   assert.equal(saved.data.dicom.preview,true);
@@ -2904,6 +2905,9 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   await req(file,{cookie:portal,status:403});
   await req(file,{cookie:office,status:403});
   assert.deepEqual((await req(file,{cookie:admin})).data,original);
+  await req('radiographs/' + saved.id,{cookie:admin,method:'PUT',status:400,body:{
+    ...meta,date:'1990-01-04',dateReason:'Fiktiver Grund',version:1,correction:'Ungültiges Aufnahmedatum',
+  }});
   const corrected = (await req('radiographs/' + saved.id,{cookie:admin,method:'PUT',body:{
     ...meta,version:1,finding:'Fiktiver Röntgenbefund',correction:'Befund nachgetragen',
   }})).data;
@@ -2917,6 +2921,29 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   assert.equal(archived.data.dicom.acquisitionInvalid,true);
   assert.equal(archived.data.dicom.preview,false);
   assert.deepEqual((await req('radiographs/' + archived.id + '/file',{cookie:admin})).data,compressed);
+  const legacyRadiograph = version => {
+    const fixtureDb = new DatabaseSync(database);
+    try {
+      fixtureDb.prepare(`INSERT INTO revisions
+        SELECT record,version+1,timestamp,author,json_remove(data,'$.dicom.acquisitionInvalid','$.dateReason')
+        FROM revisions WHERE record=? AND version=?`).run(archived.id,version);
+    } finally { fixtureDb.close(); }
+    return version+1;
+  };
+  const legacyVersion = legacyRadiograph(archived.version);
+  const header = 'radiographs/' + archived.id + '/header';
+  const edit = 'radiographs/' + archived.id;
+  assert.equal((await req(header,{cookie:admin})).data.acquisitionInvalid,true);
+  await req(header,{cookie:portal,status:403});
+  const correction = {...meta,version:legacyVersion,correction:'Fiktive Berichtigung'};
+  await req(edit,{cookie:admin,method:'PUT',body:correction,status:400});
+  const revised = (await req(edit,{cookie:admin,method:'PUT',body:{...correction,dateReason:'Datum auf Begleitschreiben geprüft'}})).data;
+  assert.equal(revised.data.dicom.acquisitionInvalid,true);
+  const staleVersion = legacyRadiograph(revised.version);
+  const reused = (await req(path(first),{cookie:admin,form:form(compressed,{expectedUid:compressedUid})})).data;
+  assert.equal(reused.existing,true);
+  assert.equal(reused.row.version,staleVersion+1);
+  assert.equal(reused.row.data.dicom.acquisitionInvalid,true);
   const archive = unzipSync((await req('patients/' + first.id + '/archive',{cookie:admin})).data);
   assert.deepEqual(Buffer.from(archive['Roentgen/' + saved.id + '.dcm']),original);
   assert.equal((await saveBackup(database,join(directory,'snapshot.sqlite'))).dicoms,2);
@@ -2930,7 +2957,6 @@ test('DICOM series imports atomically, enforces common identity and archives geo
     await new Promise(resolve => server.close(resolve));
     await rm(directory,{recursive:true,force:true});
   });
-  await req(path(first),{cookie:admin,form:form(original,{date:'1990-01-04',dateReason:'Fiktiver Grund'}),status:400});
   async function req(path,{cookie,body,form,method=body || form ? 'POST' : 'GET',status=200} = {}) {
     const response = await fetch(origin + '/api/' + path,{method,
       headers:{origin,cookie:cookie || '',...(body ? {'content-type':'application/json'} : {})},body:form || (body && JSON.stringify(body))});
@@ -2942,9 +2968,6 @@ test('DICOM series imports atomically, enforces common identity and archives geo
   const first = (await req('patients',{cookie:admin,body:patient})).data;
   const other = (await req('patients',{cookie:admin,body:{...patient,first:'Bert'}})).data;
   await req('accounts',{cookie:admin,body:{name:'Empfang',login:'office',role:'office',password:'Test-Office-Only-123'}});
-  await req('radiographs/' + saved.id,{cookie:admin,method:'PUT',status:400,body:{
-    ...meta,date:'1990-01-04',dateReason:'Fiktiver Grund',version:1,correction:'Ungültiges Aufnahmedatum',
-  }});
   const office = (await req('login',{body:{login:'office',password:'Test-Office-Only-123'}})).cookie;
   const slice = (n,position,options = {}) => fixtureDicom({uid:dicomFixtureUid + '.' + n,instance:n,sopClass:'1.2.840.10008.5.1.4.1.1.2',
     position,width:128,height:96,...options});
@@ -2967,6 +2990,7 @@ test('DICOM series imports atomically, enforces common identity and archives geo
   const importSeries = (form,status=200,cookie=admin) => req(path(first),{cookie,form,status});
   await importSeries(seriesForm(images),403,office);
   await importSeries(seriesForm(images,{confirmed:false}),400);
+  await importSeries(seriesForm(images,{date:'1990-01-04',dateReason:'Fiktiver Grund'}),400);
   await importSeries(seriesForm(images,{},[top,middle,top]),409);
   await importSeries(seriesForm([top,slice(4,[1,3,8],{series:'2.25.12'})]),409);
   await importSeries(seriesForm([top,slice(4,[1,3,8],{patientName:'Andere Person'})]),409);
@@ -2984,6 +3008,18 @@ test('DICOM series imports atomically, enforces common identity and archives geo
   }}]),null);
   const retry = (await importSeries(seriesForm(images))).data;
   assert.deepEqual([retry.imported,retry.existing],[0,3]);
+  const unrelated = [slice(5,[1,3,7],{patientName:'Andere Person'}),slice(6,[1,3,6],{patientName:'Andere Person'})];
+  await importSeries(seriesForm(unrelated),409);
+  const singleForeign = new FormData();
+  for (const [key,value] of Object.entries({...opts,confirmed:'on',expectedUid:readDicom(unrelated[0],dicomParser).info.uid,
+    expectedDigest:createHash('sha256').update(unrelated[0]).digest('hex')})) singleForeign.set(key,value);
+  singleForeign.set('file',new Blob([unrelated[0]]),'Fiktives Fremdbild.dcm');
+  await req('patients/' + first.id + '/radiographs',{cookie:admin,form:singleForeign,status:409});
+  const fixtureDb = new DatabaseSync(database);
+  try { fixtureDb.prepare('DELETE FROM dicom_series_identity WHERE series=?').run(series.row.data.dicom.series); }
+  finally { fixtureDb.close(); }
+  await importSeries(seriesForm(unrelated),409);
+  assert.equal((await importSeries(seriesForm(images))).data.existing,3);
   await importSeries(seriesForm([slice(4,[1,3,8]),slice(1,[1,3,11],{sampleBias:1})]),409);
   assert.equal((await req(seriesApi,{cookie:admin})).data.images.length,3);
   await req(path(other),{cookie:admin,form:seriesForm([slice(8,[1,3,8]),slice(9,[1,3,7])]),status:409});
@@ -2996,7 +3032,6 @@ test('DICOM series imports atomically, enforces common identity and archives geo
 });
 
 test('accounting export seals monthly source entries and separates late payments, stornos and delivery',async t => {
-  await importSeries(seriesForm(images,{date:'1990-01-04',dateReason:'Fiktiver Grund'}),400);
   const directory = await mkdtemp(join(tmpdir(),'praxiszimmer-accounting-'));
   const database = join(directory,'accounting.sqlite');
   t.mock.timers.enable({apis:['Date'],now:new Date('2027-01-20T11:00:00Z')});
@@ -3014,18 +3049,6 @@ test('accounting export seals monthly source entries and separates late payments
   }
   const login = async (login,password) => (await req('login',{body:{login,password}})).cookie;
   const password = 'Test-Account-Only-123';
-  const unrelated = [slice(5,[1,3,7],{patientName:'Andere Person'}),slice(6,[1,3,6],{patientName:'Andere Person'})];
-  await importSeries(seriesForm(unrelated),409);
-  const singleForeign = new FormData();
-  for (const [key,value] of Object.entries({...opts,confirmed:'on',expectedUid:readDicom(unrelated[0],dicomParser).info.uid,
-    expectedDigest:createHash('sha256').update(unrelated[0]).digest('hex')})) singleForeign.set(key,value);
-  singleForeign.set('file',new Blob([unrelated[0]]),'Fiktives Fremdbild.dcm');
-  await req('patients/' + first.id + '/radiographs',{cookie:admin,form:singleForeign,status:409});
-  const fixtureDb = new DatabaseSync(database);
-  try { fixtureDb.prepare('DELETE FROM dicom_series_identity WHERE series=?').run(series.row.data.dicom.series); }
-  finally { fixtureDb.close(); }
-  await importSeries(seriesForm(unrelated),409);
-  assert.equal((await importSeries(seriesForm(images))).data.existing,3);
   let admin = await login('admin','Test-Practice-Only-123');
   const first = (await req('patients',{cookie:admin,body:patient})).data;
   for (const [login,role] of [['office','office'],['clinical','clinical'],['ada','patient']]) {

@@ -97,6 +97,28 @@ test('KFO initial test plans retain their clinical snapshot and insurer response
       clinical:{...clinical,biteFindings:[{code:'41',unilateral:true}]}});
     assert.deepEqual((await call('kfo/plans/' + confirmedSide.id)).plan.data.clinical.biteFindings,
       [{code:'41',unilateral:true}]);
+    await call(plansPath,{...form,clinical:{...clinical,devices:['17'],lowerKig:'00'}},400);
+    await call(plansPath,{...form,clinical:{...clinical,devices:['18'],lowerKig:'E3'}},400);
+    await call(plansPath,{...form,clinical:{...clinical,services:[{code:'126a',count:1}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,services:[{code:'127a',count:1}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,lowerKig:'E3',devices:['17'],services:[{code:'126a',count:7}]}},400);
+    await call(plansPath,{...form,clinical:{...clinical,lowerKig:'E3',devices:['17'],services:[{code:'127a',count:2}]}},400);
+    const retainerPlan = await call(plansPath,{...form,title:'Fiktiver Retainerplan',
+      clinical:{...clinical,lowerKig:'E3',devices:['17'],services:[{code:'126a',count:6},{code:'127a',count:1}]}});
+    const retainer = await call('ebz/kfo/' + retainerPlan.id,{...common,version:retainerPlan.version,
+      issueDate:date,submissionDate:date});
+    const retainerXml = await call('ebz/' + retainer.id + '/download');
+    assert.match(retainerXml,/<kfoa:Geraetekennzeichen>17<\/kfoa:Geraetekennzeichen>/);
+    assert.match(retainerXml,/<kfoa:Gebuehrennummer_BEMA>126a<\/kfoa:Gebuehrennummer_BEMA><kfoa:Anzahl>6<\/kfoa:Anzahl>/);
+    assert.match(retainerXml,/<kfoa:Gebuehrennummer_BEMA>127a<\/kfoa:Gebuehrennummer_BEMA><kfoa:Anzahl>1<\/kfoa:Anzahl>/);
+    if (schema === '3.0.0') assert.match(retainerXml,/<kfoa:KIG_E3_E4>E3<\/kfoa:KIG_E3_E4>/);
+    else assert.doesNotMatch(retainerXml,/<kfoa:KIG_E3_E4>/);
+    const retainerE4 = await call(plansPath,{...form,title:'Fiktiver E4-Retainerplan',
+      clinical:{...clinical,kig:'E4',lowerKig:'E4',devices:['18'],services:[{code:'127a',count:1}]}});
+    assert.ok(retainerE4.id);
+    const retainer126Only = await call(plansPath,{...form,title:'Fiktiver Retainerplan mit einer Klebestelle',
+      clinical:{...clinical,lowerKig:'E3',devices:['17'],services:[{code:'126a',count:1}]}});
+    assert.ok(retainer126Only.id);
     await call(plansPath,{...form,kigEvidence:''},400);
     await call(plansPath,{...form,plannedStart:'2030-01-05'},422);
     const plan = await call(plansPath,form);

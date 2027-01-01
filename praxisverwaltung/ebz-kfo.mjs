@@ -2,14 +2,15 @@ import {check,day,one} from './domain.mjs';
 import {buildTestApplication,ebzBlock as block,ebzDate,ebzTag as tag,ebzValue} from './ebz.mjs';
 import {kfo120Assessment,kfo120Points} from './public/kfo-assessment.mjs';
 import {kfoBiteDiagnosis,kfoBiteTherapy,kfoToothOptions} from './public/kfo-findings.mjs';
+import {kfoDevices,kfoServices} from './public/kfo-plan-options.mjs';
 
 const kigCodes = 'D4 D5 O3 O4 O5 T3 E3 E4 K3 K4 P3 P4 U4 B4 S4 S5 M4 M5 A5'.split(' ');
 const anamneseCodes = '01 02 03 04 05 07 08 10 11 12 13 14 16 17'.split(' ');
 const diagnosisCodes = '18 19 29 30 31 32 33'.split(' ');
 const therapyCodes = '05 06 07 09 10 11 12 21 22 23 24'.split(' ');
-const deviceCodes = '01 02 05 06 07 08 09 10 11 12 13 14 15 16'.split(' ');
+const deviceCodes = kfoDevices.map(([code]) => code);
 const scoreValues = [[1,2,3],[1,3,5],[1,3,5],[1,2,5],[1,3,5]];
-const diagnosticLimits = {'5':1,'7a':3,'116':4,'117':3,'118':2};
+const serviceLimits = Object.fromEntries(kfoServices.map(([code,,limit]) => [code,limit]));
 const toothGroups = {
   anamnesis:{kind:'anamnesis',quadrants:'12345678'},
   diagnosisUpper:{kind:'diagnosis',quadrants:'1256'},
@@ -50,11 +51,11 @@ function score120(value) {
   check(extra3 === null || extra3 !== result['3'],'Die zweite Verschiebungsrichtung muss von der ersten verschieden sein.');
   return {...result,extra3};
 }
-function diagnosticServices(value) {
-  check(Array.isArray(value) && value.length <= Object.keys(diagnosticLimits).length,'Die diagnostischen BEMA-Leistungen sind ungültig.');
+function plannedServices(value) {
+  check(Array.isArray(value) && value.length <= kfoServices.length,'Die BEMA-Leistungen sind ungültig.');
   const result = value.map(row => {
-    check(row && typeof row === 'object' && Object.hasOwn(diagnosticLimits,row.code),'Diese BEMA-Leistung wird für KFO-Testpläne nicht unterstützt.');
-    return {code:row.code,count:integer(row.count,'Anzahl BEMA ' + row.code,1,diagnosticLimits[row.code])};
+    check(row && typeof row.code === 'string' && Object.hasOwn(serviceLimits,row.code),'Diese BEMA-Leistung wird für KFO-Testpläne nicht unterstützt.');
+    return {code:row.code,count:integer(row.count,'Anzahl BEMA ' + row.code,1,serviceLimits[row.code])};
   });
   check(new Set(result.map(row => row.code)).size === result.length,'Jede BEMA-Leistung darf nur einmal in der Planung vorkommen.');
   return result;
@@ -133,10 +134,14 @@ export function prepareKfoPlan(input) {
   check(therapyUpper.length || therapyLower.length || biteTherapy.length || toothFindings.some(row => row.group.startsWith('therapy')),
     'Wählen Sie mindestens ein Therapieziel.');
   const devices = selection(input.devices,deviceCodes,'Geräte',true);
+  check(!devices.includes('17') || lowerKig === 'E3','Frontzahnretainer 17 setzt den bestätigten Unterkieferbefund E3 voraus.');
+  check(!devices.includes('18') || lowerKig === 'E4','Frontzahnretainer 18 setzt den bestätigten Unterkieferbefund E4 voraus.');
   const upper119 = score(input.upper119,'BEMA 119 Oberkiefer'),lower119 = score(input.lower119,'BEMA 119 Unterkiefer');
   const lower120 = score120(input.lower120);
   check(upper119 || lower119 || lower120,'Erfassen Sie mindestens eine Bewertung für BEMA 119 oder 120.');
-  const services = diagnosticServices(input.services ?? []);
+  const services = plannedServices(input.services ?? []);
+  check(!services.some(row => ['126a','127a'].includes(row.code)) || devices.includes('17') || devices.includes('18'),
+    'BEMA 126a und 127a sind in dieser Testunterstützung nur für einen ausdrücklich ausgewählten Frontzahnretainer vorgesehen.');
   const quarters = integer(input.quarters,'Behandlungsdauer in Quartalen',1,99);
   const totalCents = integer(input.totalCents,'Gesamtkosten in Cent',1,9999999);
   const laborCents = input.laborCents === '' || input.laborCents === null || input.laborCents === undefined ? null :

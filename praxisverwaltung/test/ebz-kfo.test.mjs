@@ -32,7 +32,8 @@ test('KFO test plan is schema-valid in both versions',async t => {
       biteFindings:[{code:'27',tenths:15},{code:'28',teeth:['11','21']},{code:'32'},{code:'41'},
         {code:'99',text:'Fiktiver ergänzender Befund & Verlauf'}],
       biteTherapy:[{code:'01'},{code:'07',teeth:['11','21']},{code:'99',text:'Fiktives Therapieziel'}],
-      services:[{code:'5',count:1},{code:'7a',count:2},{code:'117',count:2},{code:'116',count:4},{code:'118',count:2}]}}};
+      devices:['06','17'],services:[{code:'5',count:1},{code:'7a',count:2},{code:'117',count:2},{code:'116',count:4},{code:'118',count:2},
+        {code:'126a',count:6},{code:'127a',count:1}]}}};
     const output=buildEbzTestKfo({source:expanded,patient,practice,input:{...input,submissionDate}});
     assert.equal(output.schema,schema);
     assert.equal(output.xml.includes('<kfoa:KIG_E3_E4>'),schema === '3.0.0');
@@ -41,6 +42,9 @@ test('KFO test plan is schema-valid in both versions',async t => {
     assert.match(output.xml,/<kfoa:Zusaetzliche_Punkte_Kriterium_3>2<\/kfoa:Zusaetzliche_Punkte_Kriterium_3>/);
     assert.match(output.xml,/<kfoa:Summe>6<\/kfoa:Summe><kfoa:Schwierigkeitsgrad>1<\/kfoa:Schwierigkeitsgrad>/);
     assert.match(output.xml,/<kfoa:Gebuehrennummer_BEMA>7a<\/kfoa:Gebuehrennummer_BEMA>/);
+    assert.match(output.xml,/<kfoa:Geraetekennzeichen>17<\/kfoa:Geraetekennzeichen>/);
+    assert.match(output.xml,/<kfoa:Gebuehrennummer_BEMA>126a<\/kfoa:Gebuehrennummer_BEMA><kfoa:Anzahl>6<\/kfoa:Anzahl>/);
+    assert.match(output.xml,/<kfoa:Gebuehrennummer_BEMA>127a<\/kfoa:Gebuehrennummer_BEMA><kfoa:Anzahl>1<\/kfoa:Anzahl>/);
     assert.ok(output.xml.includes('<kfoa:Anamnesekennzeichen>06</kfoa:Anamnesekennzeichen><kfoa:Zahnangaben><kfoa:Zahnangabe>11</kfoa:Zahnangabe><kfoa:Zahnangabe>61</kfoa:Zahnangabe>'));
     assert.ok(output.xml.includes('<kfoa:Bisslagekennzeichen>27</kfoa:Bisslagekennzeichen><kfoa:Millimeterangabe>15</kfoa:Millimeterangabe>'));
     assert.match(output.xml,/<kfoa:Zusaetzliche_Erlaeuterung_Bisslage_Diagnose>Fiktiver ergänzender Befund &amp; Verlauf/);
@@ -76,14 +80,27 @@ test('KFO assessment validates criteria and regular plan eligibility',() => {
   assert.throws(() => prepareKfoPlan({...clinical,lower120:{1:1,2:1,3:2,4:1,extra3:2}}),/verschieden/);
   assert.deepEqual(prepareKfoPlan({...clinical,services:[{code:'117',count:1}]}).services,[{code:'117',count:1}]);
   assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'119a',count:1}]}),/nicht unterstützt/);
+  assert.throws(() => prepareKfoPlan({...clinical,devices:['18']}),/E4/);
+  assert.throws(() => prepareKfoPlan({...clinical,devices:['17'],lowerKig:'00'}),/E3/);
+  assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'126a',count:1}]}),/Frontzahnretainer/);
+  assert.throws(() => prepareKfoPlan({...clinical,devices:['17'],services:[{code:'126a',count:7}]}),/Anzahl/);
+  assert.throws(() => prepareKfoPlan({...clinical,devices:['17'],services:[{code:'127a',count:2}]}),/Anzahl/);
+  assert.deepEqual(prepareKfoPlan({...clinical,devices:['17'],services:[]}).services,[]);
+  assert.doesNotThrow(() => prepareKfoPlan({...clinical,kig:'E4',lowerKig:'E4',devices:['18'],services:[{code:'127a',count:1}]}));
   assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'116',count:5}]}),/Anzahl/);
   assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'5',count:1},{code:'5',count:1}]}),/einmal/);
   const maximum120 = buildEbzTestKfo({source:{...source,data:{...source.data,clinical:{...clinical,lower119:null,
     lower120:{1:5,2:3,3:3,4:10,extra3:2}}}},patient,practice,input:{...input,submissionDate:'2026-12-12'}});
   assert.match(maximum120.xml,/<kfoa:Summe>23<\/kfoa:Summe><kfoa:Schwierigkeitsgrad>4<\/kfoa:Schwierigkeitsgrad>/);
   assert.throws(() => prepareKfoPlan({...clinical,laborCents:300001}),/Gesamtkosten/);
-  const extra = buildEbzTestKfo({source:{...source,data:{...source.data,clinical:{...clinical,kig:'D4'}}},patient,practice,input:{...input,submissionDate:'2026-12-12'}});
+  const extra = buildEbzTestKfo({source:{...source,data:{...source.data,clinical:{...clinical,kig:'D4',devices:['17'],
+    services:[{code:'126a',count:3}]} }},patient,practice,input:{...input,submissionDate:'2026-12-12'}});
   assert.match(extra.xml,/<kfoa:KIG_E3_E4>E3<\/kfoa:KIG_E3_E4>/);
+  assert.match(extra.xml,/<kfoa:Geraetekennzeichen>17<\/kfoa:Geraetekennzeichen>/);
+  const e4 = buildEbzTestKfo({source:{...source,data:{...source.data,clinical:{...clinical,kig:'E4',lowerKig:'E4',devices:['18'],
+    services:[{code:'127a',count:1}]}}},patient,practice,input:{...input,submissionDate:'2027-01-02'}});
+  assert.match(e4.xml,/<kfoa:KIG_E3_E4>E4<\/kfoa:KIG_E3_E4>/);
+  assert.match(e4.xml,/<kfoa:Geraetekennzeichen>18<\/kfoa:Geraetekennzeichen>/);
   const difficult = buildEbzTestKfo({source:{...source,data:{...source.data,clinical:{...clinical,lower119:{1:3,2:5,3:5,4:5,5:5}}}},patient,practice,input:{...input,submissionDate:'2026-12-12'}});
   assert.match(difficult.xml,/<kfoa:Summe>23<\/kfoa:Summe><kfoa:Schwierigkeitsgrad>4<\/kfoa:Schwierigkeitsgrad>/);
   assert.throws(() => buildEbzTestKfo({source:{...source,data:{...source.data,plannedStart:'2030-01-05'}},patient,practice,input}),/18/);

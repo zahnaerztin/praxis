@@ -8347,7 +8347,12 @@ async function kfoPlanForm(caseId,id = '') {
     boolField('kigConfirmed','Die KIG-Einstufung wurde anhand des dokumentierten Befunds geprüft.',c.kigConfirmed) +
     checks('anamnesis','Anamnese',kfoAnamnesis,c.anamnesis) + checks('diagnosisUpper','Diagnose Oberkiefer',kfoDiagnosis,c.diagnosisUpper) +
     checks('diagnosisLower','Diagnose Unterkiefer',kfoDiagnosis,c.diagnosisLower) + checks('therapyUpper','Therapie Oberkiefer',kfoTherapy,c.therapyUpper) +
-    checks('therapyLower','Therapie Unterkiefer',kfoTherapy,c.therapyLower) + checks('devices','Geräte',kfoDevices,c.devices) +
+    checks('therapyLower','Therapie Unterkiefer',kfoTherapy,c.therapyLower) + checks('devices','Geräte',kfoDevices.filter(([code]) => !['17','18'].includes(code)),c.devices) +
+    '<section class="plan-part"><h3>Festsitzender UK-Frontzahnretainer 33–43</h3><p>Nur bei festgestelltem KIG E3 oder E4 im Unterkiefer. Gerät und gegebenenfalls benötigte Leistungen ausdrücklich auswählen; die Gesamtkosten werden nicht automatisch verändert.</p>' +
+      grid(select('retainer','Frontzahnretainer',[['','Kein Frontzahnretainer'],...kfoDevices.filter(([code]) => ['17','18'].includes(code))],
+        (c.devices || []).find(code => ['17','18'].includes(code)) || '',false)) + '<p data-retainer-notice class="panel-copy" aria-live="polite"></p>' +
+      '<p>BEMA 126a: je Bracket oder Attachment einschließlich Material und Labor, höchstens sechs. BEMA 127a: Eingliederung eines Teilbogens einschließlich Material und Labor, höchstens einmal. Nicht benötigte Positionen leer lassen.</p>' +
+      grid(kfoServices.filter(([code]) => ['126a','127a'].includes(code)).map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</section>' +
     '<section class="plan-part"><h3>Zahnbezogene Angaben</h3><p>Für Angaben mit Zahnbezug den Bereich und das passende Kennzeichen wählen und die betroffenen Zähne als FDI-Zahnnummern erfassen.</p>' +
       '<div data-kfo-findings>' + (c.toothFindings || []).map(findingRow).join('') + '</div><button type="button" class="btn" data-kfo-add>Zahnangabe hinzufügen</button></section>' +
     [['diagnosis','Bisslage-Diagnose',c.biteFindings],['therapy','Bisslage-Therapie',c.biteTherapy]].map(([kind,label,items]) =>
@@ -8357,7 +8362,7 @@ async function kfoPlanForm(caseId,id = '') {
     scores('upper119','BEMA 119 Oberkiefer',c.upper119) + scores('lower119','BEMA 119 Unterkiefer',c.lower119) +
     score120 +
     '<fieldset class="plan-part"><legend>Zusätzliche diagnostische BEMA-Leistungen</legend><p>Nicht geplante Leistungen leer lassen. Modellanalyse 117: je Modellpaar nach BEMA 7a, auch bei bereits dokumentierter Modellherstellung. Weitere Leistungen und Ausnahmesituationen werden hier noch nicht abgebildet.</p>' +
-      grid(kfoServices.map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</fieldset>' +
+      grid(kfoServices.filter(([code]) => !['126a','127a'].includes(code)).map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</fieldset>' +
     grid(input('quarters','Voraussichtliche Behandlungsdauer in Quartalen',c.quarters || '','number',true) +
       input('total','Gesamtkosten in Euro',c.totalCents ? (c.totalCents / 100).toFixed(2) : '','number',true) +
       input('labor','Material- und Laborkosten in Euro (optional)',c.laborCents ? (c.laborCents / 100).toFixed(2) : '','number')),
@@ -8370,6 +8375,13 @@ async function kfoPlanForm(caseId,id = '') {
       }
       const services = kfoServices.flatMap(([code]) => form.elements['service-' + code].value ?
         [{code,count:Number(form.elements['service-' + code].value)}] : []);
+      const devices = [...picked('devices'),...(values.retainer ? [values.retainer] : [])],retainerE3 = devices.includes('17'),retainerE4 = devices.includes('18');
+      if (retainerE3 && values.lowerKig !== 'E3' || retainerE4 && values.lowerKig !== 'E4') {
+        throw new Error('Das Retainergerät muss zur dokumentierten E3- oder E4-Einstufung im Unterkiefer passen.');
+      }
+      if (services.some(item => ['126a','127a'].includes(item.code)) && !retainerE3 && !retainerE4) {
+        throw new Error('Wählen Sie für die Retainerleistungen 126a oder 127a zuerst das passende Retainergerät.');
+      }
       const toothFindings = [...form.querySelectorAll('[data-kfo-finding]')].map(row => ({group:row.querySelector('[name=findingGroup]').value,
         code:row.querySelector('[name=findingCode]').value,teeth:row.querySelector('[name=findingTeeth]').value.split(',').map(s => s.trim()).filter(Boolean)}));
       if (new Set(toothFindings.map(item => item.group + ':' + item.code)).size !== toothFindings.length) {
@@ -8416,7 +8428,7 @@ async function kfoPlanForm(caseId,id = '') {
           throw new Error('Bestätigen Sie beim Regelbiss die einseitige Abweichung oder erfassen Sie den Distal- oder Mesialbiss der Gegenseite.');
       }
       const clinical = {kig:values.kig,lowerKig:values.lowerKig,kigConfirmed:form.elements.kigConfirmed.checked,anamnesis:picked('anamnesis'),diagnosisUpper:picked('diagnosisUpper'),
-        diagnosisLower:picked('diagnosisLower'),therapyUpper:picked('therapyUpper'),therapyLower:picked('therapyLower'),devices:picked('devices'),
+        diagnosisLower:picked('diagnosisLower'),therapyUpper:picked('therapyUpper'),therapyLower:picked('therapyLower'),devices,
         upper119:score('upper119'),lower119:score('lower119'),lower120:form.elements.lower120Enabled.checked ? {
           ...Object.fromEntries([1,2,3,4].map(i => [i,Number(form.elements['lower120' + i].value)])),
           extra3:form.elements.lower120extra3.value ? Number(form.elements.lower120extra3.value) : null} : null,
@@ -8431,6 +8443,18 @@ async function kfoPlanForm(caseId,id = '') {
   const form = dialog.querySelector('form');
   form.elements.kigConfirmed.required = true;
   form.elements.kigEvidence.maxLength = 1500;
+  const syncRetainer = () => {
+    const field = form.elements.retainer,previous = field.value;
+    const allowed = form.elements.lowerKig.value === 'E3' ? '17' : form.elements.lowerKig.value === 'E4' ? '18' : '';
+    const changed = Boolean(previous && previous !== allowed);
+    field.innerHTML = '<option value="">Kein Frontzahnretainer</option>' + (allowed ?
+      '<option value="' + allowed + '">' + esc(kfoDevices.find(([code]) => code === allowed)[1]) + '</option>' : '');
+    field.value = changed ? '' : previous;
+    form.querySelector('[data-retainer-notice]').textContent = changed ?
+      'Die Retainerauswahl wurde wegen der geänderten KIG-Einstufung zurückgesetzt. Bereits eingetragene Leistungen bleiben erhalten; prüfen oder entfernen Sie diese bewusst.' :
+      allowed ? 'Wählen Sie den Retainer nur, wenn er tatsächlich geplant ist.' : 'Für eine Retainerauswahl muss im Unterkiefer E3 oder E4 dokumentiert sein.';
+  };
+  form.elements.lowerKig.addEventListener('change',syncRetainer); syncRetainer();
   const syncDates = () => { form.elements.plannedStart.min = form.elements.date.value; };
   form.elements.date.addEventListener('change',syncDates); syncDates();
   form.elements.date.max = state.today;

@@ -1025,7 +1025,8 @@ async function radiographSeriesView(id) {
 
 async function radiographForm(patientId,id,batch=false) {
   const row = id ? await api('/records/' + id) : null;
-  const [patient,records] = await Promise.all([api('/patients/' + (row?.patient || patientId)),list(null,row?.patient || patientId)]);
+  const [patient,records,dicom] = await Promise.all([api('/patients/' + (row?.patient || patientId)),
+    list(null,row?.patient || patientId),row && radiographHeaderFor(row)]);
   const d = row?.data || {};
   const linked = [['','Ohne Zuordnung'],...records.filter(item => ['note','tooth','parstatus'].includes(item.kind))
     .map(item => [item.id,item.data.title + ' · ' + displayDate(item.data.date)])];
@@ -1095,15 +1096,15 @@ async function radiographForm(patientId,id,batch=false) {
     const external = form.elements.origin.value === 'Extern übernommen';
     form.elements.source.required = external;
     form.elements.indication.required = !external;
-    const headers = row ? [row.data.dicom] : inspected.map(item => item.info);
+    const headers = row ? [dicom] : inspected.map(item => item.info);
     setFormGroup(dateReason,headers.some(({acquisition,acquisitionInvalid}) => acquisitionInvalid ||
       Boolean(form.elements.date.value && acquisition && acquisition !== form.elements.date.value)));
   };
   form.elements.origin.addEventListener('change',syncFields);
   form.elements.date.addEventListener('change',syncFields);
   form.elements.date.max = state.today;
-  syncFields();
   form.elements.date.min = patient.details.birth;
+  syncFields();
   if (row) return;
   const checkBox = form.elements.confirmed;
   const indicator = form.querySelector('[data-dicom-identity]');
@@ -1150,9 +1151,9 @@ async function radiographForm(patientId,id,batch=false) {
       const issue = batch ? dicomSeriesIssue(inspected,patient.details.birth) :
         identity.birth && identity.birth !== patient.details.birth ? 'Das Geburtsdatum weicht von dieser Akte ab.' : '';
       const acquired = [...new Set(inspected.map(item => item.info.acquisition).filter(Boolean))];
-      indicator.innerHTML = detailList([['Name laut DICOM',identity.name],['Patientenkennung laut DICOM',identity.number],
       const dates = acquired.map(displayDate);
       if (inspected.some(item => item.info.acquisitionInvalid)) dates.push('Ungültiges Datum im Dateikopf');
+      indicator.innerHTML = detailList([['Name laut DICOM',identity.name],['Patientenkennung laut DICOM',identity.number],
         ['Geburtsdatum laut DICOM',identity.birth ? displayDate(identity.birth) : ''],
         ['Bildtyp laut DICOM',info.classLabel],['Aufnahmedatum laut DICOM',dates.join(' · ')],
         ...(batch ? [['Lokal geprüfte Dateien',String(files.length)]] : [])]) +

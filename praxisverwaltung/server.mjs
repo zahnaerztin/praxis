@@ -1876,18 +1876,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return files;
   }
   let activeArchiveDownloads = 0;
-  async function sendScopedArchive(req,res,account,prepare) {
+  async function* guardedArchive(stream,guard) {
+    for await (const chunk of stream) {
+      guard();
+      yield chunk;
+    }
+  }
+  async function sendScopedArchive(req,res,account,prepare,preflight) {
     check(!req.headers['sec-fetch-site'] || ['same-origin','none'].includes(req.headers['sec-fetch-site']),
       'Öffnen Sie den Export in der Praxisverwaltung.',403);
     check(activeArchiveDownloads < 2,'Es laufen bereits zwei Aktenexporte. Versuchen Sie es erneut.',429);
     activeArchiveDownloads++;
     try {
-      const {files,documents,exported,action,target,filename,format} = prepare();
+      const prepared = preflight ? await preflight() : undefined;
+      const {files,documents,exported,action,target,filename,format,guard} = prepare(prepared);
       audit(account.id,action + '.start',target);
       res.setTimeout(60_000,() => res.destroy());
       res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="' + filename + '"'});
       try {
-        await pipeline(Readable.from(archiveStream(exported,documents,files,format),{objectMode:false}),res);
+        const stream = archiveStream(exported,documents,files,format);
+        await pipeline(Readable.from(guard ? guardedArchive(stream,guard) : stream,{objectMode:false}),res);
         audit(account.id,action + '.download',target);
       } catch (error) {
         audit(account.id,action + '.interrupted',target);
@@ -1987,12 +1995,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Die Dateien überschreiten die Paketgrenze von 3500 MiB.',413);
     return files;
   }
-  function caseCopyRadiographs(patient,item) {
+  function caseCopyRadiographs(patient,item,{historical=false}={}) {
     const file = readRecord(field(item?.id,'Datei',36,true));
     check(file?.patient === patient && Object.hasOwn(caseCopyFileTypes,file.kind),
       'Eine Datei gehört nicht zu dieser Akte.',404);
     if (file.kind === 'radiograph') {
-      check(file.version === item.version,'Eine Datei wurde seit der Sichtung geändert.',409);
+      check(historical ? Number.isSafeInteger(item.version) && item.version > 0 &&
+        get('SELECT 1 FROM revisions WHERE record=? AND version=?',file.id,item.version) : file.version === item.version,
+      'Eine Datei wurde seit der Sichtung geändert.',409);
       return [{id:file.id,title:file.data.title,row:file}];
     }
     if (file.kind !== 'letter') return [];
@@ -2016,16 +2026,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       evidence:await radiographBirthEvidence(source.row,cache)});
     return images;
   }
-  async function prepareCaseCopyIdentity(patient,items,cache=new Map()) {
+  async function prepareCaseCopyIdentity(patient,items,cache=new Map(),options={}) {
     const prepared = new Map();
     for (const item of items) {
-      const sources = caseCopyRadiographs(patient,item);
+      const sources = caseCopyRadiographs(patient,item,options);
       prepared.set(item.id + ':' + item.version,await prepareCaseCopySources(sources,cache));
     }
     return prepared;
   }
-  function checkCaseCopyIdentity(patient,item,prepared) {
-    const sources = caseCopyRadiographs(patient.id,item);
+  function checkCaseCopyIdentity(patient,item,prepared,options={}) {
+    const sources = caseCopyRadiographs(patient.id,item,options);
     const images = prepared.get(item.id + ':' + item.version);
     check(images && images.length === sources.length,'Die Aktenbezüge wurden während der Prüfung geändert.',409);
     const pending = [];
@@ -2175,17 +2185,42 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return {id:row.id,version};
     });
   });
-  route('GET', /^\/api\/portal\/case-copies$/, ['patient'], ({account}) => {
-    const rows = all(caseCopyRows + ` WHERE q.patient=? AND (q.channel='portal' OR EXISTS (
+  route('GET', /^\/api\/portal\/case-copies$/, ['patient'], async ({account,token}) => {
+    const list = () => all(caseCopyRows + ` WHERE q.patient=? AND (q.channel='portal' OR EXISTS (
       SELECT 1 FROM case_copy_events e WHERE e.request=q.id AND e.recipient=?)) ORDER BY q.recorded DESC,q.id`,account.patient,account.id);
+    const checked = new Map();
+    const cache = new Map();
+    for (const row of list()) {
+      const event = currentCopyEvent(row.id);
+      if (event?.action !== 'publish' || event.recipient !== account.id) continue;
+      const files = caseCopyFiles(row.id,event.version).map(file => ({id:file.record,version:file.version}));
+      try {
+        checked.set(row.id,{version:event.version,files,prepared:await prepareCaseCopyIdentity(row.patient,files,cache,{historical:true})});
+      } catch {
+        checked.set(row.id,{version:event.version,error:true});
+      }
+    }
+    const session = sha(token);
+    const currentAccount = activeMfaSession(account.id,session);
+    check(currentAccount.role === 'patient' && currentAccount.patient === account.patient && !mfaStatus(currentAccount,session).setupRequired,
+      'Keine Berechtigung.',403);
+    const patient = readPatient(account.patient);
     audit(account.id,'case.copy.portal.list',account.patient);
-    return rows.map(({id,recorded,channel,scope}) => {
+    return list().map(({id,recorded,channel,scope}) => {
       const event = currentCopyEvent(id);
       const download = event?.action === 'publish' && event.recipient === account.id;
+      let paused = false;
+      if (download) {
+        const result = checked.get(id);
+        if (!result || result.error || result.version !== event.version) paused = true;
+        else try {
+          paused = result.files.some(item => checkCaseCopyIdentity(patient,item,result.prepared,{historical:true}).length > 0);
+        } catch { paused = true; }
+      }
       return {id,recorded,channel,scope,version:event?.version || 0,event:event?.action || '',
         response:['external','deny'].includes(event?.action) || download ? event.response : '',
-        ...(download ? {coverage:event.coverage,files:caseCopyFiles(id,event.version).map(({position,title,kind,size,version}) =>
-          ({position,title,kind,size,version})),
+        ...(download ? {coverage:event.coverage,...(paused ? {downloadPaused:true} :
+          {files:caseCopyFiles(id,event.version).map(({position,title,kind,size,version}) => ({position,title,kind,size,version}))}),
           availableAt:event.recorded,receivedAt:event.receivedAt} : {})};
     });
   });
@@ -2218,12 +2253,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return {id:row.id,version:version + 1};
     });
   });
-  route('GET', /^\/api\/portal\/case-copies\/([0-9a-f-]+)\/(\d+)\/archive$/, ['patient'], ({req,res,account,match}) =>
-    sendScopedArchive(req,res,account,() => {
+  route('GET', /^\/api\/portal\/case-copies\/([0-9a-f-]+)\/(\d+)\/archive$/, ['patient'], async ({req,res,account,match,token}) => {
+    return sendScopedArchive(req,res,account,({selected,prepared}) => {
+      const session = sha(token);
+      const currentAccount = activeMfaSession(account.id,session);
+      check(currentAccount.role === 'patient' && currentAccount.patient === account.patient && !mfaStatus(currentAccount,session).setupRequired,
+        'Keine Berechtigung.',403);
       const row = portalCaseCopy(match[1],account);
       const current = currentCopyEvent(row.id);
       check(current?.action === 'publish' && current.recipient === account.id && current.version === Number(match[2]),
         'Aktenkopie nicht gefunden.',404);
+      const patient = readPatient(row.patient);
+      let blocked = !prepared;
+      if (!blocked) try {
+        blocked = selected.some(item => checkCaseCopyIdentity(patient,item,prepared,{historical:true}).length > 0);
+      } catch { blocked = true; }
+      check(!blocked,'Die Aktenkopie ist vorübergehend nicht verfügbar. Bitte wenden Sie sich an die Praxis.',409);
       const files = caseCopyFiles(row.id,current.version).map(item => {
         const {record,read,...asset} = caseCopyAsset(item,row.patient);
         const label = caseCopyFileTypes[item.kind].versioned ? asset.label + ' · Fassung ' + item.version : asset.label;
@@ -2232,9 +2277,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           return read(offset,length);
         }};
       });
+      const guard = () => check(currentCopyEvent(row.id)?.version === current.version && readPatient(row.patient).version === patient.version,
+        'Die Freigabe oder die Stammdaten wurden während des Downloads geändert.',409);
       return {files,documents:[caseCopyOverview(current,files)],exported:current.recorded,action:'case.copy.archive',target:row.id + ':' + current.version,
-        filename:'Behandlungsakte-' + row.number + '-F' + current.version + '.zip',format:'praxiszimmer.case.copy.v1'};
-    }));
+        filename:'Behandlungsakte-' + row.number + '-F' + current.version + '.zip',format:'praxiszimmer.case.copy.v1',guard};
+    },async () => {
+      const initial = portalCaseCopy(match[1],account);
+      const initialEvent = currentCopyEvent(initial.id);
+      check(initialEvent?.action === 'publish' && initialEvent.recipient === account.id && initialEvent.version === Number(match[2]),
+        'Aktenkopie nicht gefunden.',404);
+      const selected = caseCopyFiles(initial.id,initialEvent.version).map(file => ({id:file.record,version:file.version}));
+      let prepared;
+      try { prepared = await prepareCaseCopyIdentity(initial.patient,selected,new Map(),{historical:true}); }
+      catch { prepared = null; }
+      return {selected,prepared};
+    });
+  });
   const patientInsuranceKinds = ['Gesetzlich','Privat','Selbstzahler','Sonstige'];
   function patientFields(input,requireInsurance = true) {
     const birth = day(input.birth,'Geburtsdatum');
@@ -4466,6 +4524,40 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (row.kind === 'radiograph') checkLetterRadiograph(row,patient,reviews);
     }
   }
+  async function preparePortalLetterRead(account,id) {
+    const initial = letterRecord(account,id);
+    const archived = get('SELECT version FROM correspondence_documents WHERE record=?',id);
+    const revision = archived && parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',id,archived.version));
+    const sources = Array.isArray(revision?.data.sources) ? revision.data.sources.filter(source => source?.kind === 'radiograph') : null;
+    let reviews = null;
+    try {
+      if (sources) {
+        for (const source of sources) {
+          check(get('SELECT 1 FROM revisions WHERE record=? AND version=?',source.id,source.version),
+            'Eine referenzierte Röntgenfassung ist nicht verfügbar.',409);
+        }
+        reviews = await prepareLetterRadiographs(initial.patient,sources);
+      }
+    } catch (error) {
+      if (!(error instanceof Problem)) throw error;
+    }
+    return {sources,reviews};
+  }
+  function portalLetterRead(account,token,id,{sources,reviews}) {
+    const session = sha(token);
+    const active = activeMfaSession(account.id,session);
+    check(active.role === 'patient' && active.patient === account.patient && !mfaStatus(active,session).setupRequired,
+      'Keine Berechtigung.',403);
+    const row = letterRecord(active,id);
+    if (!reviews) return {row,downloadPaused:true};
+    try {
+      checkLetterRadiographs(readPatient(row.patient),sources,reviews);
+      return {row,downloadPaused:false};
+    } catch (error) {
+      if (!(error instanceof Problem)) throw error;
+      return {row,downloadPaused:true};
+    }
+  }
   function normalizeLetter(input,patient,previousSources=[],reviews=new Map()) {
     const draft = letterDraft(input);
     check(Array.isArray(input.sources || []),'Die Aktenbezüge sind ungültig.');
@@ -4496,17 +4588,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'letter.list',patient);
     return rows.map(parseRecord).map(row => letterView(account,row));
   });
-  route('GET', /^\/api\/correspondence\/([0-9a-f-]+)$/, [...clinicalRoles,'patient'], ({account,match}) => {
+  route('GET', /^\/api\/correspondence\/([0-9a-f-]+)$/, [...clinicalRoles,'patient'], async ({account,match,token}) => {
+    if (account.role === 'patient') {
+      const {row,downloadPaused} = portalLetterRead(account,token,match[1],await preparePortalLetterRead(account,match[1]));
+      audit(account.id,'letter.read',row.id);
+      const visible = letterView(account,row);
+      if (downloadPaused) visible.data.downloadPaused = true;
+      return visible;
+    }
     const row = letterRecord(account,match[1]);
     audit(account.id,'letter.read',row.id);
-    if (account.role === 'patient') return letterView(account,row);
     const events = all(`SELECT r.timestamp,r.data,a.name FROM revisions r JOIN accounts a ON a.id=r.author
       WHERE r.record=? ORDER BY r.version DESC`,row.id).map(parseRecord)
       .map(({timestamp,data,name}) => ({timestamp,name,...data.event}));
     return {...row,events,patientName:readPatient(row.patient).name};
   });
-  route('GET', /^\/api\/correspondence\/([0-9a-f-]+)\/pdf$/, [...clinicalRoles,'patient'], ({res,account,match}) => {
-    const row = letterRecord(account,match[1]);
+  route('GET', /^\/api\/correspondence\/([0-9a-f-]+)\/pdf$/, [...clinicalRoles,'patient'], async ({res,account,match,token}) => {
+    const {row,downloadPaused} = account.role === 'patient' ?
+      portalLetterRead(account,token,match[1],await preparePortalLetterRead(account,match[1])) :
+      {row:letterRecord(account,match[1])};
+    check(!downloadPaused,'Der Abruf wird derzeit von Ihrer Praxis geprüft.',409);
     const document = get('SELECT pdf,digest FROM correspondence_documents WHERE record=?',row.id);
     check(document,'Dieser Praxisbrief wurde noch nicht ausgestellt.',404);
     check(sha(document.pdf) === document.digest,'Der archivierte Praxisbrief ist beschädigt.',503);

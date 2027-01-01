@@ -3936,7 +3936,8 @@ function portalCaseCopies(rows,selectedCopy='') {
     esc(displayDate(row.recorded) + ' · ' + copyProgressLabel(row.event,row.coverage)) + '</summary>' +
     detailList([['Angefragter Umfang',row.scope],['Mitteilung der Praxis',row.response],
       ['Erhalt bestätigt',row.receivedAt && timestamp(row.receivedAt)]]) +
-    (row.files ? caseCopyFileList(row.files) + '<div class="actions">' +
+    (row.downloadPaused ? '<p class="panel-copy">Der Abruf wird derzeit von Ihrer Praxis geprüft.</p>' :
+      row.files ? caseCopyFileList(row.files) + '<div class="actions">' +
       '<a class="btn primary" href="/api/portal/case-copies/' + esc(row.id) + '/' + esc(row.version) + '/archive">Aktenkopie herunterladen (ZIP)</a>' +
       (!state.recovery && !row.receivedAt ? button('Erhalt der Kopie bestätigen','case-copy-receipt:' + row.id + ':' + row.version,'check') : '') + '</div>' :
       (!state.recovery && row.channel === 'portal' && (!row.event || row.event === 'reopen') ?
@@ -4107,11 +4108,12 @@ async function letterDetail(id) {
   const [row,catalog] = await Promise.all([api('/correspondence/' + id),isPortal() ? null : api('/correspondence/templates')]);
   const d = row.data;
   const actions = [];
-  if (d.number) actions.push('<a class="btn primary" href="/api/correspondence/' + id + '/pdf">' + icon('file',17) + 'Praxisbrief als PDF</a>');
+  if (d.number && !(isPortal() && d.downloadPaused)) actions.push('<a class="btn primary" href="/api/correspondence/' + id + '/pdf">' + icon('file',17) + 'Praxisbrief als PDF</a>');
   if (isPortal()) {
-    if (!d.receivedAt && !state.recovery) actions.push(button('Erhalt bestätigen','letter-action:' + id + ':receipt','check'));
+    if (!d.downloadPaused && !d.receivedAt && !state.recovery) actions.push(button('Erhalt bestätigen','letter-action:' + id + ':receipt','check'));
     return '<a class="text-link back" href="#documents">‹ Meine Dokumente</a>' + pageHead(d.title,'Praxisbrief ' + d.number,actions.join('')) +
-      panel('Bereitstellung',detailList([['Ausgestellt am',displayDate(d.date)],['Bereitgestellt am',timestamp(d.sharedAt)],
+      panel('Bereitstellung',(d.downloadPaused ? '<p class="panel-copy">Der Abruf wird derzeit von Ihrer Praxis geprüft.</p>' : '') +
+        detailList([['Ausgestellt am',displayDate(d.date)],['Bereitgestellt am',timestamp(d.sharedAt)],
         ['Erhalt bestätigt am',d.receivedAt ? timestamp(d.receivedAt) : '']]));
   }
   const identityIssues = !state.recovery && (d.status === 'Entwurf' || d.status === 'Ausgestellt' && !d.sharedAt) ?

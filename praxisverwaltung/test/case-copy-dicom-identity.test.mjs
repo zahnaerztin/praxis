@@ -121,8 +121,47 @@ test('case copies distinguish unresolved DICOM identity from unrelated historica
     identityConfirmedBirth:birth,identityReason:'Zuordnung anhand fiktiver Unterlagen erneut geprüft'},200,'PUT');
   assert.equal((await admin('radiographs/' + imageRow.id + '/header')).birthReviewRequired,false);
   const final = await admin(copyPath,{...publish,files:[selected(reviewed),selected(newLetter)]});
-  const zip = unzipSync(await portal('portal/case-copies/' + id + '/' + final.version + '/archive'));
+  const archivePath = 'portal/case-copies/' + id + '/' + final.version + '/archive';
+  const originalZip = await portal(archivePath);
+  const zip = unzipSync(originalZip);
   assert.deepEqual(Buffer.from(zip['001.dcm']),image);
   assert.deepEqual(Buffer.from(zip['002.pdf']),newPdf);
+  assert.equal((await admin('correspondence/' + newLetter.id)).data.sources[0].version,imageRow.version);
+  const shared = await admin('correspondence/' + newLetter.id + '/action',{
+    action:'publish',version:newLetter.version,confirmed:true,
+  });
+  const letterPdfPath = 'correspondence/' + newLetter.id + '/pdf';
+  assert.deepEqual(await portal(letterPdfPath),newPdf);
+  const copyReceipt = await portal('portal/case-copies',{id,version:final.version,action:'receipt'});
+  const letterReceipt = await portal('correspondence/' + newLetter.id + '/action',{
+    action:'receipt',version:shared.version,number:newLetter.data.number,
+  });
+  const earlierHistory = await admin(copyPath);
+  const updatedPerson = await admin('patients/' + person.id);
+  const revisedBirth = '1992-01-05';
+  await admin('patients/' + person.id,{...updatedPerson.details,birth:revisedBirth,version:updatedPerson.version},200,'PUT');
+  const paused = (await portal('portal/case-copies')).find(entry => entry.id === id);
+  assert.equal(paused.downloadPaused,true);
+  assert.equal(Object.hasOwn(paused,'files'),false);
+  assert.equal(paused.version,final.version);
+  await portal(archivePath,undefined,409);
+  const pausedLetter = await portal('correspondence/' + newLetter.id);
+  assert.equal(pausedLetter.data.downloadPaused,true);
+  assert.equal(pausedLetter.data.receivedAt,letterReceipt.data.receivedAt);
+  await portal(letterPdfPath,undefined,409);
+  const checkedAgain = await admin('radiographs/' + imageRow.id,{action:'identity',version:reviewed.version,
+    identityConfirmedBirth:revisedBirth,identityReason:'Fiktive erneute Zuordnung bestätigt'},200,'PUT');
+  assert.equal(checkedAgain.version,reviewed.version+1);
+  const available = (await portal('portal/case-copies')).find(entry => entry.id === id);
+  assert.equal(available.version,final.version);
+  assert.equal(available.receivedAt,copyReceipt.receivedAt);
+  assert.notEqual(available.downloadPaused,true);
+  assert.deepEqual(await portal(archivePath),originalZip);
+  assert.deepEqual(await portal(letterPdfPath),newPdf);
+  const restoredLetter = await portal('correspondence/' + newLetter.id);
+  assert.equal(restoredLetter.data.receivedAt,letterReceipt.data.receivedAt);
+  assert.equal(restoredLetter.version,letterReceipt.version);
+  const laterHistory = await admin(copyPath);
+  assert.deepEqual(laterHistory.events,earlierHistory.events);
   assert.equal((await admin('correspondence/' + newLetter.id)).data.sources[0].version,imageRow.version);
 });

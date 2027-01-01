@@ -315,6 +315,24 @@ function summary(db) {
       LIMIT 1`).get();
     assert(!invalid,'Eine AIT-Zuordnung in einer EBZ-PAR-Testdatei ist widersprüchlich.');
   }
+  if (tables.has('ebz_par_transfer_reviews')) {
+    const invalid = db.prepare(`SELECT t.id FROM ebz_par_transfer_reviews t
+      JOIN ebz_exports e ON e.id=t.original_export JOIN ebz_test_replies a ON a.id=t.approval_reply
+      JOIN ebz_test_replies z ON z.id=t.coverage_end_reply
+      JOIN revisions v ON v.record=t.plan AND v.version=t.plan_version
+      WHERE e.message_type IS NOT 'PAR' OR e.plan IS NOT t.plan OR e.plan_version>t.plan_version
+        OR json_extract(v.data,'$.type') IS NOT 'Erstbefund'
+        OR a.export IS NOT e.id OR z.export IS NOT e.id OR a.kind IS NOT 'ANW' OR z.kind IS NOT 'ANW'
+        OR json_extract(a.message,'$.outcome') IS NOT 'Genehmigt'
+        OR json_extract(z.message,'$.code') IS NOT '26' OR coalesce(json_extract(z.message,'$.ended'),'')=''
+        OR json_extract(a.message,'$.payerId') IS NOT json_extract(z.message,'$.payerId')
+        OR json_extract(a.message,'$.decided')>min(json_extract(z.message,'$.decided'),json_extract(z.message,'$.ended'))
+        OR json_extract(t.data,'$.payerId') IS json_extract(a.message,'$.payerId')
+        OR coalesce(json_extract(t.data,'$.newCoverageStart'),'')<=json_extract(z.message,'$.ended')
+        OR coalesce(json_extract(t.data,'$.submissionDate'),'')<max(json_extract(t.data,'$.newCoverageStart'),json_extract(z.message,'$.date'))
+        OR coalesce(json_extract(t.data,'$.evidence'),'')='' LIMIT 1`).get();
+    assert(!invalid,'Eine PAR-Kassenwechselprüfung hat widersprüchliche Versicherungs- oder Genehmigungsbezüge.');
+  }
   if (tables.has('ebz_pmb_basis')) {
     const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
       JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version

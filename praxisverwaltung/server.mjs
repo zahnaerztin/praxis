@@ -1700,6 +1700,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
     const pmbAmendments = all(ebzPmbAmendmentLinks + ` JOIN ebz_exports e ON e.id=m.amendment JOIN records r ON r.id=e.plan
       WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
+    const parTransferReviews = all(parTransferReviewRows + ` JOIN records x ON x.id=t.plan
+      WHERE x.patient=? ORDER BY t.created,t.id`,patient.id).map(parseParTransferReview);
     const eebDocuments = all(`SELECT e.id,e.imported_at,e.data,a.name AS imported_by FROM eeb_test_documents e
       JOIN accounts a ON a.id=e.actor WHERE e.patient=? ORDER BY e.imported_at,e.id`,patient.id)
       .map(row => ({...parseRecord(row),download:'/api/eeb/tests/' + row.id + '/download'}));
@@ -1767,7 +1769,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       JOIN accounts a ON a.id=p.actor LEFT JOIN accounts w ON w.id=p.withdrawn_by
       WHERE r.patient=? ORDER BY p.requested_at,p.id`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
-      ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,pmbBases,pmbAmendments,
+      ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,pmbBases,pmbAmendments,parTransferReviews,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -9029,6 +9031,92 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   const ebzParAmendmentLinks = `SELECT m.*,o.order_number AS original_order_number,o.plan_version AS original_version
     FROM ebz_par_amendments m JOIN ebz_exports o ON o.id=m.original_export`;
+  const parTransferReviewRows = `SELECT t.*,e.order_number AS original_order_number,json_extract(r.message,'$.ended') AS old_coverage_end
+    FROM ebz_par_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export JOIN ebz_test_replies r ON r.id=t.coverage_end_reply`;
+  function parseParTransferReview({data,...review}) {
+    return {...review,...JSON.parse(data)};
+  }
+  function parApprovalBeforeTermination(exportId,termination) {
+    const row = get(`SELECT id,message FROM ebz_test_replies WHERE export=? AND kind='ANW'
+      AND (json_extract(message,'$.date')<? OR (json_extract(message,'$.date')=? AND json_extract(message,'$.time')<=?))
+      AND id IS NOT ? ORDER BY json_extract(message,'$.date') DESC,json_extract(message,'$.time') DESC,rowid DESC LIMIT 1`,
+    exportId,termination.date,termination.date,termination.time,termination.id || null);
+    if (!row) return null;
+    const approval = JSON.parse(row.message);
+    return approval.outcome === 'Genehmigt' && approval.payerId === termination.payerId &&
+      approval.decided <= termination.decided && approval.decided <= termination.ended ? {id:row.id,...approval} : null;
+  }
+  function parTransferBasis(plan) {
+    const extensions = all('SELECT extension FROM ebz_upt_origin WHERE original_record=?',plan);
+    if (extensions.some(row => latestTestAnswer(row.extension)?.outcome === 'Genehmigt')) return null;
+    for (const {id,answer,dispatch,technical_rejection} of ebzCaseTestHistory(plan,'PAR')) {
+      if (answer?.code === '26' && answer.ended) {
+        const approval = parApprovalBeforeTermination(id,answer);
+        return approval ? {id,approval,termination:answer} : null;
+      }
+      if ((answer && answer.outcome !== 'Abgelehnt') || (!answer && dispatch && !technical_rejection)) return null;
+    }
+    return null;
+  }
+  function parTransferCounts(input,approved,submissionDate) {
+    check(input && typeof input === 'object' && !Array.isArray(input),'Erfassen Sie die Leistungen der bisherigen Krankenkasse.');
+    const totals = {};
+    for (const [key,label,max] of [
+      ['four','BEMA 4',approved.four],['atg','ATG',approved.atg],['mhu','MHU',approved.mhu],
+      ['aitA','AITa',approved.aitA],['aitB','AITb',approved.aitB],['beva','BEV a',approved.beva],
+    ]) {
+      const count = String(input[key] ?? '');
+      check(/^\d{1,2}$/.test(count) && Number(count) <= max,
+        'Für ' + label + ' ist eine Anzahl bis höchstens ' + max + ' aus dem genehmigten Behandlungsplan zulässig.',422);
+      totals[key] = Number(count);
+    }
+    const currentSchema = submissionDate >= '2027-01-01';
+    const uptField = currentSchema ? 'uptA' : 'lastUpt';
+    const otherField = currentSchema ? 'lastUpt' : 'uptA';
+    const count = String(input[uptField] ?? '');
+    check((currentSchema ? /^\d{1,2}$/ : /^\d$/).test(count) && (input[otherField] == null || input[otherField] === ''),
+      currentSchema ? 'Erfassen Sie die Anzahl erbrachter UPTa für EBZ 3.0.' :
+        'Erfassen Sie die Ordnungszahl der zuletzt erbrachten UPT für EBZ 2.1.',422);
+    return {...totals,[uptField]:Number(count)};
+  }
+  route('POST', /^\/api\/ebz\/periodontal\/([0-9a-f-]+)\/transfer-review$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.synthetic === true && input.patientAgreement === true && input.confirmed === true,
+      'Bestätigen Sie den fiktiven Kassenwechsel mit geprüftem Anspruchsnachweis und unveränderter Praxis.');
+    const originalId = field(input.original,'Ursprünglicher PAR-Testantrag',36,true);
+    const newCoverageStart = day(input.newCoverageStart,'Beginn bei der neuen Krankenkasse');
+    const submissionDate = day(input.submissionDate,'Vorgesehenes Test-Erstellungsdatum');
+    const payerName = field(input.payerName,'Name der neuen fiktiven Krankenkasse',45,true);
+    const payerId = field(input.payerId,'Haupt-IK der neuen Krankenkasse',9,true);
+    check((submissionDate >= '2027-01-01' ? /^(?:10|95)\d{7}$/ : /^10\d{7}$/).test(payerId),
+      'Das Haupt-IK der neuen Krankenkasse passt nicht zur EBZ-Schemaversion.');
+    const evidence = field(input.evidence,'Nachweis des neuen fiktiven Leistungsanspruchs',1500,true);
+    return transaction(db,() => {
+      const source = recordAccess(account,match[1]);
+      check(source.kind === 'parstatus' && source.data.type === 'Erstbefund','PAR-Erstbefund nicht gefunden.',404);
+      check(source.version === input.version,'Der Befundstand hat sich geändert. Öffnen Sie die Akte erneut.',409);
+      const previous = get("SELECT xml FROM ebz_exports WHERE id=? AND plan=? AND message_type='PAR'",originalId,source.id);
+      check(previous,'Der Bezugsdatensatz gehört nicht zu diesem PAR-Erstbefund.',404);
+      const basis = parTransferBasis(source.id);
+      check(basis?.id === originalId,'Der PAR-Testantrag ist derzeit keine wirksame Grundlage für die Wechselprüfung.',409);
+      const original = readEbzParApplication(previous.xml);
+      check(payerId !== original.parties.payerId,'Das Haupt-IK muss zur neuen Krankenkasse gehören.');
+      check(newCoverageStart > basis.termination.ended && submissionDate >= newCoverageStart &&
+        submissionDate >= basis.termination.date && submissionDate >= '2026-04-01',
+      'Prüfen Sie das Ende bei der alten Kasse, den Beginn bei der neuen Kasse und das geplante Erstellungsdatum.',422);
+      const previousServices = parTransferCounts(input.previousServices,original.plannedServices,submissionDate);
+      const data = JSON.stringify({payerName,payerId,newCoverageStart,submissionDate,evidence,previousServices});
+      const existing = get(`SELECT id FROM ebz_par_transfer_reviews WHERE original_export=? AND plan_version=?
+        AND approval_reply=? AND coverage_end_reply=? AND data=?`,originalId,source.version,basis.approval.id,basis.termination.id,data);
+      if (existing) return {id:existing.id,existing:true};
+      const id = randomUUID();
+      run(`INSERT INTO ebz_par_transfer_reviews
+        (id,plan,plan_version,original_export,approval_reply,coverage_end_reply,data,created,actor) VALUES (?,?,?,?,?,?,?,?,?)`,
+      id,source.id,source.version,originalId,basis.approval.id,basis.termination.id,data,now(),account.id);
+      audit(account.id,'ebz.par.transfer-review.create',id);
+      return {id,existing:false};
+    });
+  });
   function parHasApprovedAmendment(source) {
     return Boolean(get(`SELECT 1 FROM ebz_par_amendments m JOIN ebz_exports e ON e.id=m.amendment
       JOIN ebz_test_replies r ON r.export=m.amendment AND r.kind='ANW'
@@ -9427,6 +9515,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const parInput = parCase ? readEbzParApplication(get('SELECT xml FROM ebz_exports WHERE id=?',entry.id).xml).input : null;
     const recordedAit = parCase ? get('SELECT ait FROM ebz_par_inputs WHERE export=?',entry.id) : null;
     if (recordedAit) Object.assign(parInput,{ait:JSON.parse(recordedAit.ait),aitUnresolved:false});
+    const transferBasis = parCase ? parTransferBasis(entry.plan) : null;
+    let parTransferCandidate = null;
+    if (transferBasis?.id === entry.id) {
+      const previous = readEbzParApplication(get('SELECT xml FROM ebz_exports WHERE id=?',entry.id).xml);
+      parTransferCandidate = {original_order_number:previous.orderNumber,original_issued:previous.issued,
+        old_payer_id:previous.parties.payerId,old_payer_name:previous.parties.insured.Krankenkasse,
+        old_coverage_end:transferBasis.termination.ended,ended_message_date:transferBasis.termination.date,
+        plannedServices:previous.plannedServices};
+    }
+    const parTransferReviews = parCase ? all(parTransferReviewRows + ' WHERE t.original_export=? ORDER BY t.created DESC,t.rowid DESC',
+      entry.id).map(parseParTransferReview) : [];
     const hkpOriginalId = hkpExtension?.original_export || entry.id;
     const hkpExtensions = entry.area === 'ZE' ?
       all(hkpExtensionLinks + ' WHERE h.original_export=? ORDER BY e.rowid',hkpOriginalId) : [];
@@ -9455,6 +9554,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,
       kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
+      parTransferCandidate,parTransferReviews,
       cptOrigin:cptOrigin || null,canAmendCpt:Boolean(cptAmendmentDate),cptAmendmentDate,cptInput,pmbBasis:pmbBasis || null,
       pmbAmendment,canAmendPmb:Boolean(pmbAmendmentDate),pmbAmendmentDate,pmbAmendmentUntil:pmbState?.coverageUntil || null,pmbInput,
       hkpApprovalDate:canExtendHkp ? hkpAnswer.decided : null,
@@ -9680,6 +9780,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const approval = previous ? JSON.parse(previous.message) : null;
         check(approvedHkpTest(approval) && approval.decided <= message.decided && approval.decided <= message.ended,
           'Für die Beendigung fehlt eine zeitlich passende Testgenehmigung derselben Krankenkasse.',422);
+      }
+      if (message.type === 'ANW' && message.code === '26' && message.orderNumber.slice(13,15) === 'PA') {
+        check(originalHeader.type === 'PAR' && message.ended && parApprovalBeforeTermination(request.id,message),
+          'Für das Ende des Leistungsanspruchs fehlt eine zeitlich passende PAR-Testgenehmigung derselben bisherigen Krankenkasse.',422);
       }
       check(message.decision !== '2' || ['MIT','KBR','PMB'].includes(originalHeader.type),
         'Eine Testantwort wegen fehlender Versicherung muss zu einer EBZ-Mitteilung oder Leistungsanzeige gehören.',422);

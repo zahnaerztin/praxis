@@ -151,6 +151,7 @@ function answer(node,metadata) {
   const details = data.Begruendungen;
   const grant = data.Angaben_zur_Bewilligung_von_Zahnersatz;
   const isZer = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'ZE';
+  const isPar = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'PA';
   const noticeType = {KB:'Kieferbruchanzeige',PM:'PMB-Anzeige'}[data.Antragsnummer_Mitteilungsnummer.slice(13,15)];
   check(!noticeType || (code === '10' && decision === '2') || (code === '11' && decision === '3'),
     'Die Rückmeldung passt nicht zu einer ' + noticeType + '.');
@@ -161,7 +162,7 @@ function answer(node,metadata) {
   const limited = ['22','23','26'].includes(code);
   const ended = data.Endedatum || '';
   const decided = data.Datum_der_Entscheidung;
-  if (isZer && code === '26') check(ended,'Bei der Beendigung der Zahnersatzgenehmigung wegen Ende des Leistungsanspruchs fehlt das Endedatum.');
+  if ((isZer || isPar) && code === '26') check(ended,'Bei der Beendigung der Genehmigung wegen Ende des Leistungsanspruchs fehlt das Endedatum.');
   check(decided <= metadata.date,'Das Datum der Entscheidung liegt nach dem Erstellungsdatum der Testdatei.');
   check(decision !== '2' || code === '10','Die Meldung fehlender Versicherung passt nicht zum Verarbeitungskennzeichen.');
   check(code !== '24' || decision === '1','Eine Änderung der Genehmigung benötigt das Antwortkennzeichen „genehmigt“.');
@@ -184,7 +185,7 @@ function answer(node,metadata) {
     orderNumber:data.Antragsnummer_Mitteilungsnummer,code,decision,decided,ended,subsidy,
     reasons:details?.Begruendung || [], explanation:details?.Erlaeuterung || '',
     outcome:limited ? 'Genehmigung beendet' : code === '11' ? 'Ende des Leistungsanspruchs' : code === '24' ? 'Genehmigung geändert' : decision === '2' ? 'Fehlende Versicherung' : decision === '1' ? 'Genehmigt' : 'Abgelehnt',
-    ...(isZer && code === '26' ? {terminationReason:'Ende des Leistungsanspruchs'} : {}),
+    ...((isZer || isPar) && code === '26' ? {terminationReason:'Ende des Leistungsanspruchs'} : {}),
   };
 }
 
@@ -282,12 +283,15 @@ export function readEbzParApplication(xml) {
   const planned = child(para,'Geplante_Leistungen');
   const aitA = Number(value(planned,'Anzahl_Gebuehrennummer_AITa'));
   const aitB = Number(value(planned,'Anzahl_Gebuehrennummer_AITb'));
+  const plannedServices = {four:Number(value(planned,'Anzahl_Gebuehrennummer_4')),
+    atg:Number(value(planned,'Anzahl_Gebuehrennummer_ATG')),mhu:Number(value(planned,'Anzahl_Gebuehrennummer_MHU')),
+    aitA,aitB,beva:Number(value(planned,'Anzahl_Gebuehrennummer_BEVa'))};
   const aitUnresolved = aitA > 0 && aitB > 0;
   const ait = (child(para,'Befunde')?.children || []).filter(tooth => value(tooth,'AIT') === '1')
     .map(tooth => ({tooth:value(tooth,'Zahnangabe'),code:aitUnresolved ? '' : aitA > 0 ? 'AITa' : 'AITb'}));
   const readClinical = node => [node.local,node.children.length ?
     node.children.filter(child => child.local !== 'Antragsnummer_urspruenglicher_Behandlungsplan').map(readClinical) : elementText(node)];
-  return {orderNumber:value(payload,'Antragsnummer'),issued,submissionDate:header.date,
+  return {orderNumber:value(payload,'Antragsnummer'),issued,submissionDate:header.date,plannedServices,
     parties:readEbzApplicationParties(root,header),clinical:JSON.stringify(readClinical(para)),
     input:{issueDate:issued,parodontitis:value(diagnosis,'Parodontitis') === '1',evidence:bone ? 'bone' : 'cal',
       severity:bone || value(staging,'Interdentaler_CAL'),complexity:value(staging,'Komplexitaetsfaktor'),

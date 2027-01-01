@@ -1,4 +1,4 @@
-const identityKey = value => String(value || '').normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('de-DE');
+export const dicomIdentityKey = value => String(value || '').normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('de-DE');
 
 export function dicomSeriesIssue(images,expectedBirth) {
   const first = images[0]?.info;
@@ -11,7 +11,7 @@ export function dicomSeriesIssue(images,expectedBirth) {
   if (images.some(({identity}) => !identity.number && !identity.name && !identity.birth))
     return 'Mindestens eine Datei besitzt keine lesbaren Angaben zur Patientenidentität.';
   for (const key of ['number','issuer','name']) {
-    if (new Set(images.map(({identity}) => identityKey(identity[key])).filter(Boolean)).size > 1)
+    if (new Set(images.map(({identity}) => dicomIdentityKey(identity[key])).filter(Boolean)).size > 1)
       return 'Die DICOM-Köpfe enthalten unterschiedliche Angaben zur Patientenidentität.';
   }
   return '';

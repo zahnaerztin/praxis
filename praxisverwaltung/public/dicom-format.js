@@ -115,7 +115,9 @@ export function readDicom(bytes,parser) {
     assert(!pixel.hadUndefinedLength && pixel.length === length + length%2 && pixel.dataOffset + pixel.length <= bytes.length,
       'Die Größe der DICOM-Pixeldaten stimmt nicht mit den Bildangaben überein.');
   }
-  const acquisition = digitDate(str(ds,'x00080022'));
+  const rawAcquisition = str(ds,'x00080022');
+  const acquisition = digitDate(rawAcquisition);
+  const acquisitionInvalid = Boolean(rawAcquisition && !acquisition);
   const polarity = str(ds,'x20500020');
   const fn = str(ds,'x00281056') || 'LINEAR';
   const intercept = ds.floatString('x00281052') ?? 0;
@@ -144,7 +146,7 @@ export function readDicom(bytes,parser) {
     {frame,position,orientation,spacing} : null;
   const preview = projectionPreview && displayable;
   const stackPreview = classUid === storage + '2' && !localizer && !!geometry && displayable;
-  const info = {uid,study,series,syntax,classUid,classLabel,width,height,frames,stored,photo,acquisition,
+  const info = {uid,study,series,syntax,classUid,classLabel,width,height,frames,stored,photo,acquisition,acquisitionInvalid,
     preview,isCompressed,instance,geometry,stackPreview};
   return {info,identity,ds,layout:{allocated,representation,pixelOffset:pixel.dataOffset,level,window,hasWindow,fn,intercept,slope,
     inverted:polarity ? polarity === 'INVERSE' : photo === 'MONOCHROME1'}};

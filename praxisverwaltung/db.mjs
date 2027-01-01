@@ -181,6 +181,9 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS dicom_assets_patient ON dicom_assets(patient);
     CREATE INDEX IF NOT EXISTS radiograph_original_series ON revisions(json_extract(data,'$.dicom.series')) WHERE version=1;
+    CREATE TABLE IF NOT EXISTS dicom_series_identity (
+      series TEXT PRIMARY KEY, signatures TEXT NOT NULL
+    ) STRICT;
     CREATE TRIGGER IF NOT EXISTS dicom_asset_no_update BEFORE UPDATE ON dicom_assets
       BEGIN SELECT RAISE(ABORT,'DICOM asset is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS dicom_asset_no_delete BEFORE DELETE ON dicom_assets

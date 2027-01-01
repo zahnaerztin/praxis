@@ -59,7 +59,7 @@ import { reprocessingChecks,reprocessingMethods,reprocessingResults,reprocessing
 import { dicomMaxBytes,radiographTypes,radiographOrigins,radiographRegions } from './public/dicom-format.js';
 import { dicomValidator,validateDicom } from './dicom-validation.mjs';
 import { stageDicomSeries } from './dicom-series-upload.mjs';
-import { dicomSeriesIssue,orderedDicomStack } from './public/dicom-series.js';
+import { dicomIdentityKey,dicomSeriesIssue,orderedDicomStack } from './public/dicom-series.js';
 import { accountingCsv,accountingEntries,accountingEventLimit,accountingFormat,accountingMonth,
   accountingPackageLimit,accountingTotals } from './accounting-export.mjs';
 
@@ -2392,14 +2392,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(row.kind === 'scan','Scan nicht gefunden.',404);
     return row;
   }
-  function scanMetadata(input,patient,previous) {
+  function imagingDate(input,patient) {
     const date = day(input.date,'Aufnahmedatum');
     check(date <= localDay(),'Das Aufnahmedatum liegt in der Zukunft.');
     const contextId = field(input.contextId,'Zugehöriger Akteneintrag',36);
     let context = null;
     if (contextId) {
       const source = readRecord(contextId);
-      check(source?.patient === patient && ['note','plan','parstatus','laborder'].includes(source.kind),
+      check(source?.patient === patient.id && ['note','plan','parstatus','laborder'].includes(source.kind),
         'Wählen Sie einen zugehörigen Eintrag aus derselben Patientenakte.');
       context = previous?.context?.id === source.id ? previous.context : {id:source.id,version:source.version,title:source.data.title};
     }
@@ -2422,13 +2422,18 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       catch { throw new Problem(400,'Das Scanformular konnte nicht gelesen werden.'); }
       const allowed = ['title','date','region','origin','units','note','contextId','file'];
       check(Array.from(form.entries()).every(([key,value]) => allowed.includes(key) && form.getAll(key).length === 1 &&
+    check(date >= patient.details.birth,'Das Aufnahmedatum liegt vor dem Geburtsdatum.');
+    return date;
+  }
+  function scanMetadata(input,patient,previous) {
+    const date = imagingDate(input,patient);
         (key === 'file' || typeof value === 'string')),'Das Scanformular enthält ungültige oder doppelte Felder.');
       const file = form.get('file');
       check(file instanceof File && file.size > 0 && file.size <= maxStlBytes,'Wählen Sie eine STL-Datei bis 64 MiB.');
       const filename = field(file.name,'Dateiname',200,true);
       check(/\.stl$/i.test(filename) && !/[\x00-\x1f\x7f/\\]/.test(filename),'Wählen Sie eine Datei mit der Endung .stl.');
       const input = Object.fromEntries(form);
-      scanMetadata(input,patient.id);
+      scanMetadata(input,patient);
       const bytes = Buffer.from(await file.arrayBuffer());
       const digest = sha(bytes);
       const existing = get('SELECT record FROM scan_assets WHERE patient=? AND digest=?',patient.id,digest);
@@ -2436,7 +2441,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return transaction(db,() => {
         activeMfaSession(account.id,sha(token));
         if (existing) return {row:scanRecord(account,existing.record),existing:true};
-        const row = saveRecord('scan',patient.id,{...scanMetadata(input,patient.id),filename,size:file.size,...checked.info},account.id);
+        const row = saveRecord('scan',patient.id,{...scanMetadata(input,readPatient(patient.id)),filename,size:file.size,...checked.info},account.id);
         run('INSERT INTO scan_assets VALUES (?,?,?,?)',row.id,patient.id,digest,checked.content);
         return {row,existing:false};
       });
@@ -2448,7 +2453,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const row = scanRecord(account,match[1]);
       check(input.version === row.version,'Der Scan wurde zwischenzeitlich geändert.',409);
       const correction = field(input.correction,'Grund der Berichtigung',1000,true);
-      return saveRecord('scan',row.patient,{...row.data,...scanMetadata(input,row.patient,row.data),correction},account.id,row);
+      return saveRecord('scan',row.patient,{...row.data,...scanMetadata(input,readPatient(row.patient),row.data),correction},account.id,row);
     });
   });
   route('GET', /^\/api\/scans\/([0-9a-f-]+)\/file$/, clinicalRoles, ({ res,account,match }) => {
@@ -2466,10 +2471,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return row;
   }
   function radiographMetadata(input,patient,original,previous) {
-    const date = day(input.date,'Aufnahmedatum');
-    check(date <= localDay(),'Das Aufnahmedatum liegt in der Zukunft.');
-    const dateReason = original.acquisition && date !== original.acquisition ?
-      field(input.dateReason,'Begründung zum abweichenden DICOM-Aufnahmedatum',1000,true) : '';
+    const date = imagingDate(input,patient);
+    const dateReason = original.acquisitionInvalid || (original.acquisition && date !== original.acquisition) ?
+      field(input.dateReason,'Begründung zum abweichenden oder ungültigen DICOM-Aufnahmedatum',1000,true) : '';
     const origin = one(input.origin,radiographOrigins,'Herkunft');
     const regions = field(input.teeth,'Zähne (FDI)',200).split(/[\s,;]+/).filter(Boolean);
     check(regions.every(tooth => toothPositions.includes(tooth)) && new Set(regions).size === regions.length,
@@ -2478,7 +2482,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     let context = null;
     if (contextId) {
       const source = readRecord(contextId);
-      check(source?.patient === patient && ['note','tooth','parstatus'].includes(source.kind),
+      check(source?.patient === patient.id && ['note','tooth','parstatus'].includes(source.kind),
         'Wählen Sie einen Befund oder Behandlungseintrag aus derselben Patientenakte.');
       context = previous?.context?.id === source.id ? previous.context : {id:source.id,version:source.version,title:source.data.title};
     }
@@ -2498,17 +2502,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function addOrReuseDicom(account,patient,{info,digest,filename,size},input,content) {
     const existing = get('SELECT record,patient,digest FROM dicom_assets WHERE sop_uid=? OR digest=?',info.uid,digest);
     if (existing) {
-      check(existing.patient === patient && existing.digest === digest,
+      check(existing.patient === patient.id && existing.digest === digest,
         'Diese DICOM-Bildkennung ist bereits anderweitig erfasst oder die Originaldatei weicht ab.',409);
       let row = radiographRecord(account,existing.record);
       if (!Object.hasOwn(row.data.dicom,'instance')) {
-        row = saveRecord(row.kind,patient,{...row.data,dicom:info,seriesReadAt:now()},account.id,row);
+        row = saveRecord(row.kind,patient.id,{...row.data,dicom:info,seriesReadAt:now()},account.id,row);
       }
       return {id:row.id,existing:true};
     }
     const data = radiographMetadata(input,patient,info);
-    const row = saveRecord('radiograph',patient,{...data,filename,size,dicom:info,identityCheckedAt:now()},account.id);
-    run('INSERT INTO dicom_assets VALUES (?,?,?,?,?)',row.id,patient,info.uid,digest,content());
+    const row = saveRecord('radiograph',patient.id,{...data,filename,size,dicom:info,identityCheckedAt:now()},account.id);
+    run('INSERT INTO dicom_assets VALUES (?,?,?,?,?)',row.id,patient.id,info.uid,digest,content());
     return {id:row.id,existing:false};
   }
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/radiographs$/, clinicalRoles, async ({req,account,match,token}) => {
@@ -2522,6 +2526,47 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       let form;
       try { form = await new Response(raw,{headers:{'Content-Type':mime}}).formData(); }
       catch { throw new Problem(400,'Das DICOM-Formular konnte nicht gelesen werden.'); }
+  function mergeDicomIdentity(signatures,identity) {
+    for (const key of ['number','issuer','name','birth']) {
+      const value = dicomIdentityKey(identity[key]);
+      if (!value) continue;
+      const signature = sha(value);
+      check(!signatures[key] || signatures[key] === signature,
+        'Die Patientenangaben im DICOM-Kopf weichen von früher gespeicherten Bildern dieser Serie ab.',409);
+      signatures[key] = signature;
+    }
+  }
+  const originalDicomSeries = `FROM revisions v JOIN dicom_assets d ON d.record=v.record
+    WHERE v.version=1 AND json_extract(v.data,'$.dicom.series')=?`;
+  const readDicomSeriesIdentity = series => get('SELECT signatures FROM dicom_series_identity WHERE series=?',series);
+  async function inspectArchivedDicomSeries(info,patient) {
+    checkDicomSeriesOwner(info,patient);
+    if (readDicomSeriesIdentity(info.series)) return null;
+    const records = all('SELECT d.record ' + originalDicomSeries,info.series);
+    const signatures = {};
+    if (records.length) {
+      const validator = dicomValidator();
+      try {
+        for (const {record} of records) {
+          const asset = get('SELECT digest,content FROM dicom_assets WHERE record=?',record);
+          check(asset && sha(asset.content) === asset.digest,'Eine gespeicherte DICOM-Datei der Serie ist beschädigt.',503);
+          const {identity} = await validator.validate(asset.content);
+          mergeDicomIdentity(signatures,identity);
+        }
+      } finally { await validator.close(); }
+    }
+    return {signatures,count:records.length};
+  }
+  function bindDicomSeriesIdentity(info,patient,inspection,identities) {
+    checkDicomSeriesOwner(info,patient);
+    const stored = readDicomSeriesIdentity(info.series);
+    if (!stored) check(inspection && inspection.count === get('SELECT count(*) AS total ' + originalDicomSeries,info.series).total,
+      'Die Serie wurde während der Prüfung ergänzt. Wiederholen Sie den Import.',409);
+    const signatures = stored ? JSON.parse(stored.signatures) : inspection.signatures;
+    for (const identity of identities) mergeDicomIdentity(signatures,identity);
+    run(`INSERT INTO dicom_series_identity VALUES (?,?)
+      ON CONFLICT(series) DO UPDATE SET signatures=excluded.signatures`,info.series,JSON.stringify(signatures));
+  }
       const allowed = ['title','date','dateReason','origin','teeth','source','contextId','type','region','indication','finding','exposure',
         'expectedUid','expectedDigest','confirmed','file'];
       check(Array.from(form.entries()).every(([key,value]) => allowed.includes(key) && form.getAll(key).length === 1 &&
@@ -2541,8 +2586,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const currentPatient = readPatient(patient.id);
         check(!checked.birth || checked.birth === currentPatient.details.birth,
           'Das DICOM-Geburtsdatum weicht von der ausgewählten Patientenakte ab.',409);
-        checkDicomSeriesOwner(checked.info,patient.id);
-        const result = addOrReuseDicom(account,patient.id,{info:checked.info,digest,filename,size:file.size},input,() => checked.content);
+        bindDicomSeriesIdentity(checked.info,patient.id,inspection,[checked.identity]);
+        const result = addOrReuseDicom(account,currentPatient,{info:checked.info,digest,filename,size:file.size},input,() => checked.content);
         return {row:radiographRecord(account,result.id),existing:result.existing};
       });
     } finally { imagingUploadActive = false; }
@@ -2563,6 +2608,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
             try { checked = await validator.validate(file.read()); }
             catch (error) {
               if (error instanceof Problem) throw new Problem(error.status,'Datei ' + (index+1) + ': ' + error.message);
+      const inspection = await inspectArchivedDicomSeries(checked.info,patient.id);
               throw error;
             }
             const digest = sha(checked.content);
@@ -2576,8 +2622,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           const currentPatient = readPatient(patient.id);
           const issue = dicomSeriesIssue(images,currentPatient.details.birth);
           check(!issue,issue,409);
-          checkDicomSeriesOwner(images[0].info,patient.id);
-          const imported = images.map((image,index) => addOrReuseDicom(account,patient.id,image,input,files[index].read));
+          bindDicomSeriesIdentity(images[0].info,patient.id,inspection,images.map(image => image.identity));
+          const imported = images.map((image,index) => addOrReuseDicom(account,currentPatient,image,input,files[index].read));
           const existing = imported.filter(item => item.existing).length;
           audit(account.id,'radiograph.series.import',imported[0].id);
           return {id:imported[0].id,imported:imported.length-existing,existing};
@@ -2598,6 +2644,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/radiographs\/([0-9a-f-]+)\/series$/, clinicalRoles, ({account,match}) => {
     const result = seriesInventory(account,match[1]);
     audit(account.id,'radiograph.series.read',result.row.id);
+        const inspection = await inspectArchivedDicomSeries(images[0].info,patient.id);
     return result;
   });
   route('GET', /^\/api\/radiographs\/([0-9a-f-]+)\/series\/archive$/, clinicalRoles, ({req,res,account,match}) => {
@@ -2623,7 +2670,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(row.version === input.version,'Der Röntgeneintrag wurde zwischenzeitlich geändert.',409);
       const correction = field(input.correction,'Grund der Berichtigung oder Befundergänzung',1500,true);
       return saveRecord(row.kind,row.patient,{
-        ...row.data,...radiographMetadata(input,row.patient,row.data.dicom,row.data),correction,
+        ...row.data,...radiographMetadata(input,readPatient(row.patient),row.data.dicom,row.data),correction,
       },account.id,row);
     });
   });

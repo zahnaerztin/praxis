@@ -971,8 +971,8 @@ function radiographListing(rows,patient) {
 function radiographDetails(d) {
   return detailList([['Aufnahmedatum',displayDate(d.date)],['Aufnahmeart',d.type],['Herkunft',d.origin],
     ['Quelle / Praxisgerät',d.source],['Aufnahmebereich',d.region],['Zähne nach FDI',d.teeth.join(', ')],
-    ['DICOM-Aufnahmedatum',d.dicom.acquisition ? displayDate(d.dicom.acquisition) : ''],
-    ['Grund für abweichendes Aufnahmedatum',d.dateReason],['Rechtfertigende Indikation oder dokumentierter Anlass',d.indication],
+    ['DICOM-Aufnahmedatum',d.dicom.acquisitionInvalid ? 'Ungültiges Datum im Dateikopf' : d.dicom.acquisition ? displayDate(d.dicom.acquisition) : ''],
+    ['Begründung zum dokumentierten Aufnahmedatum',d.dateReason],['Rechtfertigende Indikation oder dokumentierter Anlass',d.indication],
     ['Expositionsangaben laut Gerät oder Protokoll',d.exposure],['Originaldatei',d.filename],
     ['DICOM-Bildtyp',d.dicom.classLabel],['Bildmatrix',d.dicom.width + ' × ' + d.dicom.height + ' Pixel'],
     ['Bildebenen',String(d.dicom.frames)],['Gespeicherte Bittiefe',String(d.dicom.stored)],
@@ -1050,7 +1050,7 @@ async function radiographForm(patientId,id,batch=false) {
       input('teeth','Zähne nach FDI (optional)',d.teeth?.join(' ')) +
       input('source','Externe Quelle oder Praxisgerät',d.source) +
       select('contextId','Zugehöriger Befund oder Behandlungseintrag',linked,d.context?.id || '',false) +
-      '<div class="wide" data-dicom-date-reason hidden>' + area('dateReason','Begründung zum abweichenden DICOM-Aufnahmedatum',d.dateReason) + '</div>' +
+      '<div class="wide" data-dicom-date-reason hidden>' + area('dateReason','Begründung zum abweichenden oder ungültigen DICOM-Aufnahmedatum',d.dateReason) + '</div>' +
       area('indication','Rechtfertigende Indikation oder dokumentierter Anlass',d.indication,false) +
       area('exposure','Expositionsangaben laut Gerät oder Protokoll',d.exposure,false) +
       area('finding','Röntgenbefund',d.finding,false) + (id ? area('correction','Grund der Berichtigung oder Befundergänzung','') : '')),
@@ -1094,13 +1094,15 @@ async function radiographForm(patientId,id,batch=false) {
     const external = form.elements.origin.value === 'Extern übernommen';
     form.elements.source.required = external;
     form.elements.indication.required = !external;
-    const acquisitions = row ? [row.data.dicom.acquisition] : inspected.map(item => item.info.acquisition);
-    setFormGroup(dateReason,Boolean(form.elements.date.value && acquisitions.some(date => date && date !== form.elements.date.value)));
+    const headers = row ? [row.data.dicom] : inspected.map(item => item.info);
+    setFormGroup(dateReason,headers.some(({acquisition,acquisitionInvalid}) => acquisitionInvalid ||
+      Boolean(form.elements.date.value && acquisition && acquisition !== form.elements.date.value)));
   };
   form.elements.origin.addEventListener('change',syncFields);
   form.elements.date.addEventListener('change',syncFields);
   form.elements.date.max = state.today;
   syncFields();
+  form.elements.date.min = patient.details.birth;
   if (row) return;
   const checkBox = form.elements.confirmed;
   const indicator = form.querySelector('[data-dicom-identity]');
@@ -1148,8 +1150,10 @@ async function radiographForm(patientId,id,batch=false) {
         identity.birth && identity.birth !== patient.details.birth ? 'Das Geburtsdatum weicht von dieser Akte ab.' : '';
       const acquired = [...new Set(inspected.map(item => item.info.acquisition).filter(Boolean))];
       indicator.innerHTML = detailList([['Name laut DICOM',identity.name],['Patientenkennung laut DICOM',identity.number],
+      const dates = acquired.map(displayDate);
+      if (inspected.some(item => item.info.acquisitionInvalid)) dates.push('Ungültiges Datum im Dateikopf');
         ['Geburtsdatum laut DICOM',identity.birth ? displayDate(identity.birth) : ''],
-        ['Bildtyp laut DICOM',info.classLabel],['Aufnahmedatum laut DICOM',acquired.map(displayDate).join(' · ')],
+        ['Bildtyp laut DICOM',info.classLabel],['Aufnahmedatum laut DICOM',dates.join(' · ')],
         ...(batch ? [['Lokal geprüfte Dateien',String(files.length)]] : [])]) +
         (issue ? '<p class="form-error">' + esc(issue) + '</p>' : '');
       checkBox.disabled = !!issue;

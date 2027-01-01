@@ -714,7 +714,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const migrationPath = `migration?from=${today}&to=${today}`;
   const migration = (await request(migrationPath,{cookie:admin})).result;
   assert.deepEqual(migration.actual,{patients:1,documents:0,invoices:1,opening:5000});
-  assert.deepEqual(migration.archive.totals,{batches:8,services:153,findings:32,psi:31,par:1,prosthetic:0,kfoPlans:0,kfoDetails:0,kbrPlans:0,kglPlans:0,invoiceRows:7,
+  assert.deepEqual(migration.archive.totals,{batches:8,services:153,findings:32,psi:31,par:1,prosthetic:0,kfoPlans:0,kfoDetails:0,kbrPlans:0,kglPlans:0,prophylaxis:0,invoiceRows:7,
     ebzFiles:4,zeEbzFiles:0,kfoEbzFiles:0,kbrEbzFiles:0,kglEbzFiles:0,labFiles:0,linkedReceivables:1,linkedOpening:5000});
   assert.deepEqual(migration.archive.labFiles,[]);
   assert.deepEqual(migration.archive.zeEbzFiles,[]);
@@ -726,7 +726,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.ok(migration.archive.receivables.some(item => item.patient === patient && item.id === legacyImported.id &&
     item.batch === invoiceBatch.id && item.line === importedInvoices[0].line && item.opening === 5000));
   const outsidePeriod = (await request('migration?from=2000-01-01&to=2000-01-01',{cookie:admin})).result;
-  assert.deepEqual(outsidePeriod.archive.totals,{batches:0,services:0,findings:0,psi:0,par:0,prosthetic:0,kfoPlans:0,kfoDetails:0,kbrPlans:0,kglPlans:0,invoiceRows:0,
+  assert.deepEqual(outsidePeriod.archive.totals,{batches:0,services:0,findings:0,psi:0,par:0,prosthetic:0,kfoPlans:0,kfoDetails:0,kbrPlans:0,kglPlans:0,prophylaxis:0,invoiceRows:0,
     ebzFiles:0,zeEbzFiles:0,kfoEbzFiles:0,kbrEbzFiles:0,kglEbzFiles:0,labFiles:0,linkedReceivables:0,linkedOpening:0});
   assert.equal(outsidePeriod.archive.batches.length,0);
   assert.deepEqual(outsidePeriod.archive.labFiles,[]);
@@ -744,7 +744,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(discrepancy.agrees,false);
   const review = (await request('migration/reviews',{cookie:admin,body:reviewBody})).result;
   const reviewExport = (await request(`migration/reviews/${review.id}/export`,{cookie:admin})).result;
-  assert.equal(reviewExport.report.format,'praxiszimmer.migration.review.v9');
+  assert.equal(reviewExport.report.format,'praxiszimmer.migration.review.v10');
   const migrationPrint = await fetch(origin + `/api/migration/reviews/${review.id}/print`,{headers:{cookie:admin}});
   assert.equal(migrationPrint.status,200);
   const migrationHtml = await migrationPrint.text();
@@ -949,7 +949,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     expectedArchive:{invoiceRows:7,ebzFiles:4,labFiles:2}},status:400});
   const oneLabReview = (await request('migration/reviews',{cookie:admin,body:oneLabReviewBody})).result;
   const oneLabExport = (await request(`migration/reviews/${oneLabReview.id}/export`,{cookie:admin})).result;
-  assert.equal(oneLabExport.report.format,'praxiszimmer.migration.review.v9');
+  assert.equal(oneLabExport.report.format,'praxiszimmer.migration.review.v10');
   assert.equal(oneLabExport.report.archive.totals.labFiles,1);
   assert.equal(oneLabExport.report.archive.labFiles[0].digest,labChecked.digest);
   assert.equal(oneLabExport.report.expectedArchive.labFiles,1);
@@ -997,7 +997,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     assert.equal(labBackup.prepare('SELECT count(*) AS n FROM sws_lab_files').get().n,2);
     assert.deepEqual(Buffer.from(labBackup.prepare('SELECT xml FROM sws_lab_files WHERE batch=? AND line=?').get(groupedBatch.id,labLine).xml),labBytes);
     const savedLabReport = JSON.parse(labBackup.prepare('SELECT report FROM migration_reviews WHERE id=?').get(oneLabReview.id).report);
-    assert.equal(savedLabReport.format,'praxiszimmer.migration.review.v9');
+    assert.equal(savedLabReport.format,'praxiszimmer.migration.review.v10');
     assert.equal(savedLabReport.archive.labFiles[0].digest,labChecked.digest);
   } finally { labBackup.close(); }
   const legacyReportPath = join(directory,'legacy-v2-source.sqlite');
@@ -1022,12 +1022,14 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     delete report.archive.totals.kfoDetails;
     delete report.archive.totals.kbrPlans;
     delete report.archive.totals.kglPlans;
+    delete report.archive.totals.prophylaxis;
     for (const batch of report.archive.batches) {
       delete batch.counts.prosthetic;
       delete batch.counts.kfoPlans;
       delete batch.counts.kfoDetails;
       delete batch.counts.kbrPlans;
       delete batch.counts.kglPlans;
+      delete batch.counts.prophylaxis;
     }
     delete report.expectedArchive.labFiles;
     const digest = createHash('sha256').update(JSON.stringify({actor:stored.actor,report})).digest('hex');
@@ -1135,7 +1137,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     expectedArchive:{invoiceRows:7,ebzFiles:4,labFiles:2,prosthetic:3}};
   const zeReview = (await request('migration/reviews',{cookie:admin,body:zeReviewBody})).result;
   const zeReport = (await request(`migration/reviews/${zeReview.id}/export`,{cookie:admin})).result.report;
-  assert.equal(zeReport.format,'praxiszimmer.migration.review.v9');
+  assert.equal(zeReport.format,'praxiszimmer.migration.review.v10');
   assert.equal(zeReport.expectedArchive.prosthetic,3);
   assert.equal(zeReport.archive.totals.prosthetic,3);
   assert.equal(zeReport.archive.batches.find(item => item.id === zeBatch.id).counts.prosthetic,2);
@@ -1211,7 +1213,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-FEH/2.0" ik_krankenkasse="100000001"
     erstellungsdatum="20270103" erstellungszeit="11:00:00" verfahrenskennzeichen="TEBZ0" logische_version="3.0.0" nachrichtentyp="FEH">
     <Fehlernachricht><r:Antragsnummer_Mitteilungsnummer>${number}</r:Antragsnummer_Mitteilungsnummer>
-    <r:MessageID>fehler@praxis.invalid</r:MessageID><r:Fehler><r:Fehlerinformation><r:Fehlernummer>01001</r:Fehlernummer>
+    <r:MessageID>fehler@praxis.invalid</r:MessageID><r:Fehler><r:Fehlerinformation><r:Fehlernummer>01001</r:Fehlernummer><r:Fehlertext>XML-Schemafehler im Test</r:Fehlertext>
     </r:Fehlerinformation></r:Fehler></Fehlernachricht></Nutzdaten>`;
   const zeArtifacts = [
     {number:initialZe.orderNumber,name:'Erstantrag.xml',fileType:'1',type:'ZER',xml:initialZe.xml},
@@ -1250,7 +1252,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     expectedArchive:{invoiceRows:7,ebzFiles:4,labFiles:2,prosthetic:53,zeEbzFiles:0}};
   const beforeZeEbzReview = (await request('migration/reviews',{cookie:admin,body:zeEbzReviewBody})).result;
   const beforeZeEbzReport = (await request(`migration/reviews/${beforeZeEbzReview.id}/export`,{cookie:admin})).result;
-  assert.equal(beforeZeEbzReport.report.format,'praxiszimmer.migration.review.v9');
+  assert.equal(beforeZeEbzReport.report.format,'praxiszimmer.migration.review.v10');
   assert.deepEqual(beforeZeEbzReport.report.archive.zeEbzFiles,[]);
   const zeEbzPaths = zeArtifacts.map((item,index) => ({...item,line:zeEbzEvent.prostheticRecords[index].line,
     path:`${base}/${zeEbzBatch.id}/ze-ebz/${zeEbzEvent.prostheticRecords[index].line}`}));
@@ -1347,7 +1349,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const withZeEbzReview = (await request('migration/reviews',{cookie:admin,body:withZeEbzReviewBody})).result;
   assert.equal(withZeEbzReview.agrees,true);
   const withZeEbzReport = (await request(`migration/reviews/${withZeEbzReview.id}/export`,{cookie:admin})).result;
-  assert.equal(withZeEbzReport.report.format,'praxiszimmer.migration.review.v9');
+  assert.equal(withZeEbzReport.report.format,'praxiszimmer.migration.review.v10');
   assert.equal(withZeEbzReport.report.expectedArchive.zeEbzFiles,8);
   assert.equal(withZeEbzReport.report.archive.totals.zeEbzFiles,8);
   assert.equal(withZeEbzReport.report.archive.zeEbzFiles.length,8);
@@ -1554,7 +1556,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const kfoReview = (await request('migration/reviews',{cookie:admin,body:{...withZeEbzReviewBody,fingerprint:kfoMigration.fingerprint,
     expectedArchive:{...withZeEbzReviewBody.expectedArchive,prosthetic:54,zeEbzFiles:9,kfoPlans:5}}})).result;
   const kfoReport = (await request(`migration/reviews/${kfoReview.id}/export`,{cookie:admin})).result.report;
-  assert.equal(kfoReport.format,'praxiszimmer.migration.review.v9');
+  assert.equal(kfoReport.format,'praxiszimmer.migration.review.v10');
   assert.equal(kfoReport.expectedArchive.kfoPlans,5);
   assert.equal(kfoReport.archive.totals.kfoDetails,1);
   const kfoBackupPath = join(directory,'kfo-backup.sqlite');
@@ -1723,7 +1725,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const kfoEbzReview = (await request('migration/reviews',{cookie:admin,body:kfoEbzReviewBody})).result;
   assert.equal(kfoEbzReview.agrees,true);
   const kfoEbzReport = (await request(`migration/reviews/${kfoEbzReview.id}/export`,{cookie:admin})).result.report;
-  assert.equal(kfoEbzReport.format,'praxiszimmer.migration.review.v9');
+  assert.equal(kfoEbzReport.format,'praxiszimmer.migration.review.v10');
   assert.equal(kfoEbzReport.expectedArchive.kfoEbzFiles,8);
   assert.equal(kfoEbzReport.archive.totals.kfoEbzFiles,8);
   assert.equal(kfoEbzReport.archive.kfoEbzFiles.length,8);
@@ -1870,7 +1872,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const jawReview = (await request('migration/reviews',{cookie:admin,body:{...kfoEbzReviewBody,
     fingerprint:jawMigration.fingerprint,expectedArchive:{...kfoEbzReviewBody.expectedArchive,kbrPlans:2,kglPlans:2}}})).result;
   const jawReport = (await request(`migration/reviews/${jawReview.id}/export`,{cookie:admin})).result.report;
-  assert.equal(jawReport.format,'praxiszimmer.migration.review.v9');
+  assert.equal(jawReport.format,'praxiszimmer.migration.review.v10');
   assert.equal(jawReport.expectedArchive.kbrPlans,2);
   assert.equal(jawReport.expectedArchive.kglPlans,2);
   assert.equal(jawReport.archive.totals.kbrPlans,2);
@@ -2049,7 +2051,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const jawEbzReview = (await request('migration/reviews',{cookie:admin,body:jawEbzReviewBody})).result;
   assert.equal(jawEbzReview.agrees,true);
   const jawEbzReport = (await request(`migration/reviews/${jawEbzReview.id}/export`,{cookie:admin})).result.report;
-  assert.equal(jawEbzReport.format,'praxiszimmer.migration.review.v9');
+  assert.equal(jawEbzReport.format,'praxiszimmer.migration.review.v10');
   assert.equal(jawEbzReport.expectedArchive.kbrEbzFiles,6);
   assert.equal(jawEbzReport.expectedArchive.kglEbzFiles,6);
   assert.equal(jawEbzReport.archive.totals.kbrEbzFiles,6);
@@ -2070,4 +2072,147 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     } finally { damaged.close(); }
     await assert.rejects(saveBackup(backupPath,join(directory,'invalid-' + kind + '-ebz.sqlite')));
   }
+  const plaqueValues = Array(32).fill(' ');
+  for (const [index,value] of [[1,'-'],[2,'0'],[7,'1'],[8,'+'],[15,'-'],[16,'0'],[23,'1'],[24,'+'],[30,'-']]) plaqueValues[index] = value;
+  const plaqueSeries = plaqueValues.join('');
+  const otherPlaqueValues = Array(32).fill(' ');
+  for (const [index,value] of [[0,'0'],[1,'1'],[16,'0'],[31,'1']]) otherPlaqueValues[index] = value;
+  const otherPlaqueSeries = otherPlaqueValues.join('');
+  const bleedingValues = Array(28).fill(' ');
+  for (const [index,value] of [[0,'+'],[6,'-'],[7,'0'],[13,'1'],[14,'+'],[20,'-'],[21,'0'],[26,'1']]) bleedingValues[index] = value;
+  const bleedingSeries = bleedingValues.join('');
+  const ipFirstRows = [
+    'I002 0^1^1',`I003 v^${plaqueSeries}^m^${otherPlaqueSeries}`,
+    `I003 v^${otherPlaqueSeries}`,'I004 Fiktive Plaquebemerkung',
+    'I005 0^1^2',`I006 m^${bleedingSeries}`,'I007 Fiktive Blutungsbemerkung',
+    'I008 j^n^Fiktiver Befund^16c^54m^01G',
+  ];
+  const ipSecondRows = ['I002 0^1^1',`I003 v^${otherPlaqueSeries}`];
+  const ipIncompleteRows = ['I002 0^1^9','I003 v^0+^m','I005 0^1^1','I006 m^+ -'];
+  const ipFirstGroup = ['I001 02012020^1^1^01012019^1',...ipFirstRows];
+  const ipSource = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
+    'I000 2','I001 02012020^1^1^01012019^1','I004 Fremde Bemerkung',
+    'I000 1',...ipFirstGroup,'I001 02012020^1^2^01012019^1',...ipSecondRows,
+    ...ipFirstGroup,'I001 03012020^1^3^01012019^1',...ipIncompleteRows]);
+  const beforeIp = new DatabaseSync(database,{readOnly:true});
+  const beforeIpRecords = beforeIp.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient);
+  const beforeIpExports = beforeIp.prepare('SELECT count(*) AS n FROM ebz_exports').get().n;
+  beforeIp.close();
+  await request(`patients/${otherPatient}/sws-history/preview?name=SWS-KART.001`,
+    {cookie:admin,body:ipSource,binary:true,status:409});
+  await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','I000 1','I003 v^0+']),admin,400);
+  await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','I000 1','I001 32012020^1^1^01012019^1']),admin,400);
+  for (const cookie of [office,portal,clinical]) await preview(ipSource,cookie,403);
+  const ipPreview = (await preview(ipSource)).result;
+  assert.equal(ipPreview.total,4);
+  assert.equal(ipPreview.prophylaxisCount,4);
+  assert.equal(ipPreview.servicesCount,0);
+  const ipEvents = ipPreview.events;
+  assert.ok(ipEvents.every(item => item.recordType === 'I001'));
+  assert.deepEqual(ipEvents.map(item => item.date),['2020-01-02','2020-01-02','2020-01-02','2020-01-03']);
+  assert.deepEqual(ipEvents[0].planFields,['02012020','1','1','01012019','1']);
+  assert.deepEqual(ipEvents[1].planFields,['02012020','1','2','01012019','1']);
+  assert.notEqual(ipEvents[0].line,ipEvents[2].line);
+  assert.deepEqual(ipEvents[0].prophylaxisRecords.map(item => item.recordType),['I002','I003','I003','I004','I005','I006','I007','I008']);
+  assert.deepEqual(ipEvents[0].prophylaxisRecords.map(item => item.line),ipFirstRows.map((_,index) => ipEvents[0].line + index + 1));
+  assert.deepEqual(ipEvents[0].prophylaxisRecords[1].fields,['v',plaqueSeries,'m',otherPlaqueSeries]);
+  assert.deepEqual(ipEvents[0].prophylaxisRecords[2].fields,['v',otherPlaqueSeries]);
+  assert.deepEqual(ipEvents[0].prophylaxisRecords[5].fields,['m',bleedingSeries]);
+  assert.equal(ipEvents[0].prophylaxisRecords[1].fields[1].length,32);
+  assert.equal(ipEvents[0].prophylaxisRecords[5].fields[1].length,28);
+  assert.equal(ipEvents[0].prophylaxisRecords[1].fields[1][0],' ');
+  assert.equal(ipEvents[0].prophylaxisRecords[1].fields[1][31],' ');
+  assert.equal(ipEvents[0].prophylaxisRecords[5].fields[1][27],' ');
+  assert.deepEqual(ipEvents[0].prophylaxisRecords[7].fields,['j','n','Fiktiver Befund','16c','54m','01G']);
+  assert.deepEqual(ipEvents[3].prophylaxisRecords.map(item => item.fields),[['0','1','9'],['v','0+','m'],['0','1','1'],['m','+ -']]);
+  for (const child of ipEvents[0].prophylaxisRecords) {
+    assert.equal(Object.hasOwn(child,'raw'),false);
+    assert.equal(Object.hasOwn(child,'rawDigest'),false);
+  }
+  const ipBatch = (await request(base,{cookie:admin,body:{draft:ipPreview.id,token:ipPreview.token,confirmed:true}})).result;
+  assert.equal(ipBatch.created,4);
+  const ipSaved = (await request(`${base}/${ipBatch.id}`,{cookie:clinical})).result;
+  assert.equal(ipSaved.prophylaxisCount,4);
+  assert.deepEqual(ipSaved.events,ipEvents);
+  assert.equal((await request(base,{cookie:clinical})).result.batches.find(item => item.id === ipBatch.id).prophylaxisCount,4);
+  for (const child of ipEvents[0].prophylaxisRecords) {
+    const referenced = (await request(`${base}/${ipBatch.id}?line=${child.line}`,{cookie:clinical})).result;
+    assert.ok(referenced.events.some(item => item.line === ipEvents[0].line));
+  }
+  for (const cookie of [office,portal]) await request(`${base}/${ipBatch.id}`,{cookie,status:403});
+  const ipSearchPath = `patients/${patient}/sws-prophylaxis`;
+  const ipSearch = (await request(ipSearchPath + '?from=2020-01-02&to=2020-01-02',{cookie:clinical})).result;
+  assert.deepEqual([ipSearch.total,ipSearch.page,ipSearch.pages],[3,1,1]);
+  assert.equal(new Set(ipSearch.sessions.map(item => item.line)).size,3);
+  assert.ok(ipSearch.sessions.every(item => item.batch === ipBatch.id && item.date === '2020-01-02'));
+  assert.equal((await request(ipSearchPath + '?from=2020-01-03&to=2020-01-03',{cookie:clinical})).result.total,1);
+  assert.equal((await request(`patients/${otherPatient}/sws-prophylaxis`,{cookie:clinical})).result.total,0);
+  for (const cookie of [office,portal]) await request(ipSearchPath,{cookie,status:403});
+  await request(ipSearchPath + '?page=0',{cookie:clinical,status:400});
+  const repeatedIp = (await preview(ipSource)).result;
+  assert.equal(repeatedIp.total,0);
+  assert.equal(repeatedIp.duplicates,4);
+  const ipMigration = (await request(migrationPath,{cookie:admin})).result;
+  assert.equal(ipMigration.archive.totals.prophylaxis,4);
+  assert.equal(ipMigration.archive.batches.find(item => item.id === ipBatch.id).counts.prophylaxis,4);
+  const ipReviewBody = {...jawEbzReviewBody,fingerprint:ipMigration.fingerprint,
+    expectedArchive:{...jawEbzReviewBody.expectedArchive,prophylaxis:4}};
+  await request('migration/reviews',{cookie:admin,body:{...ipReviewBody,
+    expectedArchive:{...ipReviewBody.expectedArchive,prophylaxis:5}},status:400});
+  const ipReview = (await request('migration/reviews',{cookie:admin,body:ipReviewBody})).result;
+  assert.equal(ipReview.agrees,true);
+  const ipReport = (await request(`migration/reviews/${ipReview.id}/export`,{cookie:admin})).result;
+  assert.equal(ipReport.report.format,'praxiszimmer.migration.review.v10');
+  assert.equal(ipReport.report.expectedArchive.prophylaxis,4);
+  assert.equal(ipReport.report.archive.totals.prophylaxis,4);
+  const ipPrint = await fetch(origin + `/api/migration/reviews/${ipReview.id}/print`,{headers:{cookie:admin}});
+  assert.equal(ipPrint.status,200);
+  assert.match(await ipPrint.text(),/Prophylaxe/i);
+  const changedIpFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','I000 1',
+    ipFirstGroup[0],...ipFirstRows.map(row => row === 'I004 Fiktive Plaquebemerkung' ? 'I004 Spätere Plaquebemerkung' : row)]);
+  const changedIp = (await preview(changedIpFile)).result;
+  assert.equal(changedIp.total,1);
+  await request(base,{cookie:admin,body:{draft:changedIp.id,token:changedIp.token,confirmed:true}});
+  assert.deepEqual((await request(`${base}/${ipBatch.id}`,{cookie:clinical})).result.events,ipEvents);
+  await request('migration/reviews',{cookie:admin,body:ipReviewBody,status:409});
+  assert.deepEqual((await request(`migration/reviews/${ipReview.id}/export`,{cookie:admin})).result,ipReport);
+  const withoutIpCounts = Buffer.from(ipSource.toString('latin1').replace(/^X006 .*\n/m,''),'latin1');
+  assert.equal((await preview(withoutIpCounts)).result.hasClosingCounts,false);
+  const afterIp = new DatabaseSync(database,{readOnly:true});
+  try {
+    assert.deepEqual(afterIp.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),beforeIpRecords);
+    assert.equal(afterIp.prepare('SELECT count(*) AS n FROM ebz_exports').get().n,beforeIpExports);
+  } finally { afterIp.close(); }
+  const ipZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(ipZip.status,200);
+  const ipFiles = unzipSync(new Uint8Array(await ipZip.arrayBuffer()));
+  const ipArchive = JSON.parse(new TextDecoder().decode(ipFiles['Akte.json']));
+  const storedIp = ipArchive.entries.find(entry => entry.id === ipBatch.id).versions[0].data.events[0];
+  assert.equal(Buffer.from(storedIp.raw,'base64').toString('latin1'),ipFirstGroup[0]);
+  assert.deepEqual(storedIp.prophylaxisRecords.map(item => Buffer.from(item.raw,'base64').toString('latin1')),ipFirstRows);
+  const ipBackupPath = join(directory,'ip-backup.sqlite');
+  await saveBackup(database,ipBackupPath);
+  const legacyV9Path = join(directory,'legacy-v9-source.sqlite');
+  await saveBackup(database,legacyV9Path);
+  const legacyV9 = new DatabaseSync(legacyV9Path);
+  try {
+    const stored = legacyV9.prepare('SELECT actor,report FROM migration_reviews WHERE id=?').get(jawEbzReview.id);
+    const report = JSON.parse(stored.report);
+    report.format = 'praxiszimmer.migration.review.v9';
+    delete report.archive.totals.prophylaxis;
+    for (const batch of report.archive.batches) delete batch.counts.prophylaxis;
+    const digest = createHash('sha256').update(JSON.stringify({actor:stored.actor,report})).digest('hex');
+    legacyV9.exec('DROP TRIGGER migration_review_no_update');
+    legacyV9.prepare('UPDATE migration_reviews SET report=?,digest=? WHERE id=?').run(JSON.stringify(report),digest,jawEbzReview.id);
+  } finally { legacyV9.close(); }
+  await saveBackup(legacyV9Path,join(directory,'legacy-v9-backup.sqlite'));
+  const alteredIp = new DatabaseSync(ipBackupPath);
+  try {
+    const saved = alteredIp.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(ipBatch.id);
+    const data = JSON.parse(saved.data);
+    data.events[0].prophylaxisRecords[1].fields[1] = '0'.repeat(32);
+    alteredIp.exec('DROP TRIGGER revision_no_update');
+    alteredIp.prepare('UPDATE revisions SET data=? WHERE record=? AND version=1').run(JSON.stringify(data),ipBatch.id);
+  } finally { alteredIp.close(); }
+  await assert.rejects(saveBackup(ipBackupPath,join(directory,'invalid-ip.sqlite')),/Importnachweis/);
 });

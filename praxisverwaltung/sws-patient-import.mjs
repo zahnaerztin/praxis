@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { check } from './domain.mjs';
 
 export const swsSourceLimit = 128 * 1024 * 1024;
+export const swsProphylaxisSessionLimit = 250;
+export const swsProphylaxisRecordLimit = 2500;
 export const swsJawPlanLimit = 250;
 export const swsJawRecordLimit = 2500;
 export const swsKfoPlanLimit = 250;
@@ -62,10 +64,16 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002','W001','U001'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002','W001','U001','I001'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'I001') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    const sessionDate = date(fields[0] || '');
+    check(sessionDate,'Eine Prophylaxesitzung enthält kein gültiges Sitzungsdatum.');
+    return {recordType,date:sessionDate,fields};
+  }
   if (recordType === 'W001' || recordType === 'U001') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     check(fields[0]?.trim(),'Ein Kieferplan enthält keine Planidentifikation.');
@@ -124,6 +132,20 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   check(serviceDate && fields[5],'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
+}
+export function readSwsProphylaxisRecord(raw,{encoding,separator,escape}) {
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && /^I00[2-8]$/.test(recordType) &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische Prophylaxesatz ist ungültig.');
+  return {recordType,fields:swsFields(swsPayload(raw,separator),separator,escape,encoding,false)};
+}
+export function validateSwsProphylaxisRecords(records) {
+  check(Array.isArray(records) && records.length <= swsProphylaxisSessionLimit,
+    'Eine Prophylaxesitzung darf höchstens 250 Zusatzsätze enthalten.');
+  check(records.every(record => record && /^I00[2-8]$/.test(record.recordType)),
+    'Eine Prophylaxesitzung enthält einen unbekannten Zusatzsatz.');
 }
 export function readSwsJawRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
@@ -229,6 +251,14 @@ export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   return {recordType,fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.recordType === 'I001') {
+    const canonicalFields = fields => {
+      const result = fields.slice();
+      while (result.at(-1) === '') result.pop();
+      return result;
+    };
+    return ['I001',canonicalFields(event.fields),event.prophylaxisRecords.map(({recordType,fields}) => [recordType,canonicalFields(fields)]),occurrence];
+  }
   if (event.recordType === 'W001' || event.recordType === 'U001') {
     const canonicalFields = fields => {
       const result = fields.slice();
@@ -332,6 +362,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let kfoContextCount=0, declaredKfoContextCount=null;
   let jawScope='', jawSelected=false, jawGroup=null, jawRecordCount=0;
   let jawBreakCount=0, declaredJawBreakCount=null, jawJointCount=0, declaredJawJointCount=null;
+  let prophylaxisScope=false, prophylaxisSelected=false, prophylaxisGroup=null, prophylaxisRecordCount=0;
   let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
@@ -359,6 +390,10 @@ function createSwsParser(name, billingNumber, historyMatch) {
     }
     jawScope=''; jawSelected=false; jawGroup=null;
   }
+  function finishProphylaxis() {
+    if (prophylaxisGroup) validateSwsProphylaxisRecords(prophylaxisGroup.records);
+    prophylaxisScope=false; prophylaxisSelected=false; prophylaxisGroup=null;
+  }
 
   function record(raw) {
     line++;
@@ -378,6 +413,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (historyMatch && (code[0]!=='Z' || code==='Z000')) finishProsthetic();
     if (historyMatch && (code[0]!=='F' || code==='F000')) finishKfo();
     if (historyMatch && (code[0]!==jawScope || code==='W000' || code==='U000')) finishJaw();
+    if (historyMatch && (code[0]!=='I' || code==='I000')) finishProphylaxis();
     if (code[0]!=='L') {
       historySelected=false;
       historyScope=false;
@@ -395,7 +431,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (!['R001','R002'].includes(code)) invoiceGroup=null;
     if (code[0]!=='S' && code[0]!=='X') current=null;
     if (!['L001','L003','L004','L005','L007'].includes(code)) serviceGroup=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (['P','Z','F','W','U'].includes(code[0]) || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (['P','Z','F','W','U','I'].includes(code[0]) || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -443,6 +479,40 @@ function createSwsParser(name, billingNumber, historyMatch) {
         declaredJawJointCount=Number(f[13]);
       }
       ended=true; current=null;
+    } else if (code==='I000') {
+      check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Prophylaxedaten.');
+      const f=fields();
+      check(f.length===1 && f[0], 'Eine Patientenidentifikation für Prophylaxedaten fehlt oder ist mehrdeutig.');
+      const sourceId=sourcePatientKey(f[0],keyFormat);
+      prophylaxisScope=true;
+      const matches=historyMatch(stamp,sourceId);
+      check(typeof matches === 'boolean', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
+      if (matches) {
+        check(matchedSourceId === null || matchedSourceId === sourceId, 'Der Behandlungsverlauf darf nur für eine Patientenidentifikation ausgewählt werden.');
+        matchedSourceId=sourceId;
+        prophylaxisSelected=true;
+      }
+    } else if (code==='I001') {
+      check(prophylaxisScope,'Eine Prophylaxesitzung steht außerhalb ihres Patientenblocks.');
+      if (prophylaxisGroup) validateSwsProphylaxisRecords(prophylaxisGroup.records);
+      prophylaxisGroup={event:null,records:[]};
+      if (prophylaxisSelected) {
+        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.',413);
+        prophylaxisGroup.event={line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),
+          raw:Buffer.from(raw).toString('base64'),prophylaxisRecords:[]};
+        history.push(prophylaxisGroup.event);
+      }
+    } else if (code[0]==='I') {
+      check(prophylaxisScope && prophylaxisGroup && /^I00[2-8]$/.test(code),
+        'Ein Prophylaxesatz steht außerhalb seiner Sitzung oder ist unbekannt.');
+      check(prophylaxisGroup.records.length < swsProphylaxisSessionLimit,'Eine Prophylaxesitzung enthält mehr als 250 Zusatzsätze.',413);
+      prophylaxisGroup.records.push({recordType:code});
+      if (prophylaxisSelected) {
+        check(prophylaxisRecordCount < swsProphylaxisRecordLimit,'Der Behandlungsverlauf enthält mehr als 2.500 Prophylaxe-Zusatzsätze.',413);
+        prophylaxisGroup.event.prophylaxisRecords.push({...readSwsProphylaxisRecord(raw,{encoding,separator,escape}),
+          line,raw:Buffer.from(raw).toString('base64')});
+        prophylaxisRecordCount++;
+      }
     } else if (code==='W000' || code==='U000') {
       check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Kieferplandaten.');
       const f=fields();
@@ -686,6 +756,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (historyMatch) finishProsthetic();
     if (historyMatch) finishKfo();
     if (historyMatch) finishJaw();
+    if (historyMatch) finishProphylaxis();
     check(['X000','X003','X004','X005'].every(code => seen.has(code)), 'Erforderliche SWS-Parameter fehlen.');
     check(declaredPatientCount === null || declaredPatientCount === patientCount,
       'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');

@@ -8,6 +8,7 @@ import { swsParMeasurement } from './sws-par.mjs';
 import { swsProstheticFields } from './public/sws-prosthetic.mjs';
 import { swsKfoFields } from './public/sws-kfo.mjs';
 import { swsJawFields } from './public/sws-jaw.mjs';
+import { swsProphylaxisFields } from './public/sws-prophylaxis.mjs';
 import { swsInvoiceDetails } from './sws-invoices.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
@@ -726,6 +727,19 @@ function overview(archive,files) {
       'Originalfelder':fields});
     return {...row(event),'Zugehörige Originalzeilen':event.jawRecords.map(row)};
   });
+  function swsProphylaxisArchive(data) {
+    const sessions = data.events.filter(event => event.recordType === 'I001');
+    const originalRow = ({line,recordType,fields}) => {
+      const labels = swsProphylaxisFields(recordType,fields);
+      return '<p><strong>' + escape(recordType) + '</strong> · Quellzeile ' + escape(line) + '</p><ol>' +
+        fields.map((field,index) => '<li>' + (labels[index] ? escape(labels[index][0]) + ' · ' : '') +
+          (field ? '<code style="white-space:pre-wrap;overflow-wrap:anywhere">' + escape(field) + '</code>' : 'Ohne Angabe') +
+          '</li>').join('') + '</ol>';
+    };
+    return sessions.length ? '<h3>Prophylaxesitzungen aus Altsystem</h3>' + sessions.map(session =>
+      '<h4>Sitzung vom ' + escape(session.date.split('-').reverse().join('.')) + '</h4>' +
+      originalRow(session) + session.prophylaxisRecords.map(originalRow).join('')).join('') : '';
+  }
   const fieldRenderers = new Map([
     ['invoice',invoiceFields],
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
@@ -788,7 +802,7 @@ function overview(archive,files) {
       }),
       'Zeichensatz der Originalzeilen in Akte.json':data.format?.encoding,
       'Abschlusszählung':data.hasClosingCounts ? 'Vorhanden' : 'Im Export fehlt die Abschlusszählung',
-    })],
+    }) + swsProphylaxisArchive(data)],
   ]);
   const sections = archive.entries.map(entry => {
     const renderFields = entry.kind === 'note' ? noteFields : entry.kind === 'anamnesis' ?

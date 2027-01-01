@@ -4777,6 +4777,9 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const archivedInformation = JSON.parse(Buffer.from(consentArchive['Akte.json']).toString()).entries.find(entry => entry.id === info.id);
   assert.deepEqual(archivedInformation.versions.map(revision => revision.data.consentVersion),[consent.version,consent.version]);
   const consentHtml = Buffer.from(consentArchive['Akte.html']).toString();
+  const consentTimeline = consentHtml.match(/<summary>Aufklärungsentscheidungen \(2\)<\/summary>[\s\S]*?<\/details>/)?.[0];
+  assert.ok(consentTimeline);
+  for (const version of [1,2,3,4]) assert.ok(consentTimeline.includes('href="#eintrag-' + consent.id + '-fassung-' + version + '"'));
   const informationArticle = consentHtml.match(new RegExp('<article id="eintrag-' + info.id + '"[\\s\\S]*?</article>'))?.[0];
   assert.ok(informationArticle?.includes('href="#eintrag-' + consent.id + '-fassung-' + consent.version + '"'));
   await admin('publications/' + info.id,{publish:false,version:2,sharedVersion:2});

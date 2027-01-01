@@ -34,7 +34,7 @@ import { scanPortalPdf } from './clamav.mjs';
 import { applyHealthAction } from './health-profile.mjs';
 import { applyDiagnosisAction,diagnosisDetails,diagnosisSourceDate,diagnosisSourceKinds,searchDiagnoses } from './diagnosis.mjs';
 import { changeVisit,visitOptions } from './visits.mjs';
-import { berlinInstant } from './berlin-time.mjs';
+import { berlinDocumentedBefore,berlinInstant } from './berlin-time.mjs';
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
 import { estimateHkpSubsidy,hkpManualSubsidyRate,hkpSubsidyRateEditions } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
@@ -1062,6 +1062,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const instant = new Date();
     const today = localDay(instant);
     check(date < today || (date === today && (!at || at <= berlinClock.format(instant))),'Der dokumentierte Zeitpunkt liegt in der Zukunft.');
+  }
+  function validateConsentTime(date,at,patient) {
+    validateRecordedTime(date,at);
+    check(date >= readPatient(patient).details.birth,'Das dokumentierte Datum liegt vor dem Geburtsdatum.');
+    check(!at || Number.isFinite(berlinInstant(date,at)),
+      'Diese Uhrzeit existiert am gewählten Datum in der Berliner Zeitzone nicht.');
+  }
+  function consentDefinitelyBefore(firstDate,firstTime,secondDate,secondTime) {
+    return berlinDocumentedBefore({date:firstDate,examinationTime:firstTime},{date:secondDate,examinationTime:secondTime});
   }
   function startsInFuture(appointment) {
     return berlinInstant(appointment.date,appointment.start) > Date.now();
@@ -4039,7 +4048,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (kind === 'request') check(data.date >= localDay(),'Der Wunschtermin liegt in der Vergangenheit.');
       if (kind === 'uptapproval') data = normalizeUptApproval(input,patient);
       if (kind === 'consent') {
-        validateRecordedTime(data.date,data.conversationTime);
+        validateConsentTime(data.date,data.conversationTime,patient);
         prepareConversationTemplate(data,input);
         data.decision = 'Offen';
       }
@@ -4190,14 +4199,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (previous.kind === 'patientinfo') preparePatientInfo(data,previous.patient,previous);
       if (previous.kind === 'payer') preparePayer(data,input,previous.patient,account,previous);
       if (previous.kind === 'consent') {
-        validateRecordedTime(data.date,data.conversationTime);
+        validateConsentTime(data.date,data.conversationTime,previous.patient);
         prepareConversationTemplate(data,input,previous);
         data.decision = previous.data.decision || 'Offen';
         if (previous.data.decisionDetails) {
           const first = get('SELECT details FROM consent_events WHERE record=? ORDER BY version LIMIT 1',previous.id);
           const decision = first ? JSON.parse(first.details) : previous.data.decisionDetails;
-          check(data.date < decision.date || (data.date === decision.date &&
-            (!data.conversationTime || !decision.time || data.conversationTime <= decision.time)),
+          check(!consentDefinitelyBefore(decision.date,decision.time,data.date,data.conversationTime),
             'Der Gesprächszeitpunkt liegt nach der ersten dokumentierten Entscheidung.');
           data.decisionDetails = previous.data.decisionDetails;
         }
@@ -5301,12 +5309,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const prior = row.data.decision || 'Offen';
       check(prior === 'Offen' ? decision !== 'Widerrufen' : prior === 'Einwilligung dokumentiert' && decision === 'Widerrufen',
         'Für diese Entscheidung wird ein neuer Aufklärungsvorgang benötigt.',409);
+      check(prior !== 'Offen' || row.data.date >= readPatient(row.patient).details.birth,
+        'Das Gesprächsdatum liegt vor dem Geburtsdatum. Berichtigen Sie zuerst das Gespräch.',409);
       const date = day(input.date,'Datum der Entscheidung');
       const at = input.time ? time(input.time,'Uhrzeit der Entscheidung') : '';
-      validateRecordedTime(date,at);
+      validateConsentTime(date,at,row.patient);
       const priorDate = row.data.decisionDetails?.date || row.data.date;
       const priorTime = row.data.decisionDetails ? row.data.decisionDetails.time : row.data.conversationTime;
-      check(date >= priorDate && (date !== priorDate || !at || !priorTime || at >= priorTime),
+      check(!consentDefinitelyBefore(date,at,priorDate,priorTime),
         'Der Zeitpunkt der Entscheidung liegt vor dem Gespräch oder vor der zuletzt dokumentierten Entscheidung.');
       const personType = one(input.personType,consentRecipients,'Rolle der entscheidenden Person');
       const details = {

@@ -5312,11 +5312,16 @@ async function adoptPracticeTemplates(group,key,target) {
 async function consentView(id) {
   const {row,timeline,information} = await api('/consents/' + id);
   const d = row.data;
-  const actions = button('Gespräch berichtigen','edit:' + id,'edit') + button('Unterlage anlegen','add:patientinfo:' + row.patient + ':' + id,'plus') +
-    (['Offen','Einwilligung dokumentiert'].includes(d.decision || 'Offen') ? button('Entscheidung dokumentieren','consent-decision:' + id,'check','primary') : '');
+  const action = d.decision === 'Einwilligung dokumentiert' ? 'Widerruf dokumentieren' :
+    (d.decision || 'Offen') === 'Offen' ? 'Entscheidung dokumentieren' : '';
+  const actions = state.recovery ? '' : button('Gespräch berichtigen','edit:' + id,'edit') +
+    button('Unterlage anlegen','add:patientinfo:' + row.patient + ':' + id,'plus') +
+    (action ? button(action,'consent-decision:' + id,'check','primary') : '');
+  const revision = (version,label) => Number.isSafeInteger(version) && version > 0 ?
+    button(label + ' ' + version,'consent-version:' + id + ':' + version,'clock','quiet') : '<span>' + esc(label) + ' nicht dokumentiert</span>';
   const points = conversationFields.map(([key,label]) => [label,d[key]]);
   return '<a class="text-link back" href="#patient/' + row.patient + '/files">‹ Dokumente der Patientenakte</a>' +
-    pageHead(d.title,'Aufklärungsgespräch · ' + (d.decision || 'Offen'),actions) +
+    pageHead(d.title,'Aufklärungsgespräch · Fassung ' + row.version + ' · ' + (d.decision || 'Offen'),actions) +
     healthSnapshotPanel(d.healthProfile) +
     panel('Gesprächsdokumentation',detailList([
       ['Gesprächsdatum',displayDate(d.date) + (d.conversationTime ? ' · ' + d.conversationTime : '')],['Aufklärende Person',d.participant],
@@ -5328,9 +5333,9 @@ async function consentView(id) {
     panel('Entscheidungsverlauf',timeline.length ? timeline.map(event => {
       const e = event.details;
       return '<section class="qm-review"><div class="panel-heading"><h3>' + esc(e.decision) + '</h3>' + status(e.channel) + '</div>' +
-        detailList([['Datum der Entscheidung',displayDate(e.date) + (e.time ? ' · ' + e.time : '')],['Entscheidende Person',e.person],
-          ['Rolle',e.personType],...(e.representation ? [['Grundlage der Vertretung',e.representation]] : []),
-          ['Dokumentiert durch',event.recordedBy],['Erfasst am',timestamp(event.timestamp)],['Vorgangsfassung',e.conversationVersion]]) +
+        detailList([...consentDecisionDetails(e),['Dokumentiert durch',event.recordedBy],['Erfasst am',timestamp(event.timestamp)]]) +
+        '<div class="panel-copy actions">' + revision(e.conversationVersion,'Gesprächsfassung') +
+        revision(event.version,'Entscheidungsfassung') + '</div>' +
         (e.note ? '<p class="panel-copy long-text">' + esc(e.note) + '</p>' : '') + '</section>';
     }).join('') : empty(d.decision && d.decision !== 'Offen' ? 'Die Entscheidung stammt aus der bisherigen Gesprächsdokumentation. Details stehen im Versionsverlauf.' :
       'Es wurde noch keine Entscheidung dokumentiert.')) +
@@ -5338,6 +5343,10 @@ async function consentView(id) {
       esc(item.data.title),item.sharedVersion ? 'Fassung ' + esc(item.sharedVersion) : 'Intern',recordLink(item),
     ]),'Für dieses Gespräch wurde noch keine Patientenunterlage erstellt.')) +
     panel('Versionsverlauf','<p class="panel-copy">Aktuelle Fassung ' + row.version + '</p>',button('Versionen anzeigen','history:' + id,'clock'));
+}
+function consentDecisionDetails(details) {
+  return [['Datum der Entscheidung',displayDate(details.date) + (details.time ? ' · ' + details.time : '')],
+    ['Entscheidende Person',details.person],['Rolle',details.personType],['Grundlage der Vertretung',details.representation]];
 }
 function printPatientInfo(d,preview=false) {
   const english = d.language === 'en';
@@ -10751,11 +10760,23 @@ async function payerEventForm(id) {
   sync();
 }
 async function consentDecisionForm(id) {
-  const {row} = await api('/consents/' + id);
+  const context = clinicalRecordFormContext();
+  let row,patient;
+  try {
+    ({row} = await api('/consents/' + id));
+    patient = await api('/patients/' + row.patient);
+    if (!context.canOpen()) return;
+  } catch (error) { if (context.canOpen()) throw error; return; }
   const d = row.data;
-  const patient = await api('/patients/' + row.patient);
   const withdrawal = d.decision === 'Einwilligung dokumentiert';
   modal(withdrawal ? 'Widerruf dokumentieren' : 'Entscheidung dokumentieren',
+    patientFormIdentity(patient) + detailList([['Aufklärungsgespräch',d.title],
+      ['Gesprächsdatum',displayDate(d.date) + (d.conversationTime ? ' · ' + d.conversationTime : '')],
+      ['Zugrunde liegende Gesprächsfassung',String(row.version)],
+      ['Bisheriger Entscheidungsstand',d.decision || 'Offen'],
+      ['Vorgang',withdrawal ? 'Widerruf der dokumentierten Einwilligung' : 'Einwilligung oder Ablehnung dokumentieren']]) +
+    (d.date && patient.details.birth && d.date < patient.details.birth ?
+      '<p class="panel-copy form-error">Das dokumentierte Gesprächsdatum liegt vor dem Geburtsdatum in der Patientenakte. Prüfen Sie die Angaben anhand der ursprünglichen Unterlagen.</p>' : '') +
     grid(select('decision','Entscheidung',withdrawal ? ['Widerrufen'] : ['Einwilligung dokumentiert','Abgelehnt']) +
       input('date','Datum der Entscheidung',state.today,'date',true) + input('time','Uhrzeit','','time') +
       select('channel','Form',['Mündlich','Schriftlich','Mitteilung an die Praxis']) +
@@ -10763,10 +10784,24 @@ async function consentDecisionForm(id) {
       input('person','Entscheidende Person',d.recipient || patient.name,'text',true) +
       area('representation','Grundlage der Vertretung',d.representation,false) + area('note','Ergänzende Dokumentation','',false)),
     'Entscheidung speichern',async form => {
+      context.checkView();
       await api('/consents/' + id + '/decision','POST',{ ...serialize(form),version:row.version });
       success('Entscheidung dokumentiert.');
-      await render();
+      if (context.onOriginalView(form)) return () => render();
     });
+}
+async function consentVersion(id,version) {
+  const context = clinicalRecordFormContext();
+  let versions;
+  try { versions = await api('/records/' + id + '/history'); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
+  const row = versions.find(item => item.version === Number(version));
+  if (!row) throw new Error('Die verknüpfte Fassung wurde nicht gefunden.');
+  const details = row.data.decisionDetails;
+  modal('Aufklärung · Fassung ' + row.version,detailList([['Dokumentiert durch',row.author],['Erfasst am',timestamp(row.timestamp)]]) +
+    historyContent(row.data) + (details ? '<h3>Dokumentierter Entscheidungsstand</h3>' +
+      detailList([...consentDecisionDetails(details),['Form der Entscheidung',details.channel],['Ergänzende Dokumentation',details.note]]) : ''));
 }
 async function qmReviewForm(id) {
   const {released,active,checklist} = await api('/qm/' + id);
@@ -12373,6 +12408,7 @@ async function runAction(action, target) {
       break;
     }
     case 'consent-decision': await consentDecisionForm(a); break;
+    case 'consent-version': await consentVersion(a,b); break;
     case 'education-issue': await issuePatientHandout(a); break;
     case 'education-handoff': await patientInfoHandoff(a,b); break;
     case 'education-handoff-correct': correctPatientInfoHandoff(a,b); break;

@@ -318,6 +318,21 @@ function overview(archive,files) {
     return valueHtml(fields,'note') + '<dl><dt>Behandlungsbesuch</dt><dd>' +
       revisionReference(id,version,'Zugeordnete Terminfassung ' + version) + '</dd></dl>';
   }
+  function consentEventFields(events) {
+    const eventLabels = {decision:'Entscheidung',date:'Datum',time:'Uhrzeit',personType:'Rolle der entscheidenden Person',
+      person:'Entscheidende Person',representation:'Vertretungsgrundlage',channel:'Form der Entscheidung',note:'Ergänzende Dokumentation'};
+    return '<ol>' + events.map(({record,version,details,timestamp,recordedBy,...event}) => {
+      const {conversationVersion,...decision} = details || {};
+      const reference = (number,label) => Number.isSafeInteger(number) && number > 0 ?
+        revisionReference(record,number,label + ' · Fassung ' + number) :
+        (record && entries.has(record) ? '<a href="#eintrag-' + escape(record) + '">' + escape(label) +
+          ' öffnen</a> · Fassung nicht dokumentiert' : escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
+      return '<li>' + valueHtml(Object.fromEntries(Object.entries(decision).map(([key,value]) => [eventLabels[key] || key,value]))) +
+        valueHtml({...event,'Erfasst am':timestamp,'Dokumentiert durch':recordedBy}) + '<dl>' +
+        '<dt>Entscheidungsfassung</dt><dd>' + reference(version,'Aufklärungsentscheidung') + '</dd>' +
+        '<dt>Zugrunde liegende Gesprächsfassung</dt><dd>' + reference(conversationVersion,'Aufklärungsgespräch') + '</dd></dl></li>';
+    }).join('') + '</ol>';
+  }
   function scanFields(data) {
     const {context,...fields} = data;
     if (!context?.id) return valueHtml(data,'scan');
@@ -524,6 +539,7 @@ function overview(archive,files) {
     '<details><summary>' + label + ' (' + archive[key].length + ')</summary>' +
     (key === 'visitAnamnesisRequests' ? visitAnamnesisFields(archive[key]) : key === 'psiInlineHandoffCorrections' ?
       psiInlineHandoffCorrectionFields(archive[key]) : key === 'labInvoices' ? labInvoiceFields(archive[key]) :
+        key === 'consentEvents' ? consentEventFields(archive[key]) :
         key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +

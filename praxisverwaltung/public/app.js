@@ -531,10 +531,31 @@ function swsHistoryPeriod(from,to) {
 }
 function swsHistoryCounts(data) {
   const parts = [];
-  if (data.servicesCount != null) parts.push(data.servicesCount + ' Leistungssätze');
-  if (data.findingsCount != null) parts.push(data.findingsCount + ' 01-Befunde');
+  if (data.servicesCount != null) parts.push(data.servicesCount === 1 ? '1 Leistungssatz' : data.servicesCount + ' Leistungssätze');
+  if (data.findingsCount != null) parts.push(data.findingsCount === 1 ? '1 01-Befund' : data.findingsCount + ' 01-Befunde');
   return parts.join(' · ');
 }
+// SWS 2.0, Abschnitt 0.2.1. Die Bedeutung gilt jeweils für das vollständige Symbol.
+const swsFindingLabels = new Map(Object.entries({
+  f:'Zahn fehlt',c:'Kariesbefund',C:'Kariesbefund bei vorhandenem Füllungsmaterial',z:'Zahn zerstört',
+  e:'Zahn ersetzt',x:'Extraktion vorgesehen',w:'Als erhaltungswürdig erfasst',g:'Zahn gesund',
+  k:'Überkronter Zahn',j:'Krone mit Kariesbefund',K:'Beschädigte Krone',p:'Kronenprovisorium',
+  t:'Teleskopversorgung',L:'Teleskop mit Kariesbefund',T:'Beschädigtes Teleskop',
+  A:'Bestehende Füllung aus Amalgam',U:'Bestehende Füllung aus Komposit',
+  b:'Zwischenglied einer Brücke',B:'Beschädigtes Brückenglied',P:'Provisorisches Zwischenglied',l:'Geschlossene Lücke',
+  m:'Befundfreier Milchzahn',d:'Zahn bricht durch',i:'Implantat vorhanden',r:'Retinierter Zahn',
+  E:'Zahnersatz beschädigt',y:'Kunststoffinlay',M:'Keramikinlay',O:'Goldinlay',Y:'Inlay mit Kariesbefund',
+  F:'Intakte Wurzelfüllung',u:'Unvollständige Wurzelfüllung',o:'Wurzelfüllung ohne Auffälligkeit',
+  D:'Doppelanlage',V:'Versiegelter Zahn',W:'Wurzelspitze reseziert',h:'Herd dokumentiert',Z:'Zyste dokumentiert',
+  v:'Verblendete Versorgung',G:'Gesunder Kiefer',J:'Kiefer ersetzt',R:'Kiefer fehlt',
+  S:'Hemisektion dokumentiert','+':'Zahn vital','-':'Zahn devital','/':'Vitalitätsbefund ohne Auffälligkeit',
+  a:'Klammer vorhanden',n:'Lockerung Grad 1',q:'Lockerung Grad 2',s:'Lockerung Grad 3',
+  ad:'Adhäsivbrücke vorhanden',ix:'Implantat zur Entfernung vorgesehen',pw:'Erhaltungswürdiger Zahn mit Teilsubstanzverlust',
+  ru:'Wurzelstiftkappe vorhanden',rw:'Wurzelstiftkappe zur Erneuerung vorgesehen',
+  sw:'Suprakonstruktion zur Erneuerung vorgesehen',ur:'Unzureichender Halt',
+  ab:'Zwischenglied einer Adhäsivbrücke',ak:'Anker einer Adhäsivbrücke',
+  aB:'Zwischenglied einer Adhäsivbrücke zur Erneuerung vorgesehen',aK:'Anker einer Adhäsivbrücke zur Erneuerung vorgesehen',
+}));
 function swsHistoryEvents(events) {
   if (!events?.length) return empty('Keine Einträge vorhanden.');
   const value = item => Array.isArray(item) ? item.join(', ') : item;
@@ -550,7 +571,9 @@ function swsHistoryEvents(events) {
         esc((event.date ? displayDate(event.date) : 'Ohne Datum') + ' · 01-Befund · Zeile ' + event.line) + '</summary>' +
         detailList(details) + (chartFindings.length ? '<div data-history-chart-host data-findings="' + esc(JSON.stringify(chartFindings)) + '"></div>' +
           '<p data-history-chart-detail>Wählen Sie einen markierten Zahn, um dessen Originalcodes zu sehen.</p>' : '') +
-        table(['Position','Originalcode'],findings.map(finding => [esc(finding.position),esc(finding.symbol)]),'Keine Positionsangaben vorhanden.','Alle ursprünglichen Positionsangaben') + '</details>';
+        table(['Position','Originalcode','Bedeutung in SWS 2.0'],findings.map(finding => [
+          esc(finding.position),esc(finding.symbol),esc(swsFindingLabels.get(finding.symbol) || '–'),
+        ]),'Keine Positionsangaben vorhanden.','Alle ursprünglichen Positionsangaben') + '</details>';
     }
     const details = [['Zahnbezug',value(event.teeth)],['Flächen',value(event.surfaces)],['Leistungscode',event.code],
       ['Anzahl',event.quantity],['Kennzeichnung im Altsystem',billingModes[event.mode] || event.mode],
@@ -617,8 +640,8 @@ function setupSwsHistory(screen) {
     if (!screen.isConnected) return;
     const target = screen.querySelector('[data-history-tooth-result]');
     target.innerHTML = '<p>Historische Originalcodes für Zahn ' + esc(tooth) + ' · ' + esc(data.total) + ' Einträge</p>' +
-      table(['Datum','Zeile','Position','Originalcode',''],(data.findings || []).map(item => [
-        esc(displayDate(item.date)),esc(item.line),esc(item.position),esc(item.symbol),
+      table(['Datum','Zeile','Position','Originalcode','Bedeutung in SWS 2.0',''],(data.findings || []).map(item => [
+        esc(displayDate(item.date)),esc(item.line),esc(item.position),esc(item.symbol),esc(swsFindingLabels.get(item.symbol) || '–'),
         link('Befund öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file'),
       ]),'Keine Archivbefunde für diesen Zahn vorhanden.') +
       '<nav aria-label="Archivbefundseiten"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
@@ -11928,7 +11951,10 @@ root.addEventListener('tooth-pick',event => {
     historyChart.setState(historyChart.states,tooth);
     const findings = JSON.parse(historyChart.dataset.findings).filter(item => item.position === tooth);
     historyChart.closest('[data-history-finding]').querySelector('[data-history-chart-detail]').textContent = findings.length ?
-      'Originalcodes für Zahn ' + tooth + ' · ' + findings.map(item => item.symbol).join(', ') : 'Für Zahn ' + tooth + ' ist kein Originalcode angegeben.';
+      'Originalcodes für Zahn ' + tooth + ' · ' + findings.map(({symbol}) => {
+        const label = swsFindingLabels.get(symbol);
+        return label ? symbol + ' (' + label + ')' : symbol;
+      }).join(', ') : 'Für Zahn ' + tooth + ' ist kein Originalcode angegeben.';
     return;
   }
   const trend = event.target.closest('[data-par-trend-chart]');

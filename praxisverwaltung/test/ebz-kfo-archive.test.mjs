@@ -178,3 +178,20 @@ test('KFO paper-origin resumption records abandonment handoff and paper version'
   assert.match(text,/<a href="#eintrag-papier-fassung-2">Papierursprung · Fassung 2<\/a>/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });
+
+test('KFO paper-origin follow-up links the documented paper plan and exact follow-up revision',() => {
+  const timestamp='2027-01-03T10:00:00Z';
+  const followup={originType:'paper',kind:'extension',paperId:'papier',paperVersion:2,originalStart:'2025-01-03',
+    approvedOn:'2025-01-02',reason:'Fiktive Verlängerung'};
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'papier',kind:'kfopaper',versions:[{version:2,timestamp,author:'Praxis',data:{title:'Fiktiver Papierplan'}}]},
+    {id:'folge',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data:{title:'Fiktiver Folgeplan',clinical:{},followup}}]},
+  ],ebzKfoPaperFollowups:[{application:'export',paper_origin:'papier',paper_version:2,order_number:'antrag',
+    paper_issue_date:'2025-01-01',plan:'folge',plan_version:1}]};
+  const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
+  assert.match(text,/KFO-Folgeanträge zu Papierursprüngen/);
+  assert.match(text,/<a href="#eintrag-papier-fassung-2">Papierursprung · Fassung 2<\/a>/);
+  assert.match(text,/<a href="#eintrag-folge-fassung-1">Folgeplan · Fassung 1<\/a>/);
+  assert.match(text,/Fiktive Verlängerung/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});

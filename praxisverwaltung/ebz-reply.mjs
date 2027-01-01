@@ -373,6 +373,44 @@ export function readEbzKfoParties(xml) {
   return readEbzApplicationParties(root,header);
 }
 
+export function readEbzKfoPaperFollowup(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500), header = heading(root);
+  check(header.type === 'KFO','Wählen Sie einen KFO-Folgeantrag.');
+  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
+  const kfoNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-KFO/2.0';
+  const aNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-KFOA/' + (header.schema === '3.0.0' ? '2.0' : '1.0');
+  const child = (parent,name,namespace,required = true) => {
+    const nodes = parent.children.filter(node => node.local === name);
+    check(nodes.length === (required ? 1 : Math.min(nodes.length,1)),'KFO-Feld fehlt oder ist mehrfach vorhanden: ' + name);
+    if (!nodes.length) return null;
+    identity(nodes[0],name,namespace); return nodes[0];
+  };
+  const app = root.children[0], group = child(app,'Leistung',antNamespace), payload = child(group,'KFO',antNamespace);
+  const value = (parent,name,namespace,required = true) => {
+    const node = child(parent,name,namespace,required); return node ? elementText(node) : '';
+  };
+  const a = child(payload,'KFOA',kfoNamespace);
+  const orderNumber = pattern(value(payload,'Antragsnummer',kfoNamespace),/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/,'KFO-Antragsnummer');
+  const issueDate = date(value(payload,'Ausstellungsdatum',kfoNamespace),'Ausstellungsdatum');
+  const kind = one(value(payload,'Art_des_Behandlungsplans',kfoNamespace),['04','05'],'KFO-Folgeantragsart');
+  check(value(payload,'Verarbeitungskennzeichen',kfoNamespace) === '10' &&
+    value(a,'Krankenkassenwechsel_Behandlerwechsel',aNamespace) === '0' &&
+    !child(a,'Antragsnummer_urspruenglicher_Behandlungsplan',aNamespace,false),
+  'Ein KFO-Folgeantrag zum Papierplan benötigt VKZ 10 und Wechselkennzeichen 0 ohne ursprüngliche Antragsnummer.');
+  const extension = child(a,'Verlaengerung',aNamespace,false);
+  check(Boolean(extension) === (kind === '05'),'Die Angaben zur KFO-Verlängerung widersprechen der Planart.');
+  const quarter = value => pattern(value,/^20\d\d-[1-4]$/,'Behandlungsquartal');
+  const extensionData = extension ? {
+    originalQuarter:quarter(value(extension,'Behandlungsbeginn',aNamespace)),
+    startQuarter:quarter(value(extension,'Beginn_Verlaengerung',aNamespace)),
+    quarters:Number(pattern(value(extension,'Voraussichtliche_Dauer',aNamespace),/^(?:[1-9]|1[0-2])$/,'Verlängerungsdauer')),
+  } : null;
+  const parties = readEbzApplicationParties(root,header);
+  check(orderNumber.startsWith(parties.provider.Abrechnungsnummer) && orderNumber.slice(9,13) === issueDate.replaceAll('-','').slice(2,6) &&
+    issueDate <= header.date,'KFO-Antragsnummer und Ausstellungsdatum passen nicht zum Antrag.');
+  return {orderNumber,issueDate,kind:kind === '04' ? 'therapyChange' : 'extension',extension:extensionData,parties};
+}
+
 export function readEbzParApplication(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);

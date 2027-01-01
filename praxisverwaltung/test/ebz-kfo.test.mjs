@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {buildEbzTestKfo,prepareKfoPlan} from '../ebz-kfo.mjs';
+import {readEbzKfoPaperFollowup} from '../ebz-reply.mjs';
 
 const patient = {details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Ada',last:'Beispiel',birth:'2012-01-05'}};
 const practice = {street:'Musterweg 1',email:''};
@@ -166,4 +167,28 @@ test('KFO therapy changes and extensions are new applications with a reference, 
   }
   assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'5',count:1}]},{kind:'therapyChange'}),/BEMA 5/);
   assert.throws(() => prepareKfoPlan({...clinical,quarters:13},{kind:'extension'}),/Behandlungsdauer/);
+});
+
+test('KFO follow-up applications directly based on paper preserve the missing original number',async t => {
+  const root=process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const dir=root ? await mkdtemp(join(tmpdir(),'ebz-kfo-paper-followup-')) : null;
+  if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
+  const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  for (const kind of ['therapyChange','extension']) for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
+    const followup={originType:'paper',kind,originalOrderNumber:'',originalStart:'2025-02-01',reason:'Fiktiv'};
+    const clinicalFollow={...clinical,kig:'',lowerKig:'00',kigConfirmed:false,anamnesis:[],quarters:kind === 'extension' ? 4 : 15};
+    const next={...source,data:{...source.data,plannedStart:'2026-12-15',followup,clinical:clinicalFollow}};
+    const output=buildEbzTestKfo({source:next,patient,practice,input:{...input,submissionDate}});
+    const parsed=readEbzKfoPaperFollowup(output.xml);
+    assert.equal(output.schema,schema); assert.equal(parsed.kind,kind); assert.equal(parsed.orderNumber,output.orderNumber);
+    assert.doesNotMatch(output.xml,/Antragsnummer_urspruenglicher_Behandlungsplan/);
+    if (kind === 'extension') assert.deepEqual(parsed.extension,{originalQuarter:'2025-1',startQuarter:'2026-4',quarters:4});
+    else assert.equal(parsed.extension,null);
+    if (dir) {
+      const file=join(dir,kind+'-'+schema+'.xml'); await writeFile(file,output.xml);
+      const result=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
+      assert.ifError(result.error); assert.equal(result.status,0,result.stderr+result.stdout);
+    }
+    assert.throws(() => buildEbzTestKfo({source:{...next,data:{...next.data,followup:{...followup,originalOrderNumber:'0300000012501KF000000000000001'}}},patient,practice,input}),/Antragsnummer/);
+  }
 });

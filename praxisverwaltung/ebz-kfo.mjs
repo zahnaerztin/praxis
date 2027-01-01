@@ -211,8 +211,9 @@ export function buildEbzTestKfo({source,patient,practice,input,now}) {
   check(issued >= day(source.data.date,'Datum des KFO-Behandlungsplans') && start >= birth,'Die Daten des KFO-Plans sind ungültig.');
   let originalNumber = '',originalStart = '';
   if (followup) {
-    originalNumber = ebzValue(followup.originalOrderNumber,'Ursprüngliche KFO-Antragsnummer',30);
-    check(/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/.test(originalNumber) &&
+    const paper = followup.originType === 'paper';
+    originalNumber = ebzValue(followup.originalOrderNumber,'Ursprüngliche KFO-Antragsnummer',30,!paper);
+    check(paper ? !originalNumber : /^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/.test(originalNumber) &&
       originalNumber.startsWith(input.billingNumber),'Die ursprüngliche KFO-Antragsnummer passt nicht zur Praxis.');
     originalStart = day(followup.originalStart,'Ursprünglicher Behandlungsbeginn');
     check(originalStart <= start && originalStart >= birth,'Der ursprüngliche Behandlungsbeginn passt nicht zum Folgeantrag.');

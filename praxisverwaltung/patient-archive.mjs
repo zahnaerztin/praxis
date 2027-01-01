@@ -129,6 +129,7 @@ const additional = {
   ebzKfoCourseNotices:'KFO-Testmitteilungen zu Verlauf und Leistungen',
   ebzKfoPaperNotices:'KFO-Testmitteilungen zu Papierursprüngen',
   ebzKfoPaperEndings:'KFO-Abschluss, Abbruch und Wiederaufnahme zu Papierursprüngen',
+  ebzKfoPaperFollowups:'KFO-Folgeanträge zu Papierursprüngen',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -284,6 +285,12 @@ function kfoPlanFields(data,revisionReference) {
   });
   const followup = data.followup;
   if (!followup) return fields;
+  if (followup.originType === 'paper') return valueHtml({
+    'Art des Folgeantrags':followup.kind === 'therapyChange' ? 'Therapieänderung' : 'Verlängerung',
+    'Tatsächlicher Beginn der ursprünglichen Behandlung':displayDay(followup.originalStart),
+    'Datum der Papiergenehmigung':displayDay(followup.approvedOn),'Interne Begründung':followup.reason,
+  }) + '<dl><dt>Dokumentierter Papierursprung</dt><dd>' + revisionReference(followup.paperId,followup.paperVersion,
+    'Papierursprung · Fassung ' + followup.paperVersion) + '</dd></dl>' + fields;
   const basis = followup.basisId ? {planId:followup.basisPlanId,version:followup.basisVersion,
     orderNumber:followup.basisOrderNumber,approvedOn:followup.basisApprovedOn,decisionId:followup.basisDecisionId} :
     {planId:followup.originalPlanId,version:followup.originalVersion,orderNumber:followup.originalOrderNumber,
@@ -636,6 +643,13 @@ function overview(archive,files) {
     }) + '<dl><dt>Dokumentierter Papierursprung</dt><dd>' + revisionReference(item.paper_origin,item.paper_version,
       'Papierursprung · Fassung ' + item.paper_version) + '</dd></dl></li>').join('') + '</ol>';
   }
+  function kfoPaperFollowupFields(items) {
+    return '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Antragsnummer':item.order_number,'Ausstellungsdatum des Papierplans':item.paper_issue_date,
+    }) + '<dl><dt>Dokumentierter Papierursprung</dt><dd>' + revisionReference(item.paper_origin,item.paper_version,
+      'Papierursprung · Fassung ' + item.paper_version) + '</dd><dt>Folgeplan</dt><dd>' + revisionReference(item.plan,item.plan_version,
+      'Folgeplan · Fassung ' + item.plan_version) + '</dd></dl></li>').join('') + '</ol>';
+  }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],['consent',consentFields],
@@ -712,6 +726,7 @@ function overview(archive,files) {
         key === 'ebzKfoCourseNotices' ? kfoCourseFields(archive[key]) :
         key === 'ebzKfoPaperNotices' ? kfoCourseFields(archive[key]) :
         key === 'ebzKfoPaperEndings' ? kfoPaperEndingFields(archive[key]) :
+        key === 'ebzKfoPaperFollowups' ? kfoPaperFollowupFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +

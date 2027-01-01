@@ -12,7 +12,7 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
-import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz} from './ebz-reply.mjs';
+import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz} from './ebz-reply.mjs';
 import {swsParEbzReference,swsProstheticEbzReference} from './sws-par.mjs';
 import {readSwsLabIdentity,swsLabReference} from './sws-labor.mjs';
 import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
@@ -532,7 +532,9 @@ function summary(db) {
       WHERE (e.message_type='KFO' AND (r.kind<>'kfoplan' OR substr(e.order_number,14,2)<>'KF'
         OR c.kind IS NOT 'gkvcase' OR c.patient IS NOT r.patient OR json_extract(c.data,'$.department') IS NOT 'KFO'
         OR coalesce(json_extract(v.data,'$.plannedStart'),'')<e.simulated_date
-        OR coalesce(json_extract(v.data,'$.kigEvidence'),'')=''))
+        OR (coalesce(json_extract(v.data,'$.kigEvidence'),'')='' AND
+          (json_extract(v.data,'$.followup.originType') IS NOT 'paper' OR coalesce(json_extract(v.data,'$.clinical.kig'),'')<>''
+            OR coalesce(json_extract(v.data,'$.clinical.lowerKig'),'00')<>'00'))))
         OR (r.kind='kfoplan' AND e.message_type IS NOT 'KFO' AND NOT ${linkedKfoEnding})
         OR (r.kind='kfopaper' AND NOT ${linkedKfoEnding}) LIMIT 1`).get();
     assert(!invalid,'Ein EBZ-KFO-Testantrag hat einen widersprüchlichen Fall- oder Befundbezug.');
@@ -546,7 +548,7 @@ function summary(db) {
         LEFT JOIN records br ON br.id=basis.plan
         LEFT JOIN revisions bv ON bv.record=basis.plan AND bv.version=basis.plan_version
         LEFT JOIN ebz_test_replies ba ON ba.id=json_extract(v.data,'$.followup.basisDecisionId')
-        WHERE r.kind='kfoplan' AND json_type(v.data,'$.followup') IS NOT NULL AND (
+        WHERE r.kind='kfoplan' AND json_type(v.data,'$.followup') IS NOT NULL AND json_extract(v.data,'$.followup.originType') IS NOT 'paper' AND (
           json_type(v.data,'$.followup') IS NOT 'object'
           OR json_extract(v.data,'$.followup.kind') NOT IN ('therapyChange','extension')
           OR json_extract(v.data,'$.followup.kind') IS NULL
@@ -596,6 +598,60 @@ function summary(db) {
         ) LIMIT 1`).get();
       assert(!invalidFollowup,'Ein EBZ-KFO-Folgeantrag hat einen widersprüchlichen historischen Bewilligungs- oder Erstantragsbezug.');
     }
+  }
+  if (tables.has('ebz_kfo_paper_followups')) {
+    const invalid = db.prepare(`SELECT r.id FROM records r JOIN revisions v ON v.record=r.id
+      LEFT JOIN records p ON p.id=json_extract(v.data,'$.followup.paperId')
+      LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(v.data,'$.followup.paperVersion')
+      WHERE r.kind='kfoplan' AND json_extract(v.data,'$.followup.originType')='paper' AND (
+        p.kind IS NOT 'kfopaper' OR p.patient IS NOT r.patient OR pv.data IS NULL
+        OR json_extract(pv.data,'$.status') IS NOT 'Geprüft' OR json_extract(pv.data,'$.confirmation') IS NOT 1
+        OR json_extract(pv.data,'$.caseId') IS NOT json_extract(v.data,'$.caseId')
+        OR json_extract(v.data,'$.followup.kind') IS NULL OR json_extract(v.data,'$.followup.kind') NOT IN ('therapyChange','extension')
+        OR json_type(v.data,'$.followup.reason') IS NOT 'text' OR length(trim(json_extract(v.data,'$.followup.reason'))) NOT BETWEEN 1 AND 600
+        OR json_extract(v.data,'$.followup.originalStart') IS NOT json_extract(pv.data,'$.treatmentStart')
+        OR json_type(v.data,'$.plannedStart') IS NOT 'text' OR json_type(v.data,'$.date') IS NOT 'text'
+        OR json_extract(v.data,'$.followup.originalStart')>json_extract(v.data,'$.plannedStart')
+        OR json_extract(v.data,'$.followup.originalId') IS NOT p.id OR json_extract(v.data,'$.followup.originalPlanId') IS NOT p.id
+        OR json_extract(v.data,'$.followup.originalVersion') IS NOT pv.version OR json_extract(v.data,'$.followup.originalOrderNumber') IS NOT ''
+        OR json_extract(v.data,'$.followup.basisId') IS NOT p.id OR json_extract(v.data,'$.followup.basisPlanId') IS NOT p.id
+        OR json_extract(v.data,'$.followup.basisVersion') IS NOT pv.version OR json_extract(v.data,'$.followup.basisOrderNumber') IS NOT ''
+        OR json_extract(v.data,'$.followup.approvedOn') IS NOT json_extract(pv.data,'$.approvalDate')
+        OR json_extract(v.data,'$.followup.basisApprovedOn') IS NOT json_extract(pv.data,'$.treatmentStart')
+        OR json_extract(v.data,'$.followup.approvedOn')>json_extract(v.data,'$.date')
+        OR EXISTS (SELECT 1 FROM ebz_exports e WHERE e.plan=r.id AND e.plan_version=v.version AND e.message_type='KFO'
+          AND NOT EXISTS (SELECT 1 FROM ebz_kfo_paper_followups f WHERE f.application=e.id AND f.paper_origin=p.id AND f.paper_version=pv.version))
+      ) LIMIT 1`).get();
+    assert(!invalid,'Ein papierbasierter KFO-Folgeplan hat einen widersprüchlichen historischen Papierbezug.');
+    const invalidLink = db.prepare(`SELECT f.application FROM ebz_kfo_paper_followups f
+      LEFT JOIN ebz_exports e ON e.id=f.application LEFT JOIN records r ON r.id=e.plan
+      LEFT JOIN revisions v ON v.record=r.id AND v.version=e.plan_version
+      LEFT JOIN records p ON p.id=f.paper_origin LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=f.paper_version
+      WHERE e.id IS NULL OR e.message_type IS NOT 'KFO' OR r.kind IS NOT 'kfoplan' OR p.kind IS NOT 'kfopaper'
+        OR json_extract(v.data,'$.followup.originType') IS NOT 'paper' OR json_extract(v.data,'$.followup.paperId') IS NOT p.id
+        OR json_extract(v.data,'$.followup.paperVersion') IS NOT f.paper_version OR pv.data IS NULL LIMIT 1`).get();
+    assert(!invalidLink,'Ein papierbasierter KFO-Folgeantrag hat einen widersprüchlichen Papierbezug.');
+    for (const row of db.prepare(`SELECT e.xml,e.order_number,e.simulated_date,v.data AS plan_data,pv.data AS paper_data
+      FROM ebz_kfo_paper_followups f JOIN ebz_exports e ON e.id=f.application
+      JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
+      JOIN revisions pv ON pv.record=f.paper_origin AND pv.version=f.paper_version`).iterate()) {
+      const application = readEbzKfoPaperFollowup(row.xml), header = readEbzTestExportHeader(row.xml);
+      const plan = JSON.parse(row.plan_data), paper = JSON.parse(row.paper_data), identity = paper.patientIdentity || {};
+      const insured = application.parties.insured, provider = application.parties.provider;
+      const quarter = value => value.slice(0,4) + '-' + Math.ceil(Number(value.slice(5,7))/3);
+      assert(application.orderNumber === row.order_number && header.date === row.simulated_date && application.kind === plan.followup.kind &&
+        application.parties.payerId === paper.payerId && insured.Krankenversichertennummer === paper.member &&
+        insured.Name === identity.last && insured.Vorname === identity.first && insured.Geburtsdatum === day(identity.birth,'Geburtsdatum').replaceAll('-','') &&
+        provider.Abrechnungsnummer === paper.billingNumber && provider.Zahnarztnummer === paper.dentistNumber &&
+        application.issueDate >= day(plan.date,'KFO-Plandatum') &&
+        (application.kind !== 'extension' || application.extension.originalQuarter === quarter(day(plan.followup.originalStart,'Behandlungsbeginn')) &&
+          application.extension.startQuarter === quarter(day(plan.plannedStart,'Verlängerungsbeginn')) &&
+          application.extension.quarters === Number(plan.clinical.quarters)),
+      'Ein papierbasierter KFO-Folgeantrag hat widersprüchliche XML-, Datums- oder Stammdaten.');
+    }
+  } else {
+    assert(!db.prepare("SELECT 1 FROM records r JOIN revisions v ON v.record=r.id WHERE r.kind='kfoplan' AND json_extract(v.data,'$.followup.originType')='paper' LIMIT 1").get(),
+      'Ein papierbasierter KFO-Folgeplan hat keine Nachweistabelle.');
   }
   if (tables.has('ebz_kfo_endings')) {
     const invalid = db.prepare(`SELECT n.notice FROM ebz_kfo_endings n

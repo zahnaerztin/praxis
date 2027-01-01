@@ -623,6 +623,13 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS ebz_kfo_paper_endings_origin ON ebz_kfo_paper_endings(paper_origin);
     CREATE INDEX IF NOT EXISTS ebz_kfo_paper_endings_dispatch ON ebz_kfo_paper_endings(abandonment_dispatch);
+    CREATE TABLE IF NOT EXISTS ebz_kfo_paper_followups (
+      application TEXT PRIMARY KEY REFERENCES ebz_exports(id),
+      paper_origin TEXT NOT NULL,
+      paper_version INTEGER NOT NULL,
+      FOREIGN KEY (paper_origin,paper_version) REFERENCES revisions(record,version)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS ebz_kfo_paper_followups_origin ON ebz_kfo_paper_followups(paper_origin);
     CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_groups (
       id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id), actor TEXT NOT NULL REFERENCES accounts(id),
       created TEXT NOT NULL, submission_date TEXT NOT NULL, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 2 AND 4),
@@ -1102,7 +1109,8 @@ export function openDatabase(path) {
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
     'ebz_hkp_amendments','ebz_kb_amendments','ebz_par_amendments','ebz_par_inputs','ebz_par_transfer_reviews','ebz_hkp_transfer_reviews','ebz_pmb_basis','ebz_pmb_amendments',
-    'ebz_cpt_origins','ebz_cpt_amendments','ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_additional_services','ebz_kfo_paper_notices','ebz_kfo_paper_endings',
+    'ebz_cpt_origins','ebz_cpt_amendments','ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices','ebz_kfo_additional_services',
+    'ebz_kfo_paper_notices','ebz_kfo_paper_endings','ebz_kfo_paper_followups',
     'ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ebz_hkp_therapy_withdrawals','ebz_hkp_therapy_successors',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',

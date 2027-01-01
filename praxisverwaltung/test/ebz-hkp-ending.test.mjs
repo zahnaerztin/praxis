@@ -58,7 +58,7 @@ test('ZER test termination is bound to the approved plan and old insurer and nev
   async function api(path,body,status=200,contentType='application/json') {
     const response=await fetch(origin+'/api/'+path,{method:body?'POST':'GET',headers:{origin,cookie,'content-type':contentType},
       body:body && (contentType==='application/json' ? JSON.stringify(body) : body)});
-    const result=await response.json();
+    const result=response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text();
     assert.equal(response.status,status,JSON.stringify({path,result}));
     return result;
   }
@@ -71,7 +71,16 @@ test('ZER test termination is bound to the approved plan and old insurer and nev
   const send=(fields,status=200)=>api('ebz/replies',reply({number:exported.orderNumber,...fields}),status,'application/xml');
   await send({ended:''},400);
   await send({},422);
-  await send({code:'10',ended:'',time:'10:00:00'});
+  const approval=await send({code:'10',ended:'',time:'10:00:00'});
+  const extensionPath='ebz/'+exported.id+'/hkp-extension';
+  const extensionInput={version:plan.version,approval:approval.id,issueDate:date,submissionDate:date,synthetic:true,unchanged:true};
+  const notice=await api(extensionPath,extensionInput);
+  const xml=await api('ebz/'+notice.id+'/download');
+  const dispatchPath='ebz/'+notice.id+'/test-dispatches';
+  const dispatch={date:'2027-01-10',synthetic:true,messageId:'mit7@praxis.invalid',reference:'Fiktiver Nachweis'};
+  assert.equal((await api('ebz/'+notice.id)).hkpNoticeDispatchProblem,null);
+  const late=await api(dispatchPath,{...dispatch,date:'2027-07-04'},409);
+  assert.match(late.error,/innerhalb der Bewilligungsfrist/);
   await send({payer:'100000002'},422);
   await send({ended:'20270102'},422);
   await send({time:'09:00:00'},422);
@@ -80,8 +89,14 @@ test('ZER test termination is bound to the approved plan and old insurer and nev
   assert.equal(detail.replies[0].message.ended,'2027-01-10');
   assert.equal(detail.replies[0].message.terminationReason,'Ende des Leistungsanspruchs');
   assert.equal(detail.canExtendHkp,false);
-  const response=(await api('hkp/'+plan.id+'/test-applications'))[0].response;
+  const staleNotice=await api('ebz/'+notice.id);
+  assert.match(staleNotice.hkpNoticeDispatchProblem,/Testgenehmigung.*beendet/);
+  const blocked=await api(dispatchPath,dispatch,409);
+  assert.match(blocked.error,/Testgenehmigung.*beendet/);
+  assert.deepEqual((await api('ebz/'+notice.id)).dispatches,[]);
+  assert.equal(await api('ebz/'+notice.id+'/download'),xml);
+  const response=(await api('hkp/'+plan.id+'/test-applications')).find(entry=>entry.id===exported.id).response;
   assert.equal(response.code,'26');
   assert.equal(response.ended,'2027-01-10');
-  await api('ebz/'+exported.id+'/hkp-extension',{version:plan.version,issueDate:date,submissionDate:date,synthetic:true,unchanged:true},409);
+  await api(extensionPath,extensionInput,409);
 });

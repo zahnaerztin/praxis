@@ -4405,17 +4405,21 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false,pmb = fa
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse} = await api('/ebz/' + id);
+  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,hkpExtensionProblem,hkpNoticeDispatchProblem,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
   const kbCase = entry.source_kind === 'gkvcase';
   const kfo = entry.source_kind === 'kfoplan';
   const kbr = kbCase && entry.area === 'KB';
-  const correction = hkpExtension?.notice === hkpExtensions.at(-1)?.notice && hkpExtension;
+  const latestHkpNotice = hkpExtensions.at(-1);
+  const correction = hkpExtension && hkpExtension.notice === latestHkpNotice?.notice &&
+    (!hkpExtension.outcome || hkpExtension.outcome === 'Genehmigt') ? hkpExtension : null;
   const extensionAction = canExtendHkp && !state.recovery && (!hkpExtensions.length || correction) ?
-    button(correction ? 'Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
+    button(correction?.failureDate ? 'Verlängerungstest nach Abweisung neu erstellen' : correction ?
+      'Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
       'ebz-hkp-extension:' + (correction ? hkpExtension.original_export : entry.id) + ':' + (correction ? entry.id : ''),'file') : '';
+  const dispatchProblem = amendmentDispatchProblem || hkpNoticeDispatchProblem;
   const kbAmendmentAction = kbCase && canAmendKb && !state.recovery ?
     button(kbr ? 'Kieferbruch-Testanzeige ändern' : 'KGL-Änderungstest erstellen','ebz-kb-amendment:' + entry.id,'file') : '';
   const parAmendmentAction = par && entry.area === 'PA' && canAmendPar && !state.recovery ?
@@ -4477,7 +4481,8 @@ async function ebzDetail(id) {
         ['Interner Änderungsgrund',cptOrigin.amendment_reason]] : []),
       ...(hkpExtension ? [['Ausstellungsdatum der Mitteilung',displayDate(hkpExtension.issued)],
         ['Ursprüngliche Antragsnummer',hkpExtension.original_order_number],
-        ...(hkpExtension.previous_notice ? [['Berichtigte Mitteilungsnummer',hkpExtension.previous_notice_number]] : [])] : []),
+        ...(hkpExtension.previous_notice ? [[hkpExtension.processing === '21' ? 'Berichtigte Mitteilungsnummer' :
+          'Vorherige technisch abgewiesene Testdatei',hkpExtension.previous_notice_number]] : [])] : []),
     ]) + '<div class="panel-copy actions">' + button(kbCase ? 'Fallfassung bei Erstellung ansehen' : 'Exportierte Fassung ansehen','ebz-plan:' + entry.id,'file') +
       link(kbCase ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : kfo ? 'Aktuellen KFO-Plan öffnen' : 'Aktuellen HKP öffnen',
         (kbCase ? 'gkvcase/' : 'record/') + entry.plan) +
@@ -4493,7 +4498,7 @@ async function ebzDetail(id) {
       (pmbAmendment ? link('Vorherige PMB-Testanzeige öffnen','ebz/' + pmbAmendment.original_export) : '') +
       (cptOrigin?.previous_notice ? link('Vorherige CPT-Testmitteilung öffnen','ebz/' + cptOrigin.previous_notice) : '') +
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
-        (hkpExtension.previous_notice ? link('Berichtigte Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
+        (hkpExtension.previous_notice ? link('Vorherige Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
       '</div>',ebzDownload(entry.id)) +
     (pmb && pmbBasis ? panel('Intern dokumentierte Anspruchsgrundlage',detailList([
       ['Anspruchsgrundlage',{care_grade:'Pflegegrad',integration_assistance:'Eingliederungshilfe',both:'Pflegegrad und Eingliederungshilfe'}[pmbBasis.entitlement] || pmbBasis.entitlement],
@@ -4515,9 +4520,16 @@ async function ebzDetail(id) {
         ['BEV a',String(review.previousServices.beva)],...(review.previousServices.lastUpt != null ? [['Zuletzt erbrachte UPT in zeitlicher Folge',String(review.previousServices.lastUpt)]] : []),
         ...(review.previousServices.uptA != null ? [['Anzahl UPTa',String(review.previousServices.uptA)]] : [])]) + '</section>').join('') +
       '<p class="panel-copy">Die Angaben sind als Prüfung dokumentiert. Eine EBZ-Datei wurde dabei nicht erstellt.</p>') : '') +
-    (!hkpExtension && hkpExtensions.length ? panel('Testmitteilungen zur HKP-Verlängerung',table(['Mitteilungsnummer','Ausgestellt','Art'],
-      hkpExtensions.map(notice => ['<a class="text-link" href="#ebz/' + notice.notice + '">' + esc(notice.notice_number) + '</a>',
-        esc(displayDate(notice.issued)),notice.previous_notice ? 'Berichtigung' : 'Verlängerung']))) : '') +
+    (hkpExtensionProblem ? '<p class="panel-copy" role="status">' + esc(hkpExtensionProblem) + '</p>' : '') +
+    (!hkpExtension && latestHkpNotice ? panel('Testmitteilungen zur HKP-Verlängerung',
+      '<p class="panel-copy">Öffnen Sie die letzte Testmitteilung, um ihren Stand und die verfügbaren Folgeschritte zu prüfen.</p>' +
+      table(['Mitteilungsnummer','Ausgestellt','Art und Rückmeldung'],hkpExtensions.map(notice => [
+        '<a class="text-link" href="#ebz/' + notice.notice + '">' + esc(notice.notice_number) + '</a>',esc(displayDate(notice.issued)),
+        esc(notice.processing === '21' ? 'Berichtigung' : notice.previous_notice ? 'Neuer Versuch nach Abweisung' : 'Verlängerung') +
+          (notice.outcome || notice.failureDate ? '<small>' + esc(notice.outcome || 'Technisch abgewiesen') + '</small>' : ''),
+      ])),link('Letzte Testmitteilung öffnen','ebz/' + latestHkpNotice.notice,'file')) : '') +
+    (hkpExtension === latestHkpNotice && hkpExtension?.outcome && hkpExtension.outcome !== 'Genehmigt' ?
+      '<p class="panel-copy">Die Kasse hat die Testmitteilung nicht genehmigt. Prüfen Sie die Rückmeldung zum Testvorgang.</p>' : '') +
     (origin ? panel('Grundlage der UPT-Verlängerung',detailList([
       ['Ursprünglicher PAR-Antrag',origin.original_order_number || 'Ursprünglicher Antrag in Papierform'],
       ['Ausstellungsdatum des ursprünglichen Antrags',displayDate(origin.original_issued)],
@@ -4535,7 +4547,7 @@ async function ebzDetail(id) {
     ]) + '<div class="panel-copy actions">' + button('Ursprüngliche Befundfassung ansehen','ebz-upt-origin:' + entry.id,'file') +
       (cptOrigin.original_export ? link('Ursprünglichen Testantrag öffnen','ebz/' + cptOrigin.original_export,'plan') : '') + '</div>') : '') +
     panel('Dokumentierte Testübergaben',
-      (amendmentDispatchProblem ? '<p class="panel-copy" role="status">' + esc(amendmentDispatchProblem) + '</p>' : '') +
+      (dispatchProblem ? '<p class="panel-copy" role="status">' + esc(dispatchProblem) + '</p>' : '') +
       (dispatches.length ? dispatches.map(dispatch => '<section class="ebz-reply"><div class="panel-heading"><h3>' +
         esc(displayDate(dispatch.simulated_date)) + '</h3>' +
         status(dispatch.revoked_at ? 'Aufgehoben' : 'Testübergabe erfasst') +
@@ -4550,7 +4562,7 @@ async function ebzDetail(id) {
         ]) + (!dispatch.revoked_at && !dispatch.has_reply && !dispatch.has_delivery_report && !state.recovery ? '<div class="panel-copy">' +
           button('Zuordnung aufheben','ebz-dispatch-revoke:' + entry.id + ':' + dispatch.id) + '</div>' : '') + '</section>').join('') :
         empty('Noch keine Testübergabe dokumentiert.')),
-      state.recovery || amendmentDispatchProblem ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
+      state.recovery || dispatchProblem ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
     ebzDeliveryPanel(entry.id,dispatches,deliveryReports,kbr,cpt,pmb) +
     panel('Test-Rückmeldungen',replies.length ? replies.map(({id:replyId,imported_at,imported_by,message:m}) => (
       '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(kfoCourse?.kind === 'additional' && m.outcome === 'Abgelehnt' ? 'Nichtzustimmung' : m.outcome) + ' · ' + esc(m.type) + '</h3>' +
@@ -4574,28 +4586,47 @@ async function ebzDetail(id) {
     )).join('') : empty(kbr || pmb ? 'Zu dieser Testanzeige liegt keine Rückmeldung vor.' : 'Zu diesem Testantrag liegt noch keine Rückmeldung vor.'));
 }
 async function ebzHkpExtensionForm(id,previous) {
-  const {entry,hkpApprovalDate,hkpExpiryDate,hkpExtensions} = await api('/ebz/' + id);
+  const {entry,hkpApprovalId,hkpApprovalDate,hkpExpiryDate,hkpExtensions,hkpExtensionProblem,hkpCurrentVersion} = await api('/ebz/' + id);
   const prior = hkpExtensions.find(row => row.notice === previous);
-  const todayInWindow = !prior && hkpExpiryDate && state.today > hkpExpiryDate ? hkpExpiryDate : state.today;
-  const firstPossible = [todayInWindow,hkpApprovalDate,prior?.issued].filter(Boolean).sort().at(-1);
-  modal(prior ? 'HKP-Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
+  if (hkpExtensionProblem || (previous ? !prior || prior !== hkpExtensions.at(-1) || prior.outcome && prior.outcome !== 'Genehmigt' : hkpExtensions.length)) {
+    modal('HKP-Verlängerung als Testmitteilung','<p>' + esc(hkpExtensionProblem || 'Öffnen Sie die letzte Testmitteilung und prüfen Sie ihren Stand.') + '</p>');
+    return;
+  }
+  const retry = Boolean(prior?.failureDate);
+  const correction = prior && !retry;
+  const issueMin = [hkpApprovalDate,prior?.issued,prior?.failureDate].filter(Boolean).sort().at(-1);
+  const submissionMin = [issueMin,prior?.simulated_date].filter(Boolean).sort().at(-1);
+  const expired = !correction && state.today > hkpExpiryDate;
+  const impossible = !correction && submissionMin > hkpExpiryDate;
+  if (impossible) {
+    modal('HKP-Verlängerung als Testmitteilung','<p>Die technische Abweisung oder vorherige Testdatei liegt nach dem regulären Fristende. Für diesen Test fehlt ein zulässiges Datum für die erneute erstmalige Mitteilung.</p>');
+    return;
+  }
+  modal(retry ? 'Verlängerungstest nach Abweisung neu erstellen' : correction ? 'HKP-Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
     detailList([['Ursprüngliche Antragsnummer',entry.order_number],['Planfassung',entry.plan_version],
       ['Testgenehmigung vom',displayDate(hkpApprovalDate)],
       ['Reguläres Fristende',displayDate(hkpExpiryDate)],
-      ...(prior ? [['Berichtigte Mitteilung',prior.notice_number]] : [])]) +
+      ...(prior ? [[retry ? 'Technisch abgewiesene Mitteilung' : 'Berichtigte Mitteilung',prior.notice_number]] : [])]) +
     '<p>Die unsignierte MIT-7-Testdatei übernimmt die Versicherten-, Kassen- und Praxisangaben aus dem ursprünglichen Testantrag.</p>' +
-    grid(input('issueDate','Ausstellungsdatum der Mitteilung',firstPossible,'date',true) +
-      input('submissionDate','Simuliertes Erstellungsdatum',firstPossible,'date',true)) +
-    boolField('unchanged','Der genehmigte Plan, die Krankenkasse und die behandelnde Praxis sind unverändert.') +
+    (hkpCurrentVersion !== entry.plan_version ? '<p>Der Test bezieht sich auf die weiterhin genehmigte Planfassung ' + esc(entry.plan_version) +
+      '. Die Änderung zur aktuellen Fassung wurde abgelehnt.</p>' : '') +
+    (expired ? '<p>Die reguläre Frist ist abgelaufen. Für einen historischen Testfall wählen Sie die beiden simulierten Daten bewusst innerhalb der angezeigten Frist.</p>' : '') +
+    grid(input('issueDate','Simuliertes Ausstellungsdatum',expired ? '' : [state.today,issueMin].sort().at(-1),'date',true) +
+      input('submissionDate','Simuliertes Erstellungsdatum',expired ? '' : [state.today,submissionMin].sort().at(-1),'date',true)) +
+    boolField('unchanged','Die beantragte Verlängerung betrifft die ausgewiesene genehmigte Planfassung, dieselbe Krankenkasse und dieselbe Praxis.') +
     boolField('synthetic','Alle Angaben sind fiktiv.'),'MIT-7-Testdatei erstellen',async form => {
     const saved = await api('/ebz/' + id + '/hkp-extension','POST',{
-      ...serialize(form),version:entry.plan_version,previous,synthetic:form.elements.synthetic.checked,unchanged:form.elements.unchanged.checked,
+      ...serialize(form),version:hkpCurrentVersion,approval:hkpApprovalId,previous,
+      synthetic:form.elements.synthetic.checked,unchanged:form.elements.unchanged.checked,
     });
     success(saved.existing ? 'Diese Testmitteilung ist bereits vorhanden.' : 'MIT-7-Testmitteilung erstellt.');
     go('ebz/' + saved.id);
   });
-  if (!prior && hkpExpiryDate) {
-    const form = dialog.querySelector('form');
+  const form = dialog.querySelector('form');
+  form.elements.issueDate.min = issueMin;
+  form.elements.submissionDate.min = submissionMin;
+  form.elements.synthetic.required = form.elements.unchanged.required = true;
+  if (!correction && hkpExpiryDate) {
     form.elements.issueDate.max = form.elements.submissionDate.max = hkpExpiryDate;
   }
 }
@@ -4649,15 +4680,17 @@ function ebzDeliveryReportForm(id) {
   dialog.querySelector('[name="synthetic"]').required = true;
 }
 async function ebzDispatchForm(id) {
-  const {entry,amendmentDispatchProblem} = await api('/ebz/' + id);
-  if (amendmentDispatchProblem) {
-    modal('EBZ-Testübergabe dokumentieren','<p>' + esc(amendmentDispatchProblem) + '</p>');
+  const {entry,amendmentDispatchProblem,hkpNoticeDispatchProblem,hkpExtension,hkpExpiryDate} = await api('/ebz/' + id);
+  const problem = amendmentDispatchProblem || hkpNoticeDispatchProblem;
+  if (problem) {
+    modal('EBZ-Testübergabe dokumentieren','<p>' + esc(problem) + '</p>');
     return;
   }
   modal('EBZ-Testübergabe dokumentieren',
     '<p>Übernehmen Sie die KIM-Message-ID aus dem Versandnachweis der Testumgebung. Die Dokumentation löst keinen Versand aus.</p>' +
+    (hkpExtension?.processing === '10' ? '<p>Die erstmalige Testübergabe muss bis ' + esc(displayDate(hkpExpiryDate)) + ' dokumentiert sein.</p>' : '') +
     grid(input('messageId','KIM-Message-ID','','text',true) +
-      input('date','Simuliertes Versanddatum',entry.simulated_date,'date',true)) +
+      input('date','Simuliertes Versanddatum',hkpExtension ? '' : entry.simulated_date,'date',true)) +
     area('reference','Nachweis aus der Testumgebung','') +
     boolField('synthetic','Es handelt sich ausschließlich um einen Vorgang mit fiktiven Testdaten.'),'Testübergabe speichern',async form => {
     const data = serialize(form);
@@ -4665,7 +4698,10 @@ async function ebzDispatchForm(id) {
     success('Testübergabe dokumentiert.');
     await render();
   });
-  dialog.querySelector('[name="synthetic"]').required = true;
+  const form = dialog.querySelector('form');
+  form.elements.synthetic.required = true;
+  form.elements.date.min = entry.simulated_date;
+  if (hkpExtension?.processing === '10') form.elements.date.max = hkpExpiryDate;
 }
 function revokeEbzDispatchForm(id,dispatch) {
   modal('Zuordnung der Testübergabe aufheben',

@@ -4546,7 +4546,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(dispatchDetails.replies.find(reply => reply.id === routingFailure.id).message.expectedPayerId,'100000001');
   assert.equal(dispatchDetails.replies.find(reply => reply.id === orderFailure.id).message.orderNumber,'FIKTIV-UNGUELTIG');
   const extensionPath = 'ebz/' + ebz.id + '/hkp-extension';
-  const extensionInput = {version:acceptedPlan.version,issueDate:date,submissionDate:date,synthetic:true,unchanged:true};
+  const extensionInput = {version:acceptedPlan.version,approval:imported.id,issueDate:date,submissionDate:date,synthetic:true,unchanged:true};
   await ada(extensionPath,extensionInput,403);
   await office(extensionPath,extensionInput,403);
   await admin('ebz/' + secondExport.id + '/hkp-extension',extensionInput,409);
@@ -4698,6 +4698,41 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.match((await admin('ebz/' + unsent.id)).amendmentDispatchProblem,/früheren.*HKP-Fassung/);
   const latestAmendment = await admin(extraAmendmentPath,{...readyAmendment,version:secondHkpLatest.version,original:secondOrigin.id,approval:secondApproval.id});
   assert.notEqual(latestAmendment.id,unsent.id);
+  const originalExtensionPath = 'ebz/' + secondOrigin.id + '/hkp-extension';
+  const historicalExtensionInput = {...extensionInput,version:secondHkpLatest.version,approval:secondApproval.id,
+    issueDate:'2027-01-03',submissionDate:'2027-01-03'};
+  await admin(originalExtensionPath,historicalExtensionInput,409);
+  const refused = number => ebzReply({version:'3.0.0',made:'20270103',body:
+    '<r:Verarbeitungskennzeichen>10</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>' + number +
+    '</r:Antragsnummer_Mitteilungsnummer><r:Antwortkennzeichen>0</r:Antwortkennzeichen>' +
+    '<r:Begruendungen><r:Begruendung>13</r:Begruendung><r:Erlaeuterung>Fiktiver Grund</r:Erlaeuterung></r:Begruendungen>' +
+    '<r:Datum_der_Entscheidung>20270103</r:Datum_der_Entscheidung>'});
+  await importReply(refused(latestAmendment.orderNumber));
+  const former = await admin('ebz/' + secondOrigin.id);
+  assert.equal(former.canExtendHkp,true);
+  assert.equal(former.hkpCurrentVersion,secondHkpLatest.version);
+  const historicalExtension = await admin(originalExtensionPath,historicalExtensionInput);
+  assert.equal((await admin('ebz/' + historicalExtension.id)).entry.plan_version,secondHkpAccepted.version);
+  await importReply(ebzReply({order:secondOrigin.orderNumber,version:'3.0.0',made:'20270103'})
+    .replace('<r:Verarbeitungskennzeichen>10','<r:Verarbeitungskennzeichen>24'));
+  const afterBonusChange = await admin('ebz/' + secondOrigin.id);
+  assert.equal(afterBonusChange.hkpApprovalId,secondApproval.id);
+  assert.equal(afterBonusChange.hkpExpiryDate,former.hkpExpiryDate);
+  const historicalDispatch = {...shipment,date:'2027-01-03',messageId:'mit7-retry@praxis.invalid'};
+  const historicalDispatchPath = 'ebz/' + historicalExtension.id + '/test-dispatches';
+  const submittedExtension = await admin(historicalDispatchPath,historicalDispatch);
+  assert.equal((await admin(historicalDispatchPath,historicalDispatch)).id,submittedExtension.id);
+  await admin(historicalDispatchPath,{...historicalDispatch,messageId:'mit7-doppelt@praxis.invalid'},409);
+  await importReply(ebzReply({type:'FEH',version:'3.0.0',made:'20270103',
+    body:ebzFailureBody(historicalExtension.orderNumber,historicalDispatch.messageId)}));
+  const retriedNotice = await admin(originalExtensionPath,{...historicalExtensionInput,previous:historicalExtension.id});
+  const retriedNoticeXml = await admin('ebz/' + retriedNotice.id + '/download');
+  assert.match(retriedNoticeXml,/<mit:Verarbeitungskennzeichen>10<\/mit:Verarbeitungskennzeichen>/);
+  assert.doesNotMatch(retriedNoticeXml,/Mitteilungsnummer_urspruengliche_Mitteilung/);
+  await validateWithOfficialSchema(retriedNoticeXml,'3.0.0',directory);
+  await importReply(refused(retriedNotice.orderNumber));
+  const rejectedCorrection = await admin(originalExtensionPath,{...historicalExtensionInput,previous:retriedNotice.id},409);
+  assert.match(rejectedCorrection.error,/fachlich abgelehnte Testmitteilung/);
   const draft = await office('records/invoice',{...invoice,patient:first.id});
   assert.equal(draft.data.amount,1294);
   await ada('records/' + draft.id,undefined,404);

@@ -9843,9 +9843,57 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     });
   });
   const hkpExtensionLinks = `SELECT h.*,o.order_number AS original_order_number,o.plan_version AS original_version,
-      e.order_number AS notice_number,e.simulated_date,p.order_number AS previous_notice_number
+      e.order_number AS notice_number,e.simulated_date,e.xml,p.order_number AS previous_notice_number
       FROM ebz_hkp_extensions h JOIN ebz_exports o ON o.id=h.original_export JOIN ebz_exports e ON e.id=h.notice
       LEFT JOIN ebz_exports p ON p.id=h.previous_notice`;
+  function hkpExtensionPeriod(original,plan) {
+    if (plan?.data.status !== 'Angenommen' || plan.data.hkp.approvalWaiver)
+      return {problem:'Für die Verlängerung wird eine angenommene, genehmigungspflichtige HKP-Fassung benötigt.'};
+    const approval = hkpExtensionApproval(original.id);
+    if (!approval) return {problem:'Zum Bezugsantrag fehlt eine wirksame Testgenehmigung oder sie wurde beendet.'};
+    if (plan.version !== original.plan_version) {
+      const currentAmendment = currentHkpAmendment(plan);
+      if (!currentAmendment || latestTestAnswer(currentAmendment.id)?.outcome !== 'Abgelehnt')
+        return {problem:'Klären Sie zuerst die Testbewilligung der aktuellen HKP-Fassung.'};
+      const previous = hkpAmendmentOrigin(plan);
+      if (previous?.original?.id !== original.id)
+        return {problem:previous?.blocked || 'Die Verlängerung muss sich auf den zuletzt genehmigten Zahnersatz-Testantrag beziehen.'};
+    } else {
+      const latestApproved = all(`SELECT id FROM ebz_exports WHERE plan=? AND plan_version=? AND message_type='ZER'
+        ORDER BY simulated_date DESC,rowid DESC`,plan.id,plan.version).find(entry => hkpExtensionApproval(entry.id));
+      if (latestApproved?.id !== original.id)
+        return {problem:'Die Verlängerung muss sich auf den zuletzt genehmigten Zahnersatz-Testantrag beziehen.'};
+    }
+    return {approval,expiry:hkpApprovalEnd({noticeDate:approval.decided})};
+  }
+  function hkpExtensionNotices(originalId) {
+    return all(hkpExtensionLinks + ' WHERE h.original_export=? ORDER BY e.rowid',originalId).map(({xml,...row}) => {
+      const answer = latestTestAnswer(row.notice);
+      const failure = !answer && get(`SELECT json_extract(message,'$.date') AS date FROM ebz_test_replies WHERE export=? AND kind='FEH'
+        ORDER BY json_extract(message,'$.date') DESC,json_extract(message,'$.time') DESC,rowid DESC LIMIT 1`,row.notice);
+      return {...row,processing:readEbzTestExportHeader(xml).processing,outcome:answer?.outcome || null,
+        failureDate:failure?.date || null,
+        hasDispatch:Boolean(get('SELECT 1 FROM ebz_test_dispatches WHERE export=? AND revoked_at IS NULL',row.notice))};
+    });
+  }
+  function hkpExtensionDispatchProblem(extension,period,notices) {
+    if (period.problem) return period.problem;
+    if (extension.approval_reply !== period.approval.id)
+      return 'Die ursprüngliche Testbewilligung dieser Mitteilung hat sich geändert.';
+    if (notices.at(-1)?.notice !== extension.notice)
+      return 'Zu dieser Testmitteilung gibt es bereits eine neuere Testdatei.';
+    if (extension.failureDate || extension.outcome)
+      return 'Zu dieser Testmitteilung liegt bereits eine Rückmeldung vor. Prüfen Sie ihren Verlauf.';
+    if (extension.hasDispatch) return 'Für diese Testmitteilung wurde bereits eine aktive Testübergabe dokumentiert.';
+    return null;
+  }
+  function hkpExtensionDispatchDate(extension,period,notices,date) {
+    if (date <= period.expiry) return;
+    const initial = notices.findLast(item => item.processing === '10');
+    const timelyDispatch = extension.processing === '21' && initial && get(`SELECT id FROM ebz_test_dispatches
+      WHERE export=? AND revoked_at IS NULL AND simulated_date<=? LIMIT 1`,initial.notice,period.expiry);
+    check(timelyDispatch,'Dokumentieren Sie die erstmalige oder nach technischer Abweisung erneut versuchte Testübergabe innerhalb der Bewilligungsfrist. Für eine spätere Berichtigung muss die rechtzeitige Übergabe der Bezugsmeldung belegt sein.',409);
+  }
   function saveEbzArtifact(source,account,artifact) {
     const id = randomUUID();
     run(`INSERT INTO ebz_exports (id,plan,plan_version,actor,created,order_number,schema_version,simulated_date,filename,xml)
@@ -10576,28 +10624,35 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const original = get('SELECT * FROM ebz_exports WHERE id=?',match[1]);
       const originalHeader = original ? readEbzTestExportHeader(original.xml) : null;
       check(originalHeader?.type === 'ZER','Zugehöriger ursprünglicher Zahnersatz-Testantrag nicht gefunden.',404);
-      const plan = recordAccess(account,original.plan);
-      check(input.version === plan.version && plan.version === original.plan_version && plan.data.status === 'Angenommen',
-        'Für die aktuelle Planfassung wird eine eigene Testgenehmigung benötigt.',409);
-      const approval = hkpExtensionApproval(original.id);
-      check(approval,'Die ursprüngliche Testgenehmigung fehlt oder wurde beendet.',409);
+      const plan = hkpAmendmentPlan(account,original.plan);
+      check(input.version === plan.version,'Der HKP wurde zwischenzeitlich geändert. Öffnen Sie den Testvorgang erneut.',409);
+      const period = hkpExtensionPeriod(original,plan);
+      check(!period.problem,period.problem,409);
+      const {approval} = period;
+      check(input.approval === approval.id,'Die Testbewilligung hat sich geändert. Prüfen Sie den gültigen Bezugsantrag erneut.',409);
       const previousId = field(input.previous,'Vorherige Mitteilung',36);
-      const previous = previousId ? get(hkpExtensionLinks + ' WHERE h.notice=? AND h.original_export=?',previousId,original.id) : null;
+      const notices = hkpExtensionNotices(original.id);
+      const previous = previousId ? notices.find(item => item.notice === previousId) : null;
       if (previousId) check(previous,'Die vorherige Mitteilung gehört nicht zu diesem Testantrag.',404);
       const issue = day(input.issueDate,'Ausstellungsdatum der Mitteilung');
       const submitted = day(input.submissionDate,'Simuliertes Erstellungsdatum');
       check(!previous || submitted >= previous.simulated_date,'Die Berichtigung liegt zeitlich vor der vorherigen Testmitteilung.');
-      const existing = previous ? get(hkpExtensionLinks + ' WHERE h.previous_notice=?',previous.notice) :
-        get(hkpExtensionLinks + ' WHERE h.original_export=? AND h.previous_notice IS NULL',original.id);
-      const artifact = buildEbzTestHkpExtension({original:{orderNumber:original.order_number,
-        issued:originalHeader.issued,approved:approval.decided,parties:readEbzHkpParties(original.xml)},
-        previous:previous ? {orderNumber:previous.notice_number,issued:previous.issued} : null,input});
+      check(input.synthetic === true && input.unchanged === true,'Bestätigen Sie die fiktiven Daten und den unveränderten HKP.');
+      const existing = notices.find(item => item.previous_notice === (previous?.notice || null));
       if (existing) {
         check(existing.issued === issue && existing.simulated_date === submitted && existing.approval_reply === approval.id,
           'Diese Mitteilung existiert bereits. Öffnen Sie die zuletzt erstellte Mitteilung für eine Berichtigung.',409);
         return {id:existing.notice,orderNumber:existing.notice_number,existing:true};
       }
-      const id = saveEbzArtifact(plan,account,artifact);
+      check(!previous || previous.notice === notices.at(-1)?.notice,'Öffnen Sie die zuletzt erstellte Testmitteilung.',409);
+      check(!previous?.outcome || previous.outcome === 'Genehmigt',
+        'Auf eine fachlich abgelehnte Testmitteilung kann eine Berichtigung keinen Bezug nehmen.',409);
+      check(!previous?.failureDate || issue >= previous.failureDate && submitted >= previous.failureDate,
+        'Die neue Mitteilung darf nicht vor der technischen Abweisung liegen.',422);
+      const corrected = previous && !previous.failureDate ? {orderNumber:previous.notice_number,issued:previous.issued} : null;
+      const artifact = buildEbzTestHkpExtension({original:{orderNumber:original.order_number,
+        issued:originalHeader.issued,approved:approval.decided,parties:readEbzHkpParties(original.xml)},previous:corrected,input});
+      const id = saveEbzArtifact({...plan,version:original.plan_version},account,artifact);
       run('INSERT INTO ebz_hkp_extensions VALUES (?,?,?,?,?)',id,original.id,approval.id,previous?.notice || null,issue);
       audit(account.id,'ebz.hkp_extension.create',id);
       return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
@@ -11148,7 +11203,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM ebz_test_delivery_reports t JOIN accounts a ON a.id=t.actor JOIN ebz_test_dispatches d ON d.id=t.dispatch
       WHERE d.export=? ORDER BY t.reported_at DESC,t.imported_at DESC,t.rowid DESC`,entry.id)
       .map(row => ({...row,report:JSON.parse(row.report)}));
-    const hkpExtension = get(hkpExtensionLinks + ' WHERE h.notice=?',entry.id) || null;
+    const hkpExtensionLink = get('SELECT original_export FROM ebz_hkp_extensions WHERE notice=?',entry.id);
     const amendment = get(hkpAmendmentLinks + ' WHERE h.amendment=?',entry.id) || null;
     const amendmentDispatchProblem = amendment ? hkpAmendmentDispatchProblem(entry,amendment) : null;
     const kbCase = ['KG','KB'].includes(entry.area);
@@ -11206,12 +11261,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         problem = 'Die maßgebliche Test-Endemeldung hat sich geändert.';
       return {...review,current:problem === null,problem};
     }) : [];
-    const hkpOriginalId = hkpExtension?.original_export || entry.id;
-    const hkpExtensions = entry.area === 'ZE' ?
-      all(hkpExtensionLinks + ' WHERE h.original_export=? ORDER BY e.rowid',hkpOriginalId) : [];
-    const hkpAnswer = entry.area === 'ZE' ? hkpExtensionApproval(hkpOriginalId) : null;
-    const currentHkp = entry.area === 'ZE' ? readRecord(entry.plan) : null;
-    const canExtendHkp = Boolean(hkpAnswer) && currentHkp?.version === entry.plan_version && currentHkp.data.status === 'Angenommen';
+    const hkpOriginal = hkpCase || hkpExtensionLink ? get('SELECT id,plan,plan_version FROM ebz_exports WHERE id=?',
+      hkpExtensionLink?.original_export || entry.id) : null;
+    const hkpExtensions = hkpOriginal ? hkpExtensionNotices(hkpOriginal.id) : [];
+    const hkpExtension = hkpExtensions.find(notice => notice.notice === entry.id) || null;
+    const currentHkp = hkpOriginal ? readRecord(hkpOriginal.plan) : null;
+    const hkpPeriod = hkpOriginal ? hkpExtensionPeriod(hkpOriginal,currentHkp) : null;
+    const canExtendHkp = Boolean(hkpPeriod?.approval);
+    const hkpNoticeDispatchProblem = hkpExtension ? hkpExtensionDispatchProblem(hkpExtension,hkpPeriod,hkpExtensions) : null;
     const origin = get(`SELECT u.*,e.order_number AS original_order_number
       FROM ebz_upt_origin u LEFT JOIN ebz_exports e ON e.id=u.original_export WHERE u.extension=?`,entry.id);
     const cptOrigin = entry.message_type === 'MIT' && entry.area === 'PA' ?
@@ -11251,8 +11308,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       parTransferCandidate,parTransferReviews,hkpTransferCandidate,hkpTransferReviews,
       cptOrigin:cptOrigin || null,canAmendCpt:Boolean(cptAmendmentDate),cptAmendmentDate,cptInput,kfoEnding,kfoCourse,pmbBasis:pmbBasis || null,
       pmbAmendment,canAmendPmb:Boolean(pmbAmendmentDate),pmbAmendmentDate,pmbAmendmentUntil:pmbState?.coverageUntil || null,pmbInput,
-      hkpApprovalDate:canExtendHkp ? hkpAnswer.decided : null,
-      hkpExpiryDate:canExtendHkp ? hkpApprovalEnd({noticeDate:hkpAnswer.decided}) : null,origin:origin || null,originSnapshot};
+      hkpExtensionProblem:hkpPeriod?.problem || null,hkpNoticeDispatchProblem,hkpCurrentVersion:currentHkp?.version || null,
+      hkpApprovalId:hkpPeriod?.approval?.id || null,hkpApprovalDate:hkpPeriod?.approval?.decided || null,
+      hkpExpiryDate:hkpPeriod?.expiry || null,origin:origin || null,originSnapshot};
   });
   route('POST', /^\/api\/ebz\/([0-9a-f-]+)\/test-dispatches$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -11277,6 +11335,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           const problem = hkpAmendmentDispatchProblem(request,amendment);
           check(!problem,problem,409);
         }
+      }
+      if (request.message_type === 'MIT' && request.area === 'ZE') {
+        const link = get('SELECT original_export FROM ebz_hkp_extensions WHERE notice=?',request.id);
+        check(link,'Zu dieser Testmitteilung fehlt der zugehörige Zahnersatz-Testantrag.',409);
+        const original = get('SELECT id,plan,plan_version FROM ebz_exports WHERE id=?',link.original_export);
+        const period = hkpExtensionPeriod(original,readRecord(original.plan));
+        const notices = hkpExtensionNotices(original.id);
+        const extension = notices.find(item => item.notice === request.id);
+        const problem = hkpExtensionDispatchProblem(extension,period,notices);
+        check(!problem,problem,409);
+        hkpExtensionDispatchDate(extension,period,notices,date);
       }
       if (['KG','KB'].includes(request.area)) {
         const kbAmendment = get(ebzKbAmendmentLinks + ' WHERE m.amendment=?',request.id);

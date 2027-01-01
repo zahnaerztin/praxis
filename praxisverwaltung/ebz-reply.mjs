@@ -307,8 +307,22 @@ export function readEbzTestExportHeader(xml) {
     const notice = root.children[0];
     identity(notice,'Mitteilung',rootNamespace);
     const issue = notice.children.find(node => node.local === 'Ausstellungsdatum');
-    identity(issue,'Ausstellungsdatum','http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-MIT/3.0');
-    return {...header,issued:date(elementText(issue),'Ausstellungsdatum')};
+    const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-MIT/3.0';
+    identity(issue,'Ausstellungsdatum',namespace);
+    const processing = notice.children.find(node => node.local === 'Verarbeitungskennzeichen');
+    identity(processing,'Verarbeitungskennzeichen',namespace);
+    const value = name => {
+      const field = notice.children.find(node => node.local === name);
+      if (!field) return '';
+      identity(field,name,namespace);
+      return elementText(field);
+    };
+    const hkpExtension = value('Art_der_Mitteilung') === '7' ? {
+      orderNumber:value('Mitteilungsnummer'),originalNumber:value('Antragsnummer_urspruenglicher_Behandlungsplan'),
+      previousNumber:value('Mitteilungsnummer_urspruengliche_Mitteilung'),
+      originalIssued:date(value('Datum_Behandlungsplan'),'Datum des ursprünglichen Behandlungsplans'),
+    } : undefined;
+    return {...header,issued:date(elementText(issue),'Ausstellungsdatum'),processing:elementText(processing),...(hkpExtension ? {hkpExtension} : {})};
   }
   const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
   const application = root.children[0];

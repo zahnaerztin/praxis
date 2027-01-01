@@ -687,6 +687,30 @@ function summary(db) {
       'Eine KFO-Wiederaufnahmemitteilung hat widersprüchliche XML-, Datums- oder Ausnahmeangaben.');
     }
   }
+  if (tables.has('ebz_hkp_extensions')) {
+    const extensions = db.prepare(`SELECT h.*, e.plan,e.plan_version,e.simulated_date,e.order_number,e.xml,
+      o.plan AS original_plan,o.plan_version AS original_version,o.order_number AS original_number,o.xml AS original_xml,
+      r.export AS approval_export,r.kind AS approval_kind,r.message AS approval_message,
+      p.original_export AS previous_original,prev.order_number AS previous_number,prev.simulated_date AS previous_date,
+      EXISTS (SELECT 1 FROM ebz_test_replies t WHERE t.export=p.notice AND t.kind='FEH'
+        AND json_extract(t.message,'$.date')<=e.simulated_date) AS previous_failure
+      FROM ebz_hkp_extensions h JOIN ebz_exports e ON e.id=h.notice JOIN ebz_exports o ON o.id=h.original_export
+      JOIN ebz_test_replies r ON r.id=h.approval_reply LEFT JOIN ebz_hkp_extensions p ON p.notice=h.previous_notice
+      LEFT JOIN ebz_exports prev ON prev.id=p.notice`);
+    for (const row of extensions.iterate()) {
+      const header = readEbzTestExportHeader(row.xml), original = readEbzTestExportHeader(row.original_xml);
+      const notice = header.hkpExtension, approval = JSON.parse(row.approval_message);
+      assert(notice && original.type === 'ZER' && row.plan === row.original_plan && row.plan_version === row.original_version &&
+        row.approval_export === row.original_export && row.approval_kind === 'ANW' && approval.outcome === 'Genehmigt' &&
+        approval.decided <= row.issued && row.issued <= row.simulated_date && notice.orderNumber === row.order_number &&
+        notice.originalNumber === row.original_number && notice.originalIssued === original.issued &&
+        header.issued === row.issued && header.date === row.simulated_date && header.payerId === original.payerId &&
+        (!row.previous_notice || row.previous_original === row.original_export && row.previous_date <= row.simulated_date) &&
+        (header.processing === '21' ? row.previous_notice && notice.previousNumber === row.previous_number :
+          header.processing === '10' && !notice.previousNumber && (!row.previous_notice || row.previous_failure)),
+      'Eine Testmitteilung zur HKP-Verlängerung hat widersprüchliche XML- oder Bewilligungsbezüge.');
+    }
+  }
   if (tables.has('ebz_hkp_amendments')) {
     const invalid = db.prepare(`SELECT h.amendment FROM ebz_hkp_amendments h
       JOIN ebz_exports e ON e.id=h.amendment JOIN ebz_exports o ON o.id=h.original_export

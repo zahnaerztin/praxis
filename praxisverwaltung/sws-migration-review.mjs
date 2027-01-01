@@ -14,9 +14,10 @@ export function swsBatchCounts(events) {
   return counts;
 }
 
-export function swsMigrationTotals({batches,ebzFiles,receivables}) {
+export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles}) {
   const totals = {batches:batches.length,services:0,findings:0,psi:0,par:0,invoiceRows:0,
     ebzFiles:ebzFiles.length,linkedReceivables:receivables.length,linkedOpening:0};
+  if (Array.isArray(labFiles)) totals.labFiles = labFiles.length;
   for (const batch of batches) for (const key of countKeys) totals[key] += batch.counts[key];
   for (const receivable of receivables) totals.linkedOpening += receivable.opening;
   if (!Object.values(totals).every(value => Number.isSafeInteger(value) && value >= 0)) {
@@ -42,11 +43,16 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
   };
   verify(isObject(archive) && Array.isArray(archive.batches) && Array.isArray(archive.ebzFiles) &&
     Array.isArray(archive.receivables) && isObject(archive.totals));
+  const includesLabFiles = Object.hasOwn(archive,'labFiles');
+  if (includesLabFiles) verify(Array.isArray(archive.labFiles) &&
+    archive.batches.length + archive.ebzFiles.length + archive.labFiles.length + archive.receivables.length <= 25000);
   const record = db.prepare(`SELECT r.kind,r.patient,r.created,v.timestamp,v.data FROM records r
     JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.id=?`);
   const file = db.prepare('SELECT batch,line,uploaded FROM sws_par_ebz_files WHERE batch=? AND line=?');
+  if (includesLabFiles) verify(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sws_lab_files'").get());
+  const labFile = includesLabFiles ? db.prepare('SELECT patient,batch,line,digest,uploaded FROM sws_lab_files WHERE batch=? AND line=?') : null;
   const importAudit = db.prepare("SELECT timestamp FROM audits WHERE action='legacy_invoice.import' AND target=? ORDER BY id");
-  const seenBatches = new Set(), seenFiles = new Set(), seenReceivables = new Set(), seenSources = new Set();
+  const seenBatches = new Set(), seenFiles = new Set(), seenLabFiles = new Set(), seenReceivables = new Set(), seenSources = new Set();
   const readHistory = (batch,patient) => {
     const row = record.get(batch);
     verify(row && row.kind === 'swshistory' && row.patient === patient && row.created === row.timestamp);
@@ -77,6 +83,19 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
     verify(stored && stored.uploaded === evidence.timestamp && source.data.events.some(event =>
       event.recordType === 'P001' && Array.isArray(event.parRecords) && event.parRecords.some(row =>
         row.recordType === 'P100' && row.line === evidence.line)));
+  }
+  for (const evidence of archive.labFiles || []) {
+    verify(isObject(evidence) && nonempty(evidence.patient) && nonempty(evidence.batch) &&
+      Number.isSafeInteger(evidence.line) && evidence.line > 0 && inPeriod(evidence.timestamp) &&
+      typeof evidence.digest === 'string' && /^[a-f0-9]{64}$/.test(evidence.digest));
+    const key = JSON.stringify([evidence.batch,evidence.line]);
+    verify(!seenLabFiles.has(key));
+    seenLabFiles.add(key);
+    const source = readHistory(evidence.batch,evidence.patient);
+    const stored = labFile.get(evidence.batch,evidence.line);
+    verify(stored && stored.patient === evidence.patient && stored.uploaded === evidence.timestamp && stored.digest === evidence.digest &&
+      source.data.events.some(event => event.recordType === undefined && Array.isArray(event.supplements) &&
+        event.supplements.some(row => row.recordType === 'L003' && row.line === evidence.line)));
   }
   for (const receivable of archive.receivables) {
     verify(isObject(receivable) && nonempty(receivable.patient) && nonempty(receivable.id) && nonempty(receivable.batch) &&

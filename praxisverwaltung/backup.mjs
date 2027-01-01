@@ -113,9 +113,16 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
       if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
         const {archive,expectedArchive} = report;
-        assert(report.format === 'praxiszimmer.migration.review.v2' && expectedArchive && typeof expectedArchive === 'object' &&
+        const v3 = report.format === 'praxiszimmer.migration.review.v3';
+        const archiveKeys = v3 ? ['batches','ebzFiles','labFiles','receivables','totals'] : ['batches','ebzFiles','receivables','totals'];
+        const totalKeys = ['batches','services','findings','psi','par','invoiceRows','ebzFiles','linkedReceivables','linkedOpening',...(v3 ? ['labFiles'] : [])];
+        assert((v3 || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
+          !Array.isArray(archive) && Object.keys(archive).length === archiveKeys.length &&
+          archiveKeys.every(key => Object.hasOwn(archive,key)) && archive.totals && typeof archive.totals === 'object' &&
+          !Array.isArray(archive.totals) && Object.keys(archive.totals).length === totalKeys.length &&
+          totalKeys.every(key => Object.hasOwn(archive.totals,key)) && expectedArchive && typeof expectedArchive === 'object' &&
           !Array.isArray(expectedArchive) && Object.entries(expectedArchive).every(([key,value]) =>
-            ['invoiceRows','ebzFiles'].includes(key) && Number.isSafeInteger(value) && value >= 0),invalid);
+            (v3 ? ['invoiceRows','ebzFiles','labFiles'] : ['invoiceRows','ebzFiles']).includes(key) && Number.isSafeInteger(value) && value >= 0),invalid);
         verifySwsMigrationArchive(db,archive,report.period,invalid);
         const openings = new Map(report.events.filter(event => event.action === 'legacy_invoice.import').map(event => [event.target,event.opening]));
         assert(archive.receivables.every(item => openings.get(item.id) === item.opening),invalid);

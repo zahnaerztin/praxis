@@ -12586,7 +12586,7 @@ const migrationValue = (key,value) => key === 'opening' ? money(value) : String(
 const migrationArchiveValues = [
   ['batches','Übernommene Archivverläufe'],['services','Archivierte Leistungssätze'],['findings','Archivierte 01-Befunde'],
   ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungssätze (R001)'],
-  ['ebzFiles','Archivierte EBZ-Dateien'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
+  ['ebzFiles','Archivierte EBZ-Dateien'],['labFiles','Archivierte Fremdlaborbelege'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
   ['linkedOpening','SWS-zugeordnete Restbeträge zum jeweiligen Stichtag'],
 ];
 const migrationArchiveValue = (key,value) => value == null ? '–' : key === 'linkedOpening' ? money(value) : String(value);
@@ -12901,7 +12901,7 @@ async function migrationReviewPage(from,to,page) {
         esc(label),esc(migrationValue(key,review.expected[key])),esc(migrationValue(key,review.actual[key])),
       ]),'','Vergleichswerte') +
       (review.archive?.totals ? '<h4>SWS-Archiv und zugeordnete Altforderungen</h4>' +
-        table(['Bestand','Altsystem','Übernommen'],migrationArchiveValues.map(([key,label]) => [
+        table(['Bestand','Altsystem','Übernommen'],migrationArchiveValues.filter(([key]) => key !== 'labFiles' || Object.hasOwn(review.archive.totals,key)).map(([key,label]) => [
           esc(label),esc(migrationArchiveValue(key,review.expectedArchive?.[key])),esc(migrationArchiveValue(key,review.archive.totals[key])),
         ]),'','Archivvergleich') : '') +
       detailList([['Nachweis aus dem Altsystem',review.reference],['Erläuterung',review.note]]) +
@@ -12916,7 +12916,7 @@ async function migrationReviewPage(from,to,page) {
   const fields = grid(migrationValues.map(([key,label]) => input(key,
     label + (key === 'opening' ? ' laut Altsystem in Euro' : ' laut Altsystem'),'',key === 'opening' ? 'text' : 'number',true)).join(''));
   const archivePanel = archive ? panel('SWS-Archiv und zugeordnete Altforderungen',
-    detailList(migrationArchiveValues.map(([key,label]) => [label,migrationArchiveValue(key,archive.totals[key])])) +
+    detailList(migrationArchiveValues.filter(([key]) => key !== 'labFiles' || Object.hasOwn(archive.totals,key)).map(([key,label]) => [label,migrationArchiveValue(key,archive.totals[key])])) +
     '<p class="panel-copy">Die folgenden Listen zeigen jeweils höchstens 30 Vorgänge im gewählten Zeitraum.</p>' +
     '<h3 class="panel-copy">Archivierte Verläufe</h3>' + table(['Übernommen am','Inhalt',''],archive.batches.map(item => [
       esc(timestamp(item.timestamp)),esc(swsHistoryCounts({...item.counts,servicesCount:item.counts.services,
@@ -12926,6 +12926,9 @@ async function migrationReviewPage(from,to,page) {
     '<h3 class="panel-copy">Archivierte EBZ-Dateien</h3>' + table(['Übernommen am','Zeile',''],archive.ebzFiles.map(item => [
       esc(timestamp(item.timestamp)),esc(item.line),link('Nachweis öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
     ]),'Keine EBZ-Dateien im Zeitraum.','Archivierte EBZ-Dateien') +
+    '<h3 class="panel-copy">Archivierte Fremdlaborbelege</h3>' + table(['Übernommen am','Zeile',''],(archive.labFiles || []).map(item => [
+      esc(timestamp(item.timestamp)),esc(item.line),link('Nachweis öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
+    ]),'Keine Fremdlaborbelege im Zeitraum.','Archivierte Fremdlaborbelege') +
     '<h3 class="panel-copy">SWS-zugeordnete Altforderungen</h3>' + table(['Restbetrag zum Stichtag',''],archive.receivables.map(item => [
       esc(money(item.opening)),'<div class="actions">' + link('Altforderung öffnen','record/' + item.id,'file') +
         link('Originalzeile öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file') + '</div>',
@@ -12934,9 +12937,10 @@ async function migrationReviewPage(from,to,page) {
     '<form id="migration-review-form" class="panel-copy" data-from="' + esc(period.from) + '" data-to="' + esc(period.to) +
     '" data-fingerprint="' + esc(fingerprint) + '" data-actual="' + esc(JSON.stringify(actual)) + '" data-archive="' + esc(JSON.stringify(archive?.totals || {})) + '">' +
     '<p>Übertragen Sie die Summen aus dem Nachweis des Altsystems und vergleichen Sie den gewählten Zeitraum.</p>' + fields +
-    (archive ? '<p>Wenn die Quellübersicht diese Zahlen enthält, können Sie zusätzlich die archivierten Rechnungssätze und EBZ-Dateien vergleichen.</p>' +
+    (archive ? '<p>Wenn die Quellübersicht diese Zahlen enthält, können Sie zusätzlich archivierte Rechnungssätze, EBZ-Dateien und Fremdlaborbelege vergleichen.</p>' +
       grid(input('archiveInvoiceRows','Rechnungssätze (R001) laut Altsystem, optional','','number') +
-        input('archiveEbzFiles','EBZ-Dateien laut Altsystem, optional','','number')) : '') +
+        input('archiveEbzFiles','EBZ-Dateien laut Altsystem, optional','','number') +
+        (Object.hasOwn(archive.totals,'labFiles') ? input('archiveLabFiles','Archivierte Fremdlaborbelege laut Altsystem, optional','','number') : '')) : '') +
     area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
     '<p data-migration-comparison aria-live="polite"></p>' +
     '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe den Zeitraum, die Summen und den Nachweis geprüft.</label>' +
@@ -12956,7 +12960,7 @@ function setupMigrationReview(form) {
     const field = form.elements[key];
     if (key !== 'opening') { field.min = 0; field.step = 1; }
   }
-  for (const name of ['archiveInvoiceRows','archiveEbzFiles']) {
+  for (const name of ['archiveInvoiceRows','archiveEbzFiles','archiveLabFiles']) {
     const field = form.elements[name];
     if (field) { field.min = 0; field.step = 1; }
   }
@@ -12979,7 +12983,7 @@ function setupMigrationReview(form) {
   }
   function readExpectedArchive() {
     const expected = {};
-    for (const [name,key] of [['archiveInvoiceRows','invoiceRows'],['archiveEbzFiles','ebzFiles']]) {
+    for (const [name,key] of [['archiveInvoiceRows','invoiceRows'],['archiveEbzFiles','ebzFiles'],['archiveLabFiles','labFiles']]) {
       const value = form.elements[name]?.value.trim() || '';
       if (!value) continue;
       if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return null;

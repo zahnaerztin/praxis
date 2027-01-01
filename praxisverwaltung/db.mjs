@@ -204,6 +204,7 @@ export function openDatabase(path) {
       digest TEXT NOT NULL UNIQUE, uploaded TEXT NOT NULL, author TEXT NOT NULL REFERENCES accounts(id),
       PRIMARY KEY(patient,order_number), UNIQUE(batch,line)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS sws_lab_uploaded ON sws_lab_files(uploaded,batch,line);
     CREATE TRIGGER IF NOT EXISTS sws_lab_file_no_update BEFORE UPDATE ON sws_lab_files
       BEGIN SELECT RAISE(ABORT,'SWS laboratory evidence is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS sws_lab_file_no_delete BEFORE DELETE ON sws_lab_files

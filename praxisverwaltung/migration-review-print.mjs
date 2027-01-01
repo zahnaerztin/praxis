@@ -7,7 +7,7 @@ const main = [
 const archival = [
   ['batches','Übernommene Archivverläufe'],['services','Archivierte Leistungssätze'],['findings','Archivierte 01-Befunde'],
   ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungszeilen (R001)'],
-  ['ebzFiles','Archivierte EBZ-Dateien'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
+  ['ebzFiles','Archivierte EBZ-Dateien'],['labFiles','Archivierte Fremdlaborbelege'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
   ['linkedOpening','SWS-zugeordnete Anfangssalden','euro'],
 ];
 
@@ -44,7 +44,8 @@ export function migrationReviewPrint({id,recorded,author,digest,report,agrees}) 
     '<dt>Prüfzeitraum</dt><dd>' + escape(period) + '</dd><dt>Gespeichert am</dt><dd>' + escape(recordedAt.format(new Date(recorded))) +
     '</dd><dt>Erfasst durch</dt><dd>' + escape(author) + '</dd><dt>Ergebnis</dt><dd>' + (agrees ? 'Übereinstimmend' : 'Abweichung erfasst') + '</dd></dl>' +
     renderTable('imported','Übernommene Bestände',main,report.expected,report.actual) +
-    (report.archive ? renderTable('archive','SWS-Archiv und zugeordnete Altforderungen',archival,report.expectedArchive || {},report.archive.totals) : '') +
+    (report.archive ? renderTable('archive','SWS-Archiv und zugeordnete Altforderungen',
+      archival.filter(([key]) => key !== 'labFiles' || Object.hasOwn(report.archive.totals,key)),report.expectedArchive || {},report.archive.totals) : '') +
     '<h2>Nachweise</h2><dl><dt>Fundstelle im Altsystem</dt><dd>' + escape(report.reference) + '</dd>' +
     (report.note ? '<dt>Erläuterung</dt><dd>' + escape(report.note) + '</dd>' : '') +
     '<dt>Berichts-ID</dt><dd><code>' + escape(id) + '</code></dd><dt>SHA-256</dt><dd><code>' + escape(digest) + '</code></dd></dl>' +

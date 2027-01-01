@@ -40,6 +40,7 @@ export function normalizeWebsite(input,required=false) {
     specialHours,
     access:field(input.access,'Anfahrt und Zugang',1200),
     callbackEnabled:input.callbackEnabled === true,
+    appointmentRequestEnabled:input.appointmentRequestEnabled === true,
     firstVisit:field(input.firstVisit,'Erster Besuch',1200),
     firstVisitDetails:field(input.firstVisitDetails,'Hinweise zum Erstbesuch',2400),
     firstVisitChecklist:firstVisitChecklist.map((item,index) => field(item,'Checklistenpunkt ' + (index + 1),180,true)),
@@ -81,7 +82,8 @@ export const demoWebsite = {
 const escape = value => String(value).replace(/[&<>"']/g,char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const copy = value => '<p class="copy">' + escape(value) + '</p>';
 
-export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false,demo=false,submitted=false,error='',today}={}) {
+export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false,demo=false,submitted=false,error='',today,
+  appointmentSlots=[],selectedSlot}={}) {
   const currentDay = today || new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date());
   const futureHours = (data.specialHours || []).filter(entry => entry.to >= currentDay);
   const dateLabel = value => value.slice(8,10) + '.' + value.slice(5,7) + '.' + value.slice(0,4);
@@ -107,6 +109,8 @@ export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false
     (data.firstVisit ? copy(data.firstVisit) : '') + '<p class="visit-more">' + visitLink + '</p></section>' : '';
   const callbackLink = data.callbackEnabled && !preview ?
     '<a class="primary" href="' + base + '/rueckruf">Rückruf für einen Termin anfragen</a>' : '';
+  const appointmentLink = data.appointmentRequestEnabled ?
+    '<a class="primary" href="' + base + '/termin">Termin anfragen</a>' : '';
   const firstVisitPage = '<article class="first-visit"><header class="first-visit-intro"><h1>Ihr erster Besuch</h1>' +
     (data.firstVisit ? copy(data.firstVisit) : '') + '</header>' +
     (data.firstVisitDetails ? '<section class="first-visit-section"><h2>Vorbereitung auf Ihren Termin</h2>' + copy(data.firstVisitDetails) + '</section>' : '') +
@@ -116,7 +120,7 @@ export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false
       ((data.street || data.city || data.phone) ? '<address>' +
         [escape(data.street),escape(data.city),phone ? 'Telefon ' + phone : ''].filter(Boolean).join('<br>') + '</address>' : '') +
       (data.access ? copy(data.access) : '') + '</section>' : '') +
-    '<div class="hero-actions first-visit-actions">' + callbackLink + '<a href="/#overview">Zum Patientenportal</a></div></article>';
+    '<div class="hero-actions first-visit-actions">' + appointmentLink + callbackLink + '<a href="/#overview">Zum Patientenportal</a></div></article>';
   const contact = '<section id="kontakt" class="contact"><div><h2>Kontakt und Anfahrt</h2><address>' + address + '<br>Telefon ' + phone +
     (data.email && !demo ? '<br><a href="mailto:' + encodeURIComponent(data.email).replace('%40','@') + '">' + escape(data.email) + '</a>' : '') + '</address>' +
     (data.access ? copy(data.access) : '') +
@@ -125,7 +129,7 @@ export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false
     escape(data.hours[index]) + '</dd></div>').join('') + '</dl>' + specialSection(futureHours) + '</div></section>';
   const home = (data.notice ? '<p class="notice">' + escape(data.notice) + '</p>' : '') +
     '<section class="hero"><div class="hero-copy"><h1>' + escape(data.headline) + '</h1>' + copy(data.introduction) +
-    '<div class="hero-actions">' + callbackLink + '<a' + (callbackLink ? '' : ' class="primary"') +
+    '<div class="hero-actions">' + appointmentLink + callbackLink + '<a' + (callbackLink || appointmentLink ? '' : ' class="primary"') +
     ' href="/#overview">Zum Patientenportal</a><a href="#kontakt">Praxis kontaktieren</a></div></div>' + hero + '</section>' +
     services + visit + contact;
   const callback = '<section class="legal callback"><h1>Rückruf zur Terminvereinbarung</h1>' +
@@ -146,9 +150,32 @@ export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false
       '<a href="' + base + '/datenschutz">Datenschutzerklärung</a></p>' +
       '<label class="callback-confirm"><input type="checkbox" name="confirmed" value="yes" required> Ich bitte um einen Rückruf und habe die Datenschutzhinweise gelesen.</label>' +
       '<button class="primary" type="submit">Rückruf anfragen</button></form>') + '</section>';
+  const slotLabel = slot => dateLabel(slot.date) + ' · ' + slot.start + '–' + slot.end + ' Uhr · ' + slot.title;
+  const appointment = '<section class="legal callback appointment-request"><h1>Termin anfragen</h1>' +
+    '<p class="notice">Ihre Anfrage ist vorläufig. Der Termin gilt erst nach Bestätigung durch das Praxisteam.</p>' +
+    (submitted ? '<p role="status">Ihre Anfrage ist eingegangen. Das Praxisteam meldet sich telefonisch zur Bestätigung.</p>' +
+      '<p><a href="' + base + '">Zur Praxiswebsite</a></p>' :
+      (error ? '<p class="notice" role="alert">' + escape(error) + '</p>' : '') +
+      (selectedSlot ? '<h2>Gewünschter Termin</h2><p class="appointment-selected">' + escape(slotLabel(selectedSlot)) + '</p>' +
+        '<p><a href="' + base + '/termin">Andere Zeit auswählen</a></p>' +
+        (preview ? '<p>In der Vorschau können Sie die Auswahl prüfen.</p>' :
+          '<form method="post" action="' + base + '/termin" class="callback-form">' +
+          '<input type="hidden" name="slot" value="' + escape(selectedSlot.id) + '">' +
+          '<label>Vorname<input name="first" autocomplete="given-name" maxlength="80" required></label>' +
+          '<label>Nachname<input name="last" autocomplete="family-name" maxlength="80" required></label>' +
+          '<label>Telefonnummer<input name="phone" type="tel" autocomplete="tel" maxlength="35" required></label>' +
+          '<div hidden><label>Faxnummer<input name="fax" autocomplete="off" tabindex="-1"></label></div>' +
+          '<p>Die Praxis verwendet diese Angaben zur Bearbeitung Ihrer Terminanfrage. Aus dem Rückrufeingang werden sie nach Abschluss ' +
+          'oder nach 30 Tagen entfernt. Bei einer Terminvereinbarung erfasst die Praxis die notwendigen Angaben in der Patientenakte. ' +
+          '<a href="' + base + '/datenschutz">Datenschutzerklärung</a></p>' +
+          '<label class="callback-confirm"><input type="checkbox" name="confirmed" value="yes" required> Ich bitte um Kontakt zur Terminvereinbarung und habe die Datenschutzhinweise gelesen.</label>' +
+          '<button class="primary" type="submit">Terminanfrage senden</button></form>') :
+        appointmentSlots.length ? '<h2>Verfügbare Zeiten</h2><ul class="appointment-slot-list">' + appointmentSlots.map(slot =>
+          '<li><a href="' + base + '/termin?slot=' + encodeURIComponent(slot.id) + '">' + escape(slotLabel(slot)) + '</a></li>').join('') + '</ul>' :
+          '<p>Zurzeit sind keine Zeiten für eine Online-Anfrage verfügbar. Bitte kontaktieren Sie die Praxis telefonisch.</p>')) + '</section>';
   return '<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
     (preview || demo ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="description" content="' + escape(data.introduction.slice(0,160)) + '">') +
-    '<title>' + (documentPage ? documentPage[0] + ' · ' : page === 'rueckruf' ? 'Rückruf · ' : page === 'erstbesuch' ? 'Erster Besuch · ' : '') + name + '</title><link rel="stylesheet" href="/praxis-website.css"></head><body' +
+    '<title>' + (documentPage ? documentPage[0] + ' · ' : page === 'rueckruf' ? 'Rückruf · ' : page === 'termin' ? 'Terminanfrage · ' : page === 'erstbesuch' ? 'Erster Besuch · ' : '') + name + '</title><link rel="stylesheet" href="/praxis-website.css"></head><body' +
     (page === 'erstbesuch' ? ' class="first-visit-page"' : '') + '>' +
     '<a class="skip" href="#inhalt">Zum Inhalt</a>' + (viewLabel ? '<div class="view-label">' + viewLabel + '</div>' : '') +
     '<header class="site-header"><div class="wrap"><a class="brand" href="' + base + '">' + name + '</a><nav aria-label="Hauptnavigation">' +
@@ -156,7 +183,7 @@ export function renderPracticeWebsite(data,{page='',base='/praxis',preview=false
       (page === 'erstbesuch' ? ' aria-current="page"' : '') + '>Erster Besuch</a>' : '') + '<a href="' + base + '#kontakt">Kontakt</a>' +
     '<a href="/#overview">Patientenportal</a></nav></div></header>' +
     '<main class="wrap" id="inhalt">' + (documentPage ? '<article class="legal"><h1>' + documentPage[0] + '</h1>' + copy(documentPage[1]) + '</article>' :
-      page === 'rueckruf' ? callback : page === 'erstbesuch' ? firstVisitPage : home) +
+      page === 'rueckruf' ? callback : page === 'termin' ? appointment : page === 'erstbesuch' ? firstVisitPage : home) +
     '</main><footer><div class="wrap"><span>' + name + '</span><nav aria-label="Rechtliches"><a href="' + base + '/impressum">Impressum</a>' +
     '<a href="' + base + '/datenschutz">Datenschutz</a></nav></div></footer></body></html>';
 }

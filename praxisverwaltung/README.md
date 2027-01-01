@@ -49,6 +49,12 @@ Die Praxisleitung kann im Website-Entwurf das **Rückrufformular zur Terminverei
 
 Beim Abschluss oder nach der Buchung werden die Kontaktdaten aus dem Rückrufeingang entfernt. Vorgänge im Rückrufeingang laufen nach 30 Tagen ab. Beim Buchen bleiben die bestätigten Angaben in Patientenakte und Terminkalender. Prüfen Sie vor der Freigabe die Datenschutzhinweise Ihrer Instanz einschließlich Backup-Aufbewahrung. Die Telefonnummer der Praxis bleibt als eigener Kontaktweg sichtbar. [Berliner Datenschutzbeauftragte zur Terminverwaltung](https://www.datenschutz-berlin.de/themen/gesundheit/terminverwaltung/)
 
+### Konkrete Zeiten auf der Praxiswebsite anbieten
+
+Unter **Einstellungen → Praxiswebsite → Öffentliche Terminanfragen** legt die Praxisleitung über **Zeit anbieten** Terminart, Datum, Uhrzeit und den internen Behandlungsplatz fest. Aktivieren Sie im Website-Entwurf **Öffentliche Terminanfragen anbieten** und veröffentlichen Sie den Entwurf. Auf der freigegebenen Website erscheinen anfragbare Zeiten unter **Termin anfragen**. Neu angelegte Zeiten stehen dort zur Auswahl, sobald der Kalender sie als frei führt. Das Team kann Angebote einzeln zurückziehen. Bei einer zwischenzeitlichen Buchung oder Sperrzeit führt die Website die betroffene Zeit nicht mehr als verfügbar.
+
+Für eine Anfrage genügen Vorname, Nachname und Telefonnummer. Das Team findet die gewünschte Zeit im Anfrageeingang des Terminkalenders und prüft beim Rückruf die Identität. Erst **Termin buchen** trägt die bestätigte Zeit in den Kalender ein. Die Buchung prüft erneut auf Überschneidungen und Sperrzeiten. Vereinbart das Team eine andere Zeit, hält die Terminakte sowohl den ursprünglichen Wunsch als auch den bestätigten Termin fest. Im Anfrageeingang gelten dieselben Fristen wie für Rückrufe. [Berliner Datenschutzbeauftragte zur Terminverwaltung](https://www.datenschutz-berlin.de/themen/gesundheit/terminverwaltung/)
+
 ### Termine aus Portalanfragen buchen
 
 Im Patientenportal können Sie unter **Meine Termine → Termin anfragen** einen Wunsch mit Datum und optionaler Nachricht hinterlegen. Das Praxisteam sieht offene Wünsche im **Terminkalender**. Über **Termin buchen** wählt es Datum, Uhrzeit und Behandlungsplatz. Der Server prüft Überschneidungen für Person und Behandlungsplatz und speichert Termin und Buchungsstatus zusammen. Das Team kann einer Anfrage auch eine Mitteilung hinzufügen, sie ablehnen oder nach anderweitiger Klärung abschließen.

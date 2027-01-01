@@ -22,7 +22,7 @@ import {swsParEbzReference,swsProstheticEbzReference,swsKfoEbzReference,swsKbrEb
 import {readSwsLabIdentity,swsLabReference} from './sws-labor.mjs';
 import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
 import {verifySwsMigrationArchive} from './sws-migration-review.mjs';
-import {day} from './domain.mjs';
+import {day,validateRecord} from './domain.mjs';
 import {addCalendarMonths} from './berlin-time.mjs';
 import {bema98hInvoiceLinks,bema98hPlannedBases} from './public/hkp-bema-98h.mjs';
 
@@ -50,6 +50,68 @@ function summary(db) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
   assert(['settings','records','revisions','accounts','patients','attachments','sessions','audits'].every(table => tables.has(table)),
     'Die Datei enthält keine vollständige Praxiszimmer-Datenbank.');
+  if (tables.has('website_appointment_slots')) {
+    const invalid = 'Ein öffentliches Terminangebot oder seine Zuordnung ist ungültig.';
+    const active = new Set();
+    const account = db.prepare('SELECT role FROM accounts WHERE id=?');
+    for (const slot of db.prepare('SELECT * FROM website_appointment_slots').iterate()) {
+      assert(typeof slot.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(slot.id) &&
+        Number.isSafeInteger(slot.version) && slot.version > 0 && (slot.active === 0 || slot.active === 1) &&
+        typeof slot.created === 'string' && typeof slot.updated === 'string' && Number.isFinite(Date.parse(slot.created)) &&
+        Number.isFinite(Date.parse(slot.updated)) && slot.updated >= slot.created &&
+        ['admin','clinical','office'].includes(account.get(slot.created_by)?.role),invalid);
+      let normalized;
+      try { normalized=validateRecord('appointment',{...slot,status:'Geplant'}); }
+      catch { throw new Error(invalid); }
+      assert(['title','date','start','end','room'].every(key => normalized[key] === slot[key]),invalid);
+      if (slot.active) {
+        const key=JSON.stringify([slot.date,slot.start,slot.end,slot.room.normalize('NFC').replace(/\s+/gu,' ').toLocaleLowerCase('de-DE')]);
+        assert(!active.has(key),invalid);
+        active.add(key);
+      }
+    }
+    if (tables.has('website_callbacks') && db.prepare('PRAGMA table_info(website_callbacks)').all().some(column => column.name === 'requested_slot')) {
+      const bad = db.prepare(`SELECT c.id FROM website_callbacks c LEFT JOIN website_appointment_slots s ON s.id=c.requested_slot
+        LEFT JOIN records r ON r.id=c.appointment
+        WHERE (c.requested_slot IS NOT NULL AND s.id IS NULL) OR
+          (c.status='booked' AND (r.id IS NULL OR r.kind<>'appointment')) OR
+          (c.status IN ('booked','closed') AND (c.first IS NOT NULL OR c.last IS NOT NULL OR c.phone IS NOT NULL OR c.preference IS NOT NULL)) LIMIT 1`).get();
+      assert(!bad,invalid);
+    }
+  }
+  {
+    const invalid = 'Ein ursprünglicher öffentlicher Terminwunsch stimmt nicht mit seinem Angebot überein.';
+    const bookings=db.prepare(`SELECT DISTINCT r.id FROM records r JOIN revisions v ON v.record=r.id
+      WHERE r.kind='appointment' AND json_type(v.data,'$.websiteRequest.requestedSlot') IS NOT NULL`).all();
+    if (bookings.length) {
+      assert(tables.has('website_appointment_slots'),invalid);
+      const versions=db.prepare('SELECT version,data FROM revisions WHERE record=? ORDER BY version');
+      const findSlot=db.prepare('SELECT id,title,date,start,end FROM website_appointment_slots WHERE id=?');
+      const hasCallbackSlot=tables.has('website_callbacks') && db.prepare('PRAGMA table_info(website_callbacks)').all().some(column => column.name === 'requested_slot');
+      const callback=hasCallbackSlot ? db.prepare('SELECT requested_slot,created FROM website_callbacks WHERE appointment=?') : null;
+      for (const {id} of bookings) {
+        const rows=versions.all(id);
+        assert(rows[0]?.version === 1,invalid);
+        let original;
+        try { original=JSON.parse(rows[0].data).websiteRequest; } catch { throw new Error(invalid); }
+        const requested=original?.requestedSlot;
+        assert(original && typeof original.received === 'string' && Number.isFinite(Date.parse(original.received)) &&
+          requested && typeof requested === 'object' && !Array.isArray(requested) &&
+          Object.keys(requested).length === 5 && ['id','title','date','start','end'].every(key => typeof requested[key] === 'string'),invalid);
+        const slot=findSlot.get(requested.id);
+        assert(slot && ['id','title','date','start','end'].every(key => requested[key] === slot[key]),invalid);
+        for (const row of rows) {
+          let current;
+          try { current=JSON.parse(row.data).websiteRequest; } catch { throw new Error(invalid); }
+          assert(current && current.received === original.received && current.requestedSlot &&
+            Object.keys(current.requestedSlot).length === 5 &&
+            ['id','title','date','start','end'].every(key => current.requestedSlot[key] === requested[key]),invalid);
+        }
+        const linked=callback?.get(id);
+        assert(!linked || (linked.requested_slot === requested.id && linked.created === original.received),invalid);
+      }
+    }
+  }
   if (tables.has('psi_inline_handoff_corrections')) {
     const invalid = db.prepare(`SELECT c.record FROM psi_inline_handoff_corrections c
       LEFT JOIN records r ON r.id=c.record

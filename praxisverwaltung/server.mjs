@@ -9061,7 +9061,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (action === 'publish') {
         check(input.reviewed === true && current.draftVersion > 0,'Speichern und prüfen Sie zuerst den Entwurf.');
         const data = normalizeWebsite(current.draft,true);
-        check(!data.callbackEnabled || callbackOriginAllowed,'Für das öffentliche Rückrufformular ist HTTPS erforderlich.');
+        check(!(data.callbackEnabled || data.appointmentRequestEnabled) || callbackOriginAllowed,
+          'Für öffentliche Rückruf- und Terminanfragen ist HTTPS erforderlich.');
         if (current.published?.version === current.draftVersion) return current;
         return writeWebsite({...current,version:current.version+1,published:{version:current.draftVersion,data,at:now()}},account,action);
       }
@@ -9071,47 +9072,117 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   function sendWebsite(res,data,options,status=200) {
     if (options.preview || options.demo) res.setHeader('X-Robots-Tag','noindex, nofollow');
-    if (options.page === 'rueckruf') res.setHeader('Referrer-Policy','same-origin');
+    if (options.page === 'rueckruf' || options.page === 'termin') res.setHeader('Referrer-Policy','same-origin');
     res.writeHead(status,{'Content-Type':'text/html; charset=utf-8'});
     res.end(renderPracticeWebsite(data,{...options,today:options.today || localDay()}));
   }
-  route('GET', /^\/praxis\/vorschau(?:\/(impressum|datenschutz|erstbesuch))?\/?$/, ['admin'], ({res,match,url}) => {
+  route('GET', /^\/praxis\/vorschau(?:\/(impressum|datenschutz|erstbesuch|termin))?\/?$/, ['admin'], ({res,match,url}) => {
     const dates = url.searchParams.getAll('datum');
     check(dates.length <= 1,'Geben Sie das Vorschaudatum nur einmal an.');
     const today = dates[0] ? day(dates[0],'Vorschaudatum') : localDay();
     const {draft} = readWebsite();
     check(match[1] !== 'erstbesuch' || hasFirstVisit(draft),'Für den Erstbesuch sind keine Hinweise hinterlegt.',404);
-    sendWebsite(res,draft,{page:match[1],base:'/praxis/vorschau',preview:true,demo,today});
+    check(match[1] !== 'termin' || draft.appointmentRequestEnabled,'Für die Terminseite fehlt die Freigabe im Entwurf.',404);
+    const appointmentSlots = match[1] === 'termin' ? publicAppointmentSlots() : undefined;
+    const selectedSlot = appointmentSlots?.find(slot => slot.id === url.searchParams.get('slot'));
+    sendWebsite(res,draft,{page:match[1],base:'/praxis/vorschau',preview:true,demo,today,appointmentSlots,selectedSlot});
   });
   route('GET', /^\/praxis(?:\/(impressum|datenschutz|erstbesuch))?\/?$/, null, ({res,match}) => {
     const {published} = readWebsite();
     check(published && !recovery,'Die Praxiswebsite ist derzeit nicht veröffentlicht.',404);
     check(match[1] !== 'erstbesuch' || hasFirstVisit(published.data),'Für den Erstbesuch sind keine Hinweise hinterlegt.',404);
-    sendWebsite(res,callbackOriginAllowed ? published.data : {...published.data,callbackEnabled:false},{page:match[1],demo});
+    sendWebsite(res,callbackOriginAllowed ? published.data : {...published.data,callbackEnabled:false,appointmentRequestEnabled:false},
+      {page:match[1],demo});
   });
   const callbackRetention = 30 * 24 * 60 * 60 * 1000;
   const callbackOriginAllowed = canonicalOrigin.protocol === 'https:' ||
     ['localhost','127.0.0.1','[::1]'].includes(canonicalOrigin.hostname);
   const callbackCutoff = () => new Date(Date.now() - callbackRetention).toISOString();
   const pruneCallbacks = () => run('DELETE FROM website_callbacks WHERE created<=?',callbackCutoff());
-  function publicCallbackWebsite() {
+  function publicCallbackWebsite(appointmentRequest = false) {
     const data = readWebsite().published?.data;
-    check(!recovery && callbackOriginAllowed && data?.callbackEnabled,'Die Rückrufanfrage ist derzeit nicht verfügbar.',404);
+    const enabled = appointmentRequest ? data?.appointmentRequestEnabled : data?.callbackEnabled;
+    check(!recovery && callbackOriginAllowed && enabled,appointmentRequest ?
+      'Die Terminanfrage ist derzeit nicht verfügbar.' : 'Die Rückrufanfrage ist derzeit nicht verfügbar.',404);
     return data;
   }
+  const websiteSlotAvailable = slot => Boolean(slot?.active && startsInFuture(slot) && !appointmentConflict('',slot));
+  const websiteSlot = id => get('SELECT * FROM website_appointment_slots WHERE id=?',id);
+  const publicSlot = ({id,title,date,start,end}) => ({id,title,date,start,end});
+  const staffSlot = ({id,title,date,start,end,room,active,version}) => ({id,title,date,start,end,room,active:Boolean(active),version});
+  function publicAppointmentSlots() {
+    const slots = all('SELECT * FROM website_appointment_slots WHERE active=1 AND date>=? ORDER BY date,start,end,title,id',localDay());
+    const shown = new Set();
+    return slots.filter(slot => {
+      const key = JSON.stringify([slot.date,slot.start,slot.end,slot.title]);
+      if (shown.has(key) || !websiteSlotAvailable(slot)) return false;
+      shown.add(key);
+      return true;
+    }).map(publicSlot);
+  }
+  route('GET', /^\/api\/website-appointment-slots$/, ['admin'], () => {
+    const slots = all('SELECT * FROM website_appointment_slots ORDER BY date DESC,start DESC,id');
+    const knownRooms = all(`SELECT DISTINCT json_extract(data,'$.room') AS room FROM current_records
+      WHERE kind IN ('appointment','calendarblock') AND json_type(data,'$.room')='text'`);
+    const rooms = [...new Map([...knownRooms,...slots].filter(({room}) => room).map(({room}) => [roomKey(room),room])).values()]
+      .sort((a,b) => a.localeCompare(b,'de'));
+    return {rooms,slots:slots.map(slot => ({...staffSlot(slot),available:websiteSlotAvailable(slot)}))};
+  });
+  route('POST', /^\/api\/website-appointment-slots$/, ['admin'], async ({req,account}) => {
+    const input = await requestBody(req);
+    const {title,date,start,end,room} = validateRecord('appointment',{...input,status:'Geplant'});
+    return transaction(db,() => {
+      check(startsInFuture({date,start}),'Wählen Sie für das Angebot eine künftige Terminzeit.');
+      validateRelations('appointment','',{date,start,end,room,status:'Geplant'});
+      const sameTime = all('SELECT room FROM website_appointment_slots WHERE active=1 AND date=? AND start=? AND end=?',
+        date,start,end);
+      check(!sameTime.some(slot => roomKey(slot.room) === roomKey(room)),
+        'Für diesen Behandlungsplatz besteht bereits ein Angebot zur gleichen Zeit.',409);
+      const id = randomUUID(), stamp = now();
+      run(`INSERT INTO website_appointment_slots(id,created,created_by,updated,version,active,title,date,start,end,room)
+        VALUES(?,?,?,?,1,1,?,?,?,?,?)`,id,stamp,account.id,stamp,title,date,start,end,room);
+      audit(account.id,'website.appointment_slot.create',id);
+      return {...staffSlot(websiteSlot(id)),available:true};
+    });
+  });
+  route('POST', /^\/api\/website-appointment-slots\/([0-9a-f-]+)\/withdraw$/, ['admin'], async ({req,account,match}) => {
+    const {version} = await requestBody(req);
+    return transaction(db,() => {
+      const slot = websiteSlot(match[1]);
+      check(slot,'Das Terminangebot wurde nicht gefunden.',404);
+      check(slot.active && slot.version === version,'Das Terminangebot wurde bereits bearbeitet.',409);
+      run('UPDATE website_appointment_slots SET active=0,version=version+1,updated=? WHERE id=?',now(),slot.id);
+      audit(account.id,'website.appointment_slot.withdraw',slot.id);
+      return {...staffSlot(websiteSlot(slot.id)),available:false};
+    });
+  });
   route('GET', /^\/praxis\/rueckruf\/?$/, null, ({res,url}) => {
     sendWebsite(res,publicCallbackWebsite(),{page:'rueckruf',demo,submitted:url.searchParams.get('received') === '1'});
   });
-  route('POST', /^\/praxis\/rueckruf$/, null, async ({req,res}) => {
-    const redirect = () => { res.writeHead(303,{Location:'/praxis/rueckruf?received=1'}); res.end(); };
-    const data = publicCallbackWebsite();
+  route('GET', /^\/praxis\/termin\/?$/, null, ({res,url}) => {
+    const data = publicCallbackWebsite(true);
+    const appointmentSlots = publicAppointmentSlots();
+    const id = url.searchParams.get('slot');
+    const slot = id ? websiteSlot(id) : null;
+    const selectedSlot = websiteSlotAvailable(slot) ? publicSlot(slot) : undefined;
+    const error = id && !selectedSlot ? 'Diese Zeit ist gerade nicht verfügbar. Wählen Sie eine andere angebotene Zeit.' : '';
+    sendWebsite(res,data,{page:'termin',demo,appointmentSlots,selectedSlot,error,submitted:url.searchParams.get('received') === '1'},
+      error ? 409 : 200);
+  });
+  route('POST', /^\/praxis\/(rueckruf|termin)$/, null, async ({req,res,match}) => {
+    const page = match[1];
+    const appointmentRequest = page === 'termin';
+    const redirect = () => { res.writeHead(303,{Location:'/praxis/' + page + '?received=1'}); res.end(); };
+    const data = publicCallbackWebsite(appointmentRequest);
+    let slotId = null;
     try {
-      check(req.headers['content-type']?.split(';')[0] === 'application/x-www-form-urlencoded','Ungültiges Rückrufformular.',415);
+      check(req.headers['content-type']?.split(';')[0] === 'application/x-www-form-urlencoded','Ungültiges Anfrageformular.',415);
       const params = new URLSearchParams((await requestBytes(req,3000)).toString('utf8'));
-      const accepted = ['first','last','phone','preference','confirmed','fax'];
+      const accepted = ['first','last','phone',appointmentRequest ? 'slot' : 'preference','confirmed','fax'];
       check([...params.keys()].every(key => accepted.includes(key)) && new Set(params.keys()).size === [...params.keys()].length,
-        'Ungültiges Rückrufformular.');
+        'Ungültiges Anfrageformular.');
       if (params.get('fax')) return redirect();
+      if (appointmentRequest) slotId = field(params.get('slot'),'Terminzeit',36,true);
       const first = field(params.get('first'),'Vorname',80,true);
       const last = field(params.get('last'),'Nachname',80,true);
       check([first,last].every(name => /\p{L}/u.test(name) && /^[\p{L}\p{M} .’'\-]+$/u.test(name)),
@@ -9120,31 +9191,42 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(/^\+?[0-9][0-9 ()/.-]*$/.test(rawPhone),'Prüfen Sie die Telefonnummer.');
       const phone = rawPhone.replace(/[^+\d]/g,'').replace(/^00/,'+');
       check(/^\+?\d{6,20}$/.test(phone),'Prüfen Sie die Telefonnummer.');
-      const preference = one(params.get('preference'),['any','am','pm'],'Zeit für den Rückruf');
-      check(params.get('confirmed') === 'yes','Bestätigen Sie den Rückrufwunsch und die Datenschutzhinweise.');
+      const preference = appointmentRequest ? 'any' : one(params.get('preference'),['any','am','pm'],'Zeit für den Rückruf');
+      check(params.get('confirmed') === 'yes','Bestätigen Sie Ihre Anfrage und die Datenschutzhinweise.');
       transaction(db,() => {
-        publicCallbackWebsite();
+        publicCallbackWebsite(appointmentRequest);
+        if (appointmentRequest) check(websiteSlotAvailable(websiteSlot(slotId)),
+          'Diese Zeit ist gerade nicht verfügbar. Wählen Sie eine andere angebotene Zeit.',409);
         pruneCallbacks();
-        if (get("SELECT 1 FROM website_callbacks WHERE phone=? AND status IN ('open','callback')",phone)) return;
+        if (get("SELECT 1 FROM website_callbacks WHERE phone=? AND status IN ('open','callback') AND (? IS NULL OR requested_slot=?)",
+          phone,slotId,slotId)) return;
         const recent = new Date(Date.now() - 10 * 60 * 1000).toISOString();
         check(get('SELECT count(*) AS total FROM website_callbacks WHERE created>=?',recent).total < 20 &&
           get("SELECT count(*) AS total FROM website_callbacks WHERE status IN ('open','callback')").total < 150,
         'Das Formular ist gerade ausgelastet. Rufen Sie bitte während der Sprechzeiten in der Praxis an.',429);
         const timestamp = now();
-        run(`INSERT INTO website_callbacks (id,created,updated,version,status,first,last,phone,preference)
-          VALUES (?,?,?,1,'open',?,?,?,?)`,randomUUID(),timestamp,timestamp,first,last,phone,preference);
+        run(`INSERT INTO website_callbacks (id,created,updated,version,status,first,last,phone,preference,requested_slot)
+          VALUES (?,?,?,1,'open',?,?,?,?,?)`,randomUUID(),timestamp,timestamp,first,last,phone,preference,slotId);
       });
       redirect();
     } catch (error) {
       if (!(error instanceof Problem)) throw error;
-      sendWebsite(res,data,{page:'rueckruf',demo,error:error.message},error.status);
+      const slot = slotId ? websiteSlot(slotId) : null;
+      const selectedSlot = websiteSlotAvailable(slot) ? publicSlot(slot) : undefined;
+      sendWebsite(res,data,{page,demo,error:error.message,selectedSlot,
+        appointmentSlots:appointmentRequest ? publicAppointmentSlots() : undefined},error.status);
     }
   });
   route('GET', /^\/api\/website-callbacks$/, staffRoles, ({account,url}) => {
     const scope = one(url.searchParams.get('scope') || 'open',['open','all'],'Rückrufansicht');
     audit(account.id,'website.callback.list');
     return all(`SELECT * FROM website_callbacks WHERE created>? AND (?='all' OR status IN ('open','callback'))
-      ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'callback' THEN 1 ELSE 2 END,due,created LIMIT 500`,callbackCutoff(),scope);
+      ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'callback' THEN 1 ELSE 2 END,due,created LIMIT 500`,callbackCutoff(),scope)
+      .map(({requested_slot,...row}) => {
+        const slot = requested_slot ? websiteSlot(requested_slot) : null;
+        return {...row,requestedSlot:slot ? {...publicSlot(slot),room:slot.room,active:Boolean(slot.active),
+          available:websiteSlotAvailable(slot)} : null};
+      });
   });
   route('POST', /^\/api\/website-callbacks\/([0-9a-f-]+)\/action$/, staffRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -9164,6 +9246,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         if (action === 'book') {
           const appointment = validateRecord('appointment',{...input.appointment,status:'Geplant'});
           check(startsInFuture(appointment),'Wählen Sie für die Buchung eine künftige Terminzeit.');
+          const requested = current.requested_slot ? websiteSlot(current.requested_slot) : null;
+          if (requested && ['date','start'].every(key => requested[key] === appointment[key]) &&
+            roomKey(requested.room) === roomKey(appointment.room)) {
+            check(requested.active,'Dieses Terminangebot wurde zurückgezogen. Wählen Sie eine andere Terminzeit.',409);
+          }
           let patient;
           if (input.patient) patient = readPatient(field(input.patient,'Patientenakte',36,true)).id;
           else {
@@ -9173,7 +9260,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
             audit(account.id,'patient.create',patient);
           }
           validateRelations('appointment',patient,appointment);
-          booked = saveRecord('appointment',patient,{...appointment,websiteRequest:{received:current.created}},account.id);
+          const websiteRequest = {received:current.created,...(requested ? {requestedSlot:publicSlot(requested)} : {})};
+          booked = saveRecord('appointment',patient,{...appointment,websiteRequest},account.id);
           appointmentMail.appointment(booked);
           appointmentMail.reminder(booked);
         }

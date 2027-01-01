@@ -876,11 +876,23 @@ export function openDatabase(path) {
     CREATE TRIGGER IF NOT EXISTS lab_invoice_no_delete BEFORE DELETE ON lab_invoices
       BEGIN SELECT RAISE(ABORT,'lab invoice is append-only'); END;
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS website_appointment_slots (
+      id TEXT PRIMARY KEY, created TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES accounts(id),
+      updated TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0), active INTEGER NOT NULL CHECK(active IN (0,1)),
+      title TEXT NOT NULL, date TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, room TEXT NOT NULL
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS website_appointment_slots_active_unique
+      ON website_appointment_slots(date,start,end,lower(trim(room))) WHERE active=1;
+    CREATE TRIGGER IF NOT EXISTS website_appointment_slots_immutable BEFORE UPDATE ON website_appointment_slots
+      WHEN NEW.id IS NOT OLD.id OR NEW.created IS NOT OLD.created OR NEW.created_by IS NOT OLD.created_by OR
+        NEW.title IS NOT OLD.title OR NEW.date IS NOT OLD.date OR NEW.start IS NOT OLD.start OR
+        NEW.end IS NOT OLD.end OR NEW.room IS NOT OLD.room
+      BEGIN SELECT RAISE(ABORT,'appointment offer content is immutable'); END;
     CREATE TABLE IF NOT EXISTS website_callbacks (
       id TEXT PRIMARY KEY, created TEXT NOT NULL, updated TEXT NOT NULL,
       version INTEGER NOT NULL CHECK(version>0), status TEXT NOT NULL CHECK(status IN ('open','callback','booked','closed')),
       first TEXT, last TEXT, phone TEXT, preference TEXT, due TEXT, attempts INTEGER NOT NULL DEFAULT 0,
-      appointment TEXT UNIQUE REFERENCES records(id),
+      appointment TEXT UNIQUE REFERENCES records(id), requested_slot TEXT REFERENCES website_appointment_slots(id),
       CHECK((status='booked')=(appointment IS NOT NULL)),
       CHECK((status IN ('open','callback'))=(first IS NOT NULL AND last IS NOT NULL AND phone IS NOT NULL AND preference IS NOT NULL))
     ) STRICT;
@@ -1061,6 +1073,9 @@ export function openDatabase(path) {
     CREATE TRIGGER IF NOT EXISTS invoice_replacement_no_delete BEFORE DELETE ON invoice_replacements
       BEGIN SELECT RAISE(ABORT,'invoice link is append-only'); END;
   `);
+  if (!db.prepare('PRAGMA table_info(website_callbacks)').all().some(column => column.name === 'requested_slot')) {
+    db.exec('ALTER TABLE website_callbacks ADD COLUMN requested_slot TEXT REFERENCES website_appointment_slots(id)');
+  }
   if (!db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
     db.exec(`ALTER TABLE ebz_exports ADD COLUMN message_type TEXT GENERATED ALWAYS AS
       (CASE WHEN instr(xml,' nachrichtentyp="')>0

@@ -225,7 +225,7 @@ async function overview() {
   return '<section class="welcome"><div><div class="today">' + icon('calendar',16) + esc(current) + '</div><h1>Praxisübersicht</h1><p>' + esc(d.practice || 'Ihr Überblick über den heutigen Praxistag') + '</p></div><div class="actions">' +
     link('Besuchsliste öffnen','visits','people','welcome-secondary') +
     button('Patient aufnehmen','new-patient','people','welcome-secondary') + button('Termin anlegen','add:appointment','plus','primary') +
-    (d.websiteCallbacks ? link('Rückrufanfragen · ' + d.websiteCallbacks,'website-callbacks','calendar','welcome-secondary') : '') + '</div></section>' +
+    (d.websiteCallbacks ? link('Rückruf- und Terminanfragen · ' + d.websiteCallbacks,'website-callbacks','calendar','welcome-secondary') : '') + '</div></section>' +
     backupAlert + auditAlert + (d.ipQuestionnairePending ? panel('Individualprophylaxe',
       '<p class="panel-copy">' + esc(d.ipQuestionnairePending) + ' zur Prüfung eingegangene Antworten</p>',
       link('Prüfeingang öffnen','ip-questionnaire-inbox','file')) : '') +
@@ -3403,7 +3403,7 @@ async function calendar(date='',requestedView='day',room='') {
   })();
   const range = view === 'week' ? displayDate(dates[0]) + ' – ' + displayDate(dates.at(-1)) : displayDate(date);
   return pageHead('Terminkalender','Termine und Sperrzeiten nach Behandlungsplatz.',
-    link('Rückrufanfragen','website-callbacks','message') +
+    link('Rückruf- und Terminanfragen','website-callbacks','message') +
     link('Besuchsliste','visits/' + date + (selection ? '/' + encodeURIComponent(selection) : ''),'people') +
     (state.recovery ? '' : button('Termin anlegen','calendar-appointment:' + date + ':' + encodeURIComponent(selection),'plus','primary') +
       button('Sperrzeit eintragen','calendar-block-new:' + date + ':' + encodeURIComponent(selection),'calendar'))) +
@@ -9290,6 +9290,8 @@ async function recordView(id) {
     ['Datum',d.date ? displayDate(d.date) : null],['Status',d.status || d.decision || d.direction],['Planart',d.type],['Zahn',d.tooth],
     ['Termin',d.start ? d.start + '–' + d.end : null],['Behandlungsplatz',d.room],['Verantwortlich',d.responsible],['Kategorie',d.category],
     ['Buchungsweg',d.websiteRequest ? 'Telefonisch nach Website-Anfrage vom ' + timestamp(d.websiteRequest.received) : ''],
+    ['Ursprünglich angefragte Zeit',kind === 'appointment' && !isPortal() && d.websiteRequest?.requestedSlot ?
+      displayDate(d.websiteRequest.requestedSlot.date) + ' · ' + d.websiteRequest.requestedSlot.start + '–' + d.websiteRequest.requestedSlot.end + ' Uhr · ' + d.websiteRequest.requestedSlot.title : ''],
     ['Abgesagt durch',d.cancellation === 'Portal' ? 'Patientenportal' : d.cancellation],
     ['Aufklärende Person',d.participant],['Externe Referenz',d.reference],['Datei',d.filename],
     ...(clinical() && d.legacyImport ? [
@@ -14450,13 +14452,16 @@ function delegateWithdraw(id,document) {
 }
 const websiteDays = ['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'];
 async function practiceWebsiteSettings() {
-  const {version,draft,draftVersion,published} = await api('/practice-website');
+  const [{version,draft,draftVersion,published},{slots}] = await Promise.all([
+    api('/practice-website'),api('/website-appointment-slots'),
+  ]);
   const websiteLink = (path,label) => '<a class="btn" href="' + path + '" target="_blank" rel="noopener">' + label + ' ↗</a>';
   const canChange = !state.recovery;
   const pending = draftVersion > 0 && draftVersion !== published?.version;
   const specialHours = draft.specialHours || [];
   const firstVisitChecklist = draft.firstVisitChecklist || [];
   const hasFirstVisit = Boolean(draft.firstVisit || draft.firstVisitDetails || firstVisitChecklist.length);
+  const berlinTime = new Intl.DateTimeFormat('de-DE',{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
   return '<a class="text-link back" href="#settings">‹ Einstellungen</a>' +
     pageHead('Praxiswebsite','Öffentliche Informationen für Patientinnen und Patienten.',websiteLink('/praxis/vorschau','Entwurf ansehen')) +
     panel('Veröffentlichung',detailList([
@@ -14471,6 +14476,18 @@ async function practiceWebsiteSettings() {
       ['Leistungen',draft.services.length ? draft.services.map(service => service.title).filter(Boolean).join(', ') : ''],
       ['Impressum',draft.imprint ? 'Erfasst' : 'Offen'],['Datenschutzerklärung',draft.privacy ? 'Erfasst' : 'Offen']]),
     canChange ? button('Entwurf bearbeiten','website-edit','edit','primary') : '') +
+    panel('Öffentliche Terminanfragen',detailList([
+      ['Im Entwurf',draft.appointmentRequestEnabled ? 'Aktiviert' : 'Deaktiviert'],
+      ['Auf der Website',published?.data?.appointmentRequestEnabled ? 'Freigegeben' : 'Nicht freigegeben'],
+    ]) + '<p class="panel-copy">Die ausgewählten Zeiten können öffentlich angefragt werden. Das Team bestätigt Termine nach Prüfung.</p>' +
+      table(['Angebot','Datum und Uhrzeit','Behandlungsplatz','Stand',''],slots.map(slot => [
+        esc(slot.title),esc(displayDate(slot.date) + ' · ' + slot.start + '–' + slot.end + ' Uhr'),esc(slot.room),
+        status(!slot.active ? 'Zurückgezogen' : slot.date < state.today || (slot.date === state.today && slot.start <= berlinTime) ? 'Abgelaufen' :
+          slot.available ? 'Verfügbar' : 'Belegt oder gesperrt'),
+        slot.active && canChange ? button('Zurückziehen','website-slot-withdraw:' + slot.id + ':' + slot.version,'close') : '',
+      ]),'Es sind noch keine Zeiten angelegt.','Öffentliche Terminangebote') +
+      (draft.appointmentRequestEnabled ? '<div class="panel-copy actions">' + websiteLink('/praxis/vorschau/termin','Terminanfrage in der Vorschau öffnen') + '</div>' : ''),
+    canChange ? button('Zeit anbieten','website-slot-new','plus','primary') : '') +
     panel('Erster Besuch',detailList([
       ['Kurzer Hinweis',draft.firstVisit],
       ['Weitere Informationen',draft.firstVisitDetails ? 'Erfasst' : 'Nicht erfasst'],
@@ -14561,6 +14578,7 @@ async function editPracticeWebsite() {
       input('phone','Telefon',d.phone,'tel') + input('email','Öffentliche E-Mail-Adresse',d.email,'email') +
       area('access','Anfahrt und Zugang',d.access,false)) +
     boolField('callbackEnabled','Rückrufformular zur Terminvereinbarung anbieten',Boolean(d.callbackEnabled)) +
+    boolField('appointmentRequestEnabled','Öffentliche Terminanfragen anbieten',Boolean(d.appointmentRequestEnabled)) +
     '<h3>Sprechzeiten</h3><p>Tragen Sie Zeiten ein, zum Beispiel 08:00–13:00, 14:00–17:00. Leere Tage erscheinen als geschlossen.</p>' +
     grid(websiteDays.map((day,index) => input('day' + index,day,d.hours[index])).join('')) +
     '<details><summary>Leistungen bearbeiten</summary>' + serviceFields + '</details>' +
@@ -14574,8 +14592,35 @@ async function editPracticeWebsite() {
         .filter(service => service.title.trim() || service.description.trim());
       await api('/practice-website','PUT',{...values,version,hours,services,specialHours:d.specialHours || [],
         firstVisit:d.firstVisit || '',firstVisitDetails:d.firstVisitDetails || '',firstVisitChecklist:d.firstVisitChecklist || [],
-        callbackEnabled:form.elements.callbackEnabled.checked});
+        callbackEnabled:form.elements.callbackEnabled.checked,appointmentRequestEnabled:form.elements.appointmentRequestEnabled.checked});
       success('Website-Entwurf gespeichert.');
+      await render();
+    });
+}
+async function websiteAppointmentSlotForm() {
+  const {rooms} = await api('/website-appointment-slots');
+  const roomField = '<label>Behandlungsplatz<input name="room" list="website-slot-rooms" required></label>' +
+    '<datalist id="website-slot-rooms">' + rooms.map(room => '<option value="' + esc(room) + '"></option>').join('') + '</datalist>';
+  modal('Öffentliche Zeit anbieten',
+    '<p class="panel-copy">Die Anfrage bleibt vorläufig, bis das Team den Termin bestätigt.</p>' + grid(
+      input('title','Terminart','','text',true) + input('date','Datum',state.today,'date',true) +
+      input('start','Beginn','','time',true) + input('end','Ende','','time',true) + roomField),
+    'Zeit anbieten',async form => {
+      await api('/website-appointment-slots','POST',serialize(form));
+      success('Die Zeit wurde für Terminanfragen angelegt.');
+      await render();
+    });
+}
+async function websiteAppointmentSlotWithdraw(id,version) {
+  const {slots} = await api('/website-appointment-slots');
+  const slot = slots.find(item => item.id === id);
+  if (!slot || !slot.active || slot.version !== Number(version)) throw new Error('Das Terminangebot wurde geändert. Laden Sie die Übersicht erneut.');
+  modal('Terminangebot zurückziehen',
+    '<p>Diese Zeit wird für neue Anfragen zurückgezogen.</p>' + detailList([
+      ['Terminart',slot.title],['Datum',displayDate(slot.date)],['Uhrzeit',slot.start + '–' + slot.end + ' Uhr'],['Behandlungsplatz',slot.room],
+    ]),'Zeit zurückziehen',async () => {
+      await api('/website-appointment-slots/' + encodeURIComponent(id) + '/withdraw','POST',{version:slot.version});
+      success('Die angebotene Zeit wurde zurückgezogen.');
       await render();
     });
 }
@@ -14584,11 +14629,11 @@ const callbackPreferences = {any:'Während der Sprechzeiten',am:'Vormittags',pm:
 async function websiteCallbacks(scope='open') {
   const rows = await api('/website-callbacks?scope=' + (scope === 'all' ? 'all' : 'open'));
   return '<a class="text-link back" href="#calendar">‹ Terminkalender</a>' +
-    pageHead('Rückrufanfragen','Anfragen der Praxiswebsite für die telefonische Terminvereinbarung.') +
+    pageHead('Rückruf- und Terminanfragen','Anfragen der Praxiswebsite für die telefonische Terminvereinbarung.') +
     '<nav class="tabs" aria-label="Rückrufanfragen">' +
-    [['open','Offene Rückrufe'],['all','Alle Vorgänge']].map(([key,label]) => '<a class="' +
+    [['open','Offene Anfragen'],['all','Alle Vorgänge']].map(([key,label]) => '<a class="' +
       (key === scope ? 'selected' : '') + '" href="#website-callbacks/' + key + '">' + label + '</a>').join('') + '</nav>' +
-    panel('Rückrufe',table(['Eingang','Name und Rückrufnummer','Bevorzugte Zeit','Stand',''],rows.map(row => {
+    panel('Anfragen',table(['Eingang','Name und Rückrufnummer','Wunsch / Rückrufzeit','Stand',''],rows.map(row => {
       const active = ['open','callback'].includes(row.status);
       const actions = active && !state.recovery ?
         button('Termin vereinbaren','website-callback:' + row.id + ':book','calendar','primary') +
@@ -14598,17 +14643,23 @@ async function websiteCallbacks(scope='open') {
       return [esc(timestamp(row.created)),active ?
         '<strong>' + esc(row.first + ' ' + row.last) + '</strong><small><a class="text-link" href="tel:' + esc(row.phone) + '">' +
           esc(row.phone) + '</a></small>' : '—',
-      esc(callbackPreferences[row.preference] || '—'),
+      row.requestedSlot ? '<strong>' + esc(displayDate(row.requestedSlot.date) + ' · ' + row.requestedSlot.start + '–' + row.requestedSlot.end + ' Uhr') +
+        '</strong><small>' + esc(row.requestedSlot.title) + ' · ' +
+        esc(!row.requestedSlot.active ? 'Zeit zurückgezogen' : row.requestedSlot.available ? 'Zeit derzeit verfügbar' : 'Zeit derzeit nicht verfügbar') + '</small>' :
+        esc(callbackPreferences[row.preference] || '—'),
       status(callbackStates[row.status]) + (row.due ? '<small>' + esc(displayDate(row.due)) +
         (row.due <= state.today ? ' · fällig' : '') + '</small>' : '') + (row.attempts ? '<small>Rückrufversuche: ' + row.attempts + '</small>' : ''),
       '<div class="actions">' + actions + '</div>'];
-    }),'Keine Rückrufanfragen in dieser Ansicht.'));
+    }),'Keine Anfragen in dieser Ansicht.'));
 }
 async function websiteCallbackForm(id,action) {
   const rows = await api('/website-callbacks');
   const row = rows.find(entry => entry.id === id);
   if (!row) throw new Error('Die Rückrufanfrage wurde inzwischen bearbeitet.');
-  const caption = '<p>' + esc(row.first + ' ' + row.last) + ' · <a class="text-link" href="tel:' + esc(row.phone) + '">' + esc(row.phone) + '</a></p>';
+  const requested = row.requestedSlot;
+  const caption = '<p>' + esc(row.first + ' ' + row.last) + ' · <a class="text-link" href="tel:' + esc(row.phone) + '">' + esc(row.phone) + '</a></p>' +
+    (requested ? '<p class="panel-copy">Angefragt: ' + esc(displayDate(requested.date) + ' · ' + requested.start + '–' + requested.end + ' Uhr · ' + requested.title) +
+      '. ' + esc(!requested.active ? 'Die angebotene Zeit wurde zurückgezogen.' : requested.available ? 'Die Zeit ist derzeit verfügbar.' : 'Die Zeit ist derzeit nicht verfügbar.') + '</p>' : '');
   const booking = action === 'book';
   const title = {attempt:'Rückrufversuch dokumentieren',close:'Rückruf ohne Termin abschließen',book:'Termin telefonisch vereinbaren'}[action];
   const people = booking ? await patients() : [];
@@ -14619,9 +14670,9 @@ async function websiteCallbackForm(id,action) {
       input('birth','Geburtsdatum','','date',true) + input('phone','Bestätigte Telefonnummer',row.phone,'tel',true) +
       select('insurance','Versicherungsart',[['','Bitte auswählen'],'Gesetzlich','Privat','Selbstzahler','Sonstige'],'') +
       input('payer','Kostenträger')) + '</div>' +
-    input('title','Terminbezeichnung','','text',true) + input('date','Termindatum',state.today,'date',true) +
-    input('start','Beginn','09:00','time',true) + input('end','Ende','09:30','time',true) +
-    input('room','Behandlungsplatz','Zimmer 1','text',true)) +
+    input('title','Terminbezeichnung',requested?.title || '','text',true) + input('date','Termindatum',requested?.date || state.today,'date',true) +
+    input('start','Beginn',requested?.start || '09:00','time',true) + input('end','Ende',requested?.end || '09:30','time',true) +
+    input('room','Behandlungsplatz',requested?.room || 'Zimmer 1','text',true)) +
     boolField('confirmed','Ich habe die Identität geprüft und den Termin telefonisch vereinbart.') :
     action === 'attempt' ? input('due','Nächster Rückruf am',row.due || state.today,'date',true) :
       boolField('confirmed','Der Vorgang ist geklärt. Die Kontaktdaten werden aus dem Rückrufeingang entfernt.');
@@ -15864,6 +15915,8 @@ async function runAction(action, target) {
     case 'website-edit': await editPracticeWebsite(); break;
     case 'website-first-visit': await firstVisitWebsiteForm(a); break;
     case 'website-hours': await specialWebsiteHoursForm(a,b,c); break;
+    case 'website-slot-new': await websiteAppointmentSlotForm(); break;
+    case 'website-slot-withdraw': await websiteAppointmentSlotWithdraw(a,b); break;
     case 'website-callback': await websiteCallbackForm(a,b); break;
     case 'website-publish': practiceWebsitePublication('publish',a); break;
     case 'website-withdraw': practiceWebsitePublication('withdraw',a); break;

@@ -10403,12 +10403,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const context = kfoFollowupContext(billingCase,row.original_export);
     return kfoCourseEligible(context,row.basis_plan,kfoNoticeState(row.original_export));
   }
+  const kfoFeedbackConflictStatus = 'Widersprüchliche Test-Rückmeldungen';
   function kfoNoticeDelivery(row,current = ebzCaseTestHistory(row.basis_plan,'MIT').find(entry => entry.id === row.notice)) {
     const revoked = !current.dispatch && get('SELECT 1 FROM ebz_test_dispatches WHERE export=? AND revoked_at IS NOT NULL',row.notice);
-    const status = current.answer?.outcome || (current.technical_rejection ? 'Technisch zurückgewiesen' :
-      current.dispatch ? 'Testübergabe dokumentiert' : revoked ? 'Testübergabe aufgehoben' : 'Entwurf');
+    const feedbackConflict = Boolean(current.technical_rejection && current.dispatch && current.answer?.dispatchId === current.dispatch);
+    const deliveryStatus = current.technical_rejection ? 'Technisch zurückgewiesen' :
+      current.dispatch ? 'Testübergabe dokumentiert' : revoked ? 'Testübergabe aufgehoben' : 'Entwurf';
+    const status = feedbackConflict ? kfoFeedbackConflictStatus : current.answer?.outcome || deliveryStatus;
     return {status,dispatchId:current.dispatch,dispatchDate:current.dispatch_date,
-      decisionDate:current.answer?.decided,technicalRejection:Boolean(current.technical_rejection)};
+      decisionDate:current.answer?.decided,technicalRejection:Boolean(current.technical_rejection),feedbackConflict};
   }
   function kfoEndingHistory(originalId) {
     return all(kfoEndingLinks + ' WHERE n.original_export=? ORDER BY e.rowid DESC',originalId).map(row => ({
@@ -10443,7 +10446,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {...kfoEndingState(notices.filter(entry => entry.kind !== 'resumption'),notices.filter(entry => entry.kind === 'resumption')),notices};
   }
   function kfoEndingState(endings,resumptions) {
-    const activeEnding = endings.find(entry => ['Testübergabe dokumentiert','Fehlende Versicherung'].includes(entry.status) &&
+    const activeEnding = endings.find(entry => entry.feedbackConflict) ||
+      endings.find(entry => ['Testübergabe dokumentiert','Fehlende Versicherung'].includes(entry.status) &&
       !resumptions.some(resumption => resumption.status === 'Genehmigt' && resumption.abandonmentId === entry.id &&
         resumption.abandonmentDispatchId === entry.dispatchId &&
         (entry.status !== 'Fehlende Versicherung' || resumption.decisionDate > entry.decisionDate)));
@@ -10455,7 +10459,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   const openKfoPaperEligibility = (eligible,state) => eligible && !state.activeEnding ?
     {...eligible,approvedOn:eligible.approvedOn >= state.resumedAfter ? eligible.approvedOn : state.resumedAfter} : null;
-  const kfoResumptionPending = attempts => attempts.some(entry => ['Testübergabe dokumentiert','Fehlende Versicherung'].includes(entry.status));
+  const kfoResumptionPending = attempts => attempts.some(entry => entry.feedbackConflict ||
+    ['Testübergabe dokumentiert','Fehlende Versicherung'].includes(entry.status));
   function kfoNoticeRetryDate(attempts) {
     return attempts.flatMap(entry => {
       if (entry.status === 'Abgelehnt') return [entry.decisionDate];
@@ -10496,8 +10501,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   const kfoCourseEpisodeKey = ({kind,eventDate,reasons,services = [],laborCents = null,explanation}) =>
     JSON.stringify([kind,eventDate,reasons,services,laborCents,explanation]);
   function kfoCourseCurrent(history,episodeKey) {
-    return history.find(entry => entry.episodeKey === episodeKey &&
-      ['Testübergabe dokumentiert','Fehlende Versicherung','Abgelehnt'].includes(entry.status));
+    return history.find(entry => entry.episodeKey === episodeKey && (entry.feedbackConflict ||
+      ['Testübergabe dokumentiert','Fehlende Versicherung','Abgelehnt'].includes(entry.status)));
   }
   const kfoCourseCanCorrect = entry => entry.status === 'Testübergabe dokumentiert' ||
     (entry.kind === 'additional' && entry.status === 'Abgelehnt');
@@ -12403,9 +12408,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const preview = Boolean(match[2] || match[3]);
     return transaction(db, () => {
       const dispatch = get('SELECT id,export,simulated_date FROM ebz_test_dispatches WHERE message_id=? AND revoked_at IS NULL',report.inReplyTo);
+      const target = match[1] || dispatch?.export;
+      check(!target || !withdrawnTherapyExport(target),
+        'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       check(dispatch,'Zur KIM-Message-ID ist keine aktive Testübergabe dokumentiert.',404);
       check(!match[1] || dispatch.export === match[1],'Der Zustellbericht gehört zu einem anderen Testvorgang.',422);
-      check(!withdrawnTherapyExport(dispatch.export),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       check(localDay(new Date(report.reportedAt)) >= dispatch.simulated_date,'Der Zustellbericht liegt zeitlich vor der Testübergabe.',422);
       const existing = get('SELECT id,dispatch FROM ebz_test_delivery_reports WHERE digest=?',digest);
       if (existing) {

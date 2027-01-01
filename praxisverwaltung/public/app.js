@@ -5490,6 +5490,8 @@ async function ebzDetail(id) {
         empty('Noch keine Testübergabe dokumentiert.')),
       state.recovery || dispatchProblem ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
     ebzDeliveryPanel(entry.id,dispatches,deliveryReports,kbr,cpt,pmb) +
+    ((kfoEnding?.feedbackConflict || kfoCourse?.feedbackConflict) ?
+      '<p class="panel-copy" role="status">Die Kassenantwort und eine technische Rückmeldung beziehen sich auf dieselbe Testübergabe. Prüfen Sie beide Originale und klären Sie den Stand vor einem weiteren KFO-Schritt.</p>' : '') +
     panel('Test-Rückmeldungen',replies.length ? replies.map(({id:replyId,imported_at,imported_by,message:m}) => (
       '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(kfoCourse?.kind === 'additional' && m.outcome === 'Abgelehnt' ? 'Nichtzustimmung' : m.outcome) + ' · ' + esc(m.type) + '</h3>' +
       '<a class="text-link" href="/api/ebz/replies/' + replyId + '/download">Original-XML herunterladen</a></div>' +

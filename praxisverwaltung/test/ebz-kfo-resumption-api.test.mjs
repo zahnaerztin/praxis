@@ -58,7 +58,8 @@ test('KFO resumption notices bind an effective abandonment and await an insurer 
       '</r:Antwortkennzeichen>' + reasons + '<r:Datum_der_Entscheidung>' + date.replaceAll('-','') +
       '</r:Datum_der_Entscheidung></Antwort></Nutzdaten>';
   }
-  for (const outcome of ['approved','denied','uninsured']) {
+  for (const outcome of ['approved','denied','uninsured','approved-feh','approved-dsn']) {
+    const result = outcome.startsWith('approved') ? 'approved' : outcome;
     const sentOn = outcome === 'uninsured' ? '2031-08-31' : '2031-01-31';
     const regularUntil = outcome === 'uninsured' ? '2032-02-29' : '2031-07-31';
     const nextDay = outcome === 'uninsured' ? '2032-03-01' : '2031-08-01';
@@ -144,11 +145,11 @@ test('KFO resumption notices bind an effective abandonment and await an insurer 
     assert.notEqual(retry.orderNumber,saved.orderNumber);
     await call('ebz/' + retry.id + '/test-dispatches',{date:regularUntil,synthetic:true,
       messageId:'resume-retry-' + outcome + '@praxis.invalid',reference:'Fiktive Übergabe'});
-    const decision = {approved:'1',denied:'0',uninsured:'2'}[outcome];
+    const decision = {approved:'1',denied:'0',uninsured:'2'}[result];
     const decisionDate = outcome === 'denied' ? nextDay : regularUntil;
     assert.equal((await call('ebz/replies',answer(retry.orderNumber,decisionDate,decision))).entry,retry.id);
     const after = await call('kfo/plans/' + original.id);
-    if (outcome === 'approved') assert.equal(after.followupEligible.id,first.id);
+    if (result === 'approved') assert.equal(after.followupEligible.id,first.id);
     else assert.equal(after.followupEligible,null);
     assert.ok(after.endingNotices.some(item => item.id === abandoned.id && item.kind === 'abandonment'));
     assert.ok(after.endingNotices.some(item => item.id === retry.id && item.kind === 'resumption'));
@@ -191,6 +192,38 @@ test('KFO resumption notices bind an effective abandonment and await an insurer 
         db.exec(trigger);
       } finally { db.close(); }
       await assert.rejects(inspectDatabase(damagedDispatch),/KFO-Wiederaufnahmemitteilung/);
+    }
+    if (outcome === 'approved-feh' || outcome === 'approved-dsn') {
+      if (outcome === 'approved-feh') {
+        const lateFailure = failure.replace('resume-first-','resume-retry-');
+        assert.equal((await call('ebz/replies',lateFailure)).entry,retry.id);
+      } else {
+        const dsn = ['Date: 31 Jul 2031 13:00:00 +0100','Message-ID: <conflict-dsn@praxis.invalid>',
+          'In-Reply-To: <resume-retry-' + outcome + '@praxis.invalid>',
+          'Content-Type: multipart/report; report-type=delivery-status; boundary="report"',
+          '', '--report','Content-Type: text/plain','','Fiktive technische Zurückweisung',
+          '--report','Content-Type: message/delivery-status','','Reporting-MTA: dns; mail.example.invalid','',
+          'Final-Recipient: rfc822; recipient@example.invalid','Action: failed','Status: 5.0.0','--report--',''].join('\r\n');
+        const response = await fetch(origin + '/api/ebz/' + retry.id + '/test-delivery-reports',{
+          method:'POST',headers:{origin,cookie:team,'content-type':'message/rfc822','X-Praxis-EBZ-Test':'1'},body:dsn});
+        assert.equal(response.status,200,await response.text());
+      }
+      const conflict = await call('kfo/plans/' + original.id);
+      assert.equal(conflict.endingNotices.find(item => item.id === retry.id).status,'Widersprüchliche Test-Rückmeldungen');
+      assert.equal(conflict.followupEligible,null);
+      assert.equal(conflict.endingEligible,null);
+      assert.equal(conflict.resumptionEligible,null);
+      assert.equal((await call('ebz/' + retry.id)).kfoEnding.feedbackConflict,true);
+      await call(path,input,409);
+      const db = new DatabaseSync(database,{readOnly:true});
+      try {
+        assert.equal(db.prepare("SELECT count(*) AS n FROM ebz_test_replies WHERE export=? AND kind='ANW'").get(retry.id).n,1);
+        if (outcome === 'approved-feh') {
+          assert.equal(db.prepare("SELECT count(*) AS n FROM ebz_test_replies WHERE export=? AND kind='FEH'").get(retry.id).n,1);
+        } else {
+          assert.equal(db.prepare('SELECT count(*) AS n FROM ebz_test_delivery_reports r JOIN ebz_test_dispatches d ON d.id=r.dispatch WHERE d.export=?').get(retry.id).n,1);
+        }
+      } finally { db.close(); }
     }
   }
 });

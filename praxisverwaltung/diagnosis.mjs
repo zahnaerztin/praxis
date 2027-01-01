@@ -3,6 +3,14 @@ import { check,day,field,one } from './domain.mjs';
 import { toothPositions } from './public/tooth-findings.js';
 
 export const diagnosisSourceKinds = ['note','tooth','parstatus','psi','radiograph','scan','attachment','letter'];
+export function diagnosisSourceDate(kind,data) {
+  if (!['note','tooth','parstatus','psi','radiograph','scan'].includes(kind) &&
+      !(kind === 'attachment' && data?.legacyImport)) return null;
+  const value = data?.date;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const parsed = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(+parsed) && parsed.toISOString().slice(0,10) === value ? value : null;
+}
 const primary = new Set(['','dagger']);
 const normalize = text => text.toLowerCase().replaceAll('ß','ss').normalize('NFD').replace(/\p{M}/gu,'');
 const catalog = Object.entries(reference.codes).map(([code,[display,usage]]) => ({
@@ -56,7 +64,7 @@ export function diagnosisDetails(input,today,sourceFor,previous,birth) {
   check(teeth.every(tooth => toothPositions.includes(tooth)) && new Set(teeth).size === teeth.length,
     'Geben Sie gültige FDI-Zahnpositionen jeweils einmal an.');
   return {title:icd.code + ' · ' + icd.display,date,icd,secondary,certainty,laterality,teeth,
-    body:field(input.body,'Klinische Einordnung',4000),source:sourceFor(input.source)};
+    body:field(input.body,'Klinische Einordnung',4000),source:sourceFor(input.source,date)};
 }
 
 export function applyDiagnosisAction(previous,input,today,sourceFor,birth) {

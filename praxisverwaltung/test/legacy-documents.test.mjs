@@ -100,12 +100,24 @@ test('historical PDF imports preserve originals, provenance and patient scope',a
   assert.equal(otherCase.created.length,1);
   assert.notEqual(otherCase.created[0].id,saved.created[0].id);
   assert.equal((await team('records/' + otherCase.created[0].id)).patient,stranger.id);
+  const diagnosis = await team('patients/' + own.id + '/diagnoses',{
+    code:'K02.1',date:'2020-05-03',certainty:'G',source:{id:saved.created[0].id,version:1},
+  });
+  assert.equal(diagnosis.data.source.date,'2020-05-04');
+  assert.equal(diagnosis.data.source.subsequent,true);
   const exported = await team('patients/' + own.id + '/export');
   assert.ok(saved.created.every(entry => exported.entries.some(row => row.id === entry.id)));
   const archive = unzipSync(await team('patients/' + own.id + '/archive'));
   const index = JSON.parse(Buffer.from(archive['Dateiverzeichnis.json']).toString());
   const archivedCase = JSON.parse(Buffer.from(archive['Akte.json']).toString());
   const page = Buffer.from(archive['Akte.html']).toString();
+  const diagnosisSnapshot = archivedCase.entries.find(entry => entry.id === diagnosis.id).versions[0].data;
+  assert.equal(diagnosisSnapshot.source.id,saved.created[0].id);
+  assert.equal(diagnosisSnapshot.source.version,1);
+  assert.equal(diagnosisSnapshot.source.date,'2020-05-04');
+  assert.equal(diagnosisSnapshot.source.subsequent,true);
+  assert.ok(page.includes('href="#eintrag-' + saved.created[0].id + '-fassung-1"'));
+  assert.match(page,/Datum des Belegs 04\.05\.2020 · nachträglicher Beleg/);
   for (const [position,entry] of saved.created.entries()) {
     const path = 'PDF/' + entry.id + '.pdf';
     assert.deepEqual(Buffer.from(archive[path]),originals[position]);

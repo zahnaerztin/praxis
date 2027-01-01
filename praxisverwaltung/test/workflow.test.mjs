@@ -2151,6 +2151,34 @@ test('diagnoses validate official codes, retain exact evidence and keep clinical
   assert.equal(row.data.icd.version,'2026');
   assert.equal(row.data.status,'Offen');
   assert.deepEqual(row.data.teeth,['26','65']);
+  assert.equal(row.data.source.date,date);
+  assert.equal(row.data.source.subsequent,false);
+  const laterInput = {patient:own.id,date:'2026-12-30',title:'Fiktiver späterer Beleg',body:'Erste dokumentierte Fassung'};
+  const laterSource = await team('records/note',laterInput);
+  const earlierDiagnosis = {...form,date:'2026-12-29',source:{id:laterSource.id,version:laterSource.version}};
+  const laterLinked = await team(path,earlierDiagnosis);
+  assert.equal(laterLinked.data.source.date,'2026-12-30');
+  assert.equal(laterLinked.data.source.subsequent,true);
+  await team('records/' + laterSource.id,{...laterInput,date,version:laterSource.version,
+    body:'Später berichtigte Quelle',correction:'Fiktive Berichtigung'},200,'PUT');
+  const preservedSource = await team('diagnoses/' + laterLinked.id + '/action',{
+    ...earlierDiagnosis,action:'correct',version:laterLinked.version,reason:'Fiktive Einordnung ergänzt',
+  });
+  assert.equal(preservedSource.data.source.version,laterSource.version);
+  assert.equal(preservedSource.data.source.date,'2026-12-30');
+  assert.equal(preservedSource.data.source.subsequent,true);
+  const redated = await team('diagnoses/' + laterLinked.id + '/action',{
+    ...earlierDiagnosis,date:'2026-12-30',action:'correct',version:preservedSource.version,reason:'Fiktives Diagnosedatum berichtigt',
+  });
+  assert.equal(redated.data.source.id,laterSource.id);
+  assert.equal(redated.data.source.version,laterSource.version);
+  assert.equal(redated.data.source.date,'2026-12-30');
+  assert.equal(redated.data.source.subsequent,false);
+  const pdf = await team('records/attachment',{patient:own.id,title:'Fiktiver Beleg ohne Datum',filename:'beleg.pdf',
+    content:Buffer.from('%PDF-1.4\nFiktiver Beleg\n%%EOF','utf8').toString('base64')});
+  const undated = await team(path,{...form,source:{id:pdf.id,version:pdf.version}});
+  assert.equal(undated.data.source.date,null);
+  assert.equal(undated.data.source.subsequent,null);
   await team(path,{...form,code:'A17.0',secondary:['G01','g01']},400);
   const withSecondary = await team(path,{...form,code:'A17.0',secondary:['G01'],teeth:''});
   assert.equal(withSecondary.data.secondary[0].usage,'aster');
@@ -2175,6 +2203,23 @@ test('diagnoses validate official codes, retain exact evidence and keep clinical
   const entry = archive.entries.find(item => item.id === row.id);
   assert.deepEqual(entry.versions.map(version => version.data.event.type),['create','correct','close','reopen','void']);
   assert.equal(entry.versions[0].data.certainty,'V');
+  const zipLogin = await fetch(origin + '/api/login',{method:'POST',headers:{origin,'content-type':'application/json'},
+    body:JSON.stringify({login:'demo',password:'PraxisDemo-2026'})});
+  assert.equal(zipLogin.status,200);
+  const zipResponse = await fetch(origin + '/api/patients/' + own.id + '/archive',{
+    headers:{cookie:zipLogin.headers.get('set-cookie').split(';')[0]},
+  });
+  assert.equal(zipResponse.status,200);
+  const zip = unzipSync(new Uint8Array(await zipResponse.arrayBuffer()));
+  const archived = JSON.parse(Buffer.from(zip['Akte.json']).toString());
+  const diagnosisVersions = archived.entries.find(item => item.id === laterLinked.id).versions;
+  assert.deepEqual(diagnosisVersions.map(revision => revision.data.source.subsequent),[true,true,false]);
+  assert.ok(diagnosisVersions.every(revision => revision.data.source.version === laterSource.version &&
+    revision.data.source.date === '2026-12-30'));
+  const archiveHtml = Buffer.from(zip['Akte.html']).toString();
+  assert.ok(archiveHtml.includes('href="#eintrag-' + laterSource.id + '-fassung-' + laterSource.version + '"'));
+  assert.match(archiveHtml,/Datum des Belegs 30\.12\.2026 · nachträglicher Beleg/);
+  assert.match(archiveHtml,/Kein fachliches Belegdatum dokumentiert/);
   for (const Client of [office,portal]) {
     await Client('diagnosis-catalog?q=K02.1',undefined,403);
     await Client('records/' + row.id,undefined,404);

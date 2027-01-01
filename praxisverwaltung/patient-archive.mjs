@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { Zip,ZipPassThrough } from 'fflate';
 import { check } from './domain.mjs';
+import { diagnosisSourceDate } from './diagnosis.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
 
@@ -157,6 +158,19 @@ const versionAnchor = (record,version) => 'eintrag-' + record + '-fassung-' + ve
 
 function overview(archive,files) {
   const entries = new Map(archive.entries.map(entry => [entry.id,entry]));
+  function diagnosisFields(data) {
+    const {source,...fields} = data;
+    if (!source) return valueHtml(fields,'diagnosis');
+    const entry = entries.get(source.id);
+    const revision = entry?.versions.find(item => item.version === source.version);
+    const sourceDate = Object.hasOwn(source,'date') ? source.date : diagnosisSourceDate(entry?.kind,revision?.data);
+    const label = escape(source.title || revision?.data.title || 'Akteneintrag') + ' · Fassung ' + escape(source.version);
+    const reference = revision ? '<a href="#' + escape(versionAnchor(source.id,source.version)) + '">' + label + '</a>' :
+      label + ' (Fassung im Paket nicht enthalten)';
+    const timing = sourceDate ? '<br>Datum des Belegs ' + escape(sourceDate.split('-').reverse().join('.')) +
+      (sourceDate > data.date ? ' · nachträglicher Beleg' : '') : '<br>Kein fachliches Belegdatum dokumentiert';
+    return valueHtml(fields,'diagnosis') + '<dl><dt>Befundbezug</dt><dd>' + reference + timing + '</dd></dl>';
+  }
   function fileReferences(file) {
     const references = file.references || (file.record ? [file] : []);
     return references.map(({record,version}) => {
@@ -174,7 +188,8 @@ function overview(archive,files) {
       '<details' + (version === entry.versions.at(-1)?.version ? ' open' : '') + '><summary>Fassung ' + version + ' · ' +
       escape(date.format(new Date(timestamp))) + ' · ' + escape(author) + '</summary>' +
       '<div id="' + escape(versionAnchor(entry.id,version)) + '">' +
-      valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind) + '</div></details>').join('');
+      (entry.kind === 'diagnosis' ? diagnosisFields(data) :
+        valueHtml(data,data?.type === 'MKV' ? 'mkv' : entry.kind)) + '</div></details>').join('');
     const latest = entry.versions.at(-1)?.data;
     return '<article id="eintrag-' + escape(entry.id) + '"><h3>' + escape(kinds[entry.kind] || entry.kind) +
       (latest?.title ? ' · ' + escape(latest.title) : '') + '</h3><p>Eintrag ' + escape(entry.id) + '</p>' + versions + '</article>';

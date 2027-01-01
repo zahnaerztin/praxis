@@ -28,7 +28,7 @@ import { renderInvoicePdf,renderPaymentNoticePdf,renderCorrespondencePdf,renderP
 import { inspectPortalPdf } from './portal-pdf.mjs';
 import { scanPortalPdf } from './clamav.mjs';
 import { applyHealthAction } from './health-profile.mjs';
-import { applyDiagnosisAction,diagnosisDetails,diagnosisSourceKinds,searchDiagnoses } from './diagnosis.mjs';
+import { applyDiagnosisAction,diagnosisDetails,diagnosisSourceDate,diagnosisSourceKinds,searchDiagnoses } from './diagnosis.mjs';
 import { changeVisit,visitOptions } from './visits.mjs';
 import { berlinInstant } from './berlin-time.mjs';
 import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './payer-workflow.mjs';
@@ -816,6 +816,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   const patientMkvBaseline = ({tooth,bema,surfaces,points,credit}) => ({tooth,bema,surfaces,points,credit});
   function visibleRecord(account, row) {
+    if (row.kind === 'diagnosis') return {...row,data:diagnosisViewData(row.patient,row.data)};
     if (row.kind === 'gkvservice' && !clinicalRoles.includes(account.role)) return {...row,data:gkvBillingData(row.data)};
     if (row.kind === 'invoice') {
       const {cancelReason,...data} = row.data;
@@ -2450,6 +2451,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'history.read',row.id);
     const revisions = all(`SELECT r.version,r.timestamp,a.name AS author,r.data
       FROM revisions r JOIN accounts a ON a.id=r.author WHERE r.record=? ORDER BY r.version DESC`,row.id).map(parseRecord);
+    if (row.kind === 'diagnosis') return revisions.map(revision => ({...revision,data:diagnosisViewData(row.patient,revision.data)}));
     if (row.kind === 'gkvservice' && !clinicalRoles.includes(account.role)) {
       return revisions.map(revision => ({...revision,data:gkvBillingData(revision.data)}));
     }
@@ -2643,20 +2645,40 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(source.version === input.version,'Der Bezugsbefund wurde zwischenzeitlich geändert. Öffnen Sie die Erfassung erneut.',409);
     return source;
   }
+  function diagnosisSourceRevisionDate(patient,source) {
+    const revision = get(`SELECT r.kind,r.patient,v.data FROM records r JOIN revisions v ON v.record=r.id
+      WHERE r.id=? AND v.version=?`,source.id,source.version);
+    if (!revision || revision.patient !== patient) return null;
+    return diagnosisSourceDate(revision.kind,JSON.parse(revision.data));
+  }
+  function diagnosisSourceWithDate(source,sourceDate,date) {
+    return {...source,date:sourceDate,subsequent:sourceDate === null ? null : sourceDate > date};
+  }
+  function diagnosisViewData(patient,data) {
+    if (!data.source || (Object.hasOwn(data.source,'date') && Object.hasOwn(data.source,'subsequent'))) return data;
+    return {...data,source:diagnosisSourceWithDate(data.source,diagnosisSourceRevisionDate(patient,data.source),data.date)};
+  }
   async function prepareDiagnosisSource(patient,input,previous) {
     if (input == null || (previous?.id === input.id && previous.version === input.version)) return null;
     const source = currentDiagnosisSource(patient,input);
     return source.kind === 'radiograph' ? radiographBirthEvidence(source) : null;
   }
-  function diagnosisSource(patient,input,previous,review) {
+  function diagnosisSource(patient,input,previous,review,date) {
     if (input == null) return null;
-    if (previous?.id === input.id && previous.version === input.version) return previous;
+    if (previous?.id === input.id && previous.version === input.version) {
+      const revision = get(`SELECT r.kind,r.patient,v.data FROM records r JOIN revisions v ON v.record=r.id
+        WHERE r.id=? AND v.version=?`,previous.id,previous.version);
+      check(revision?.patient === patient.id && diagnosisSourceKinds.includes(revision.kind),
+        'Die referenzierte Befundfassung wurde nicht gefunden.',409);
+      return diagnosisSourceWithDate(previous,diagnosisSourceDate(revision.kind,JSON.parse(revision.data)),date);
+    }
     const source = currentDiagnosisSource(patient.id,input);
     if (source.kind === 'radiograph') {
       check(!radiographBirthReviewRequired(source,patient,review),
         'Dokumentieren Sie den erneuten Identitätsabgleich der Röntgenaufnahme, bevor Sie diese als Befundbezug auswählen.',409);
     }
-    return {id:source.id,version:source.version,kind:source.kind,title:source.data.title};
+    return diagnosisSourceWithDate({id:source.id,version:source.version,kind:source.kind,title:source.data.title},
+      diagnosisSourceDate(source.kind,source.data),date);
   }
   route('GET', /^\/api\/diagnosis-catalog$/, clinicalRoles, ({url}) => {
     return searchDiagnoses(url.searchParams.get('q'),url.searchParams.get('type') === 'secondary');
@@ -2668,7 +2690,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const person = readPatient(match[1]);
       const patient = person.id;
-      const data = diagnosisDetails(input,localDay(),source => diagnosisSource(person,source,null,review),undefined,person.details.birth);
+      const data = diagnosisDetails(input,localDay(),(source,date) => diagnosisSource(person,source,null,review,date),undefined,person.details.birth);
       return saveRecord('diagnosis',patient,{...data,status:'Offen',event:{type:'create',date:localDay()}},account.id);
     });
   });
@@ -2684,9 +2706,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(row.kind === 'diagnosis','Diagnose nicht gefunden.',404);
       check(row.version === input.version,'Die Diagnose wurde zwischenzeitlich geändert.',409);
       const person = readPatient(row.patient);
-      const data = applyDiagnosisAction(row.data,input,localDay(),source => diagnosisSource(person,source,row.data.source,review),
+      const data = applyDiagnosisAction(row.data,input,localDay(),(source,date) => diagnosisSource(person,source,row.data.source,review,date),
         person.details.birth);
-      return saveRecord('diagnosis',row.patient,data,account.id,row);
+      const saved = saveRecord('diagnosis',row.patient,data,account.id,row);
+      return {...saved,data:diagnosisViewData(row.patient,saved.data)};
     });
   });
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/health-profile$/, clinicalRoles, async ({req,account,match}) => {

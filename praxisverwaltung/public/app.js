@@ -6095,8 +6095,16 @@ function diagnosisListing(rows,patient) {
     panel('Abgeschlossene Diagnosen und Fehleinträge',listing(sorted.filter(row => row.data.status !== 'Offen')));
 }
 
+function diagnosisSourceTiming(source,date) {
+  if (!source) return '';
+  if (!source.date) return 'Für diese Fassung ist kein Belegdatum dokumentiert.';
+  if (!date) return '';
+  return source.date > date ? 'Der Beleg vom ' + displayDate(source.date) +
+    ' liegt nach dem Befunddatum und wird als nachträglicher Beleg zugeordnet.' : '';
+}
 function diagnosisContent(d) {
   const source = d.source;
+  const timing = diagnosisSourceTiming(source,d.date);
   return detailList([['Befunddatum',displayDate(d.date)],['Stand',d.status],['ICD-10-GM',diagnosisCodeLabel(d.icd)],
     ['Referenzfassung',d.icd.version],['Zusatzkodes',d.secondary.map(diagnosisCodeLabel).join(' · ')],
     ['Diagnosesicherheit',d.certainty + ' · ' + diagnosisCertainty[d.certainty]],['Seitenlokalisation',diagnosisSides[d.laterality]],
@@ -6104,6 +6112,7 @@ function diagnosisContent(d) {
     ['Letzter Vorgang',diagnosisActions[d.event.type] + ' am ' + displayDate(d.event.date)],['Begründung',d.event.reason]]) +
     (d.body ? '<p class="panel-copy long-text">' + esc(d.body) + '</p>' : '') +
     (source ? '<div class="panel-copy"><h3>Befundbezug</h3><p>' + esc(source.title) + '</p>' +
+      (timing ? '<p>' + esc(timing) + '</p>' : source.date ? '<p>Belegdatum ' + esc(displayDate(source.date)) + '</p>' : '') +
       button('Fassung ' + source.version + ' ansehen','letter-source:' + source.id + ':' + source.version,'file') + '</div>' : '');
 }
 
@@ -6164,7 +6173,8 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=cl
   const [person,entries] = await Promise.all([api('/patients/' + patient),list(null,patient)]);
   if (!context.canOpen()) return;
   const sourceOptions = new Map(entries.filter(entry => sourceKinds.includes(entry.kind)).map(entry => [entry.id + '/' + entry.version,{id:entry.id,version:entry.version,
-    title:entry.data.title,kind:entry.kind,tooth:entry.data.tooth,date:entry.data.date}]));
+    title:entry.data.title,kind:entry.kind,tooth:entry.data.tooth,
+    date:entry.kind === 'letter' || (entry.kind === 'attachment' && !entry.data.legacyImport) ? null : entry.data.date || null}]));
   const oldSource = data.source ? data.source.id + '/' + data.source.version : '';
   if (oldSource && !sourceOptions.has(oldSource)) sourceOptions.set(oldSource,data.source);
   const selection = sourceId ? sourceId + '/' + sourceVersion : oldSource;
@@ -6189,6 +6199,7 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=cl
       select('source','Befundbezug',[['','Ohne Zuordnung'],...Array.from(sourceOptions,([key,item]) =>
         [key,(kindNames[item.kind] || 'Akteneintrag') + ' · ' + item.title + ' · Fassung ' + item.version])],selection,false) +
       '<p class="wide" id="diagnosis-source-status" role="status" aria-live="polite"></p>' +
+      '<p class="wide" id="diagnosis-source-timing" role="status" aria-live="polite"></p>' +
       area('body','Klinische Einordnung und weiteres Vorgehen',data.body,false) +
       (row ? area('reason','Grund der Berichtigung','') : '')),'Diagnose speichern',async form => {
       context.checkView();
@@ -6206,7 +6217,14 @@ async function diagnosisForm(patient,sourceId,sourceVersion,row,tooth,context=cl
   form.elements.date.max = state.today;
   const sourceField = form.elements.source;
   const sourceStatus = form.querySelector('#diagnosis-source-status');
-  sourceField.setAttribute('aria-describedby','diagnosis-source-status');
+  const sourceTiming = form.querySelector('#diagnosis-source-timing');
+  sourceField.setAttribute('aria-describedby','diagnosis-source-status diagnosis-source-timing');
+  const updateSourceTiming = () => {
+    sourceTiming.textContent = diagnosisSourceTiming(sourceOptions.get(sourceField.value),form.elements.date.value);
+  };
+  sourceField.addEventListener('change',updateSourceTiming);
+  form.elements.date.addEventListener('change',updateSourceTiming);
+  updateSourceTiming();
   let sourceCheck = 0;
   async function checkSourceIdentity() {
     const token = ++sourceCheck;

@@ -13,6 +13,7 @@ import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
 import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader,readSwsParEbz} from './ebz-reply.mjs';
 import {swsParEbzReference} from './sws-par.mjs';
+import {readSwsLabIdentity,swsLabReference} from './sws-labor.mjs';
 import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
 import {verifySwsMigrationArchive} from './sws-migration-review.mjs';
 import {day} from './domain.mjs';
@@ -235,6 +236,34 @@ function summary(db) {
         evidence.orderNumber === file.order_number && evidence.type === file.type && evidence.mode === file.mode &&
         reference.fileType === evidence.fileType && audit.get(file.batch + ':' + file.line + ':' + file.digest,file.author),invalid);
       if (!evidence.patient) assert(outgoing.get(file.batch,plan.line,plan.parRecords.at(-1).line,file.order_number,file.mode),invalid);
+    }
+  }
+  if (tables.has('sws_lab_files')) {
+    const invalid = 'Ein historischer Fremdlaborbeleg stimmt nicht mit seiner SWS-Quellzeile überein.';
+    const sources = db.prepare(`SELECT r.kind,r.patient,v.data FROM records r
+      JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.id=?`);
+    const audit = db.prepare("SELECT timestamp FROM audits WHERE action='sws.lab.import' AND target=? AND actor=?");
+    assert(db.prepare("SELECT count(*) AS total FROM audits WHERE action='sws.lab.import'").get().total ===
+      db.prepare('SELECT count(*) AS total FROM sws_lab_files').get().total,invalid);
+    for (const file of db.prepare('SELECT * FROM sws_lab_files ORDER BY batch,line').iterate()) {
+      const source = sources.get(file.batch);
+      assert(source?.kind === 'swshistory' && source.patient === file.patient && Number.isSafeInteger(file.line) && file.line > 0 &&
+        typeof file.order_number === 'string' && typeof file.filename === 'string' &&
+        typeof file.uploaded === 'string' && Number.isFinite(Date.parse(file.uploaded)) &&
+        new Date(file.uploaded).toISOString() === file.uploaded && typeof file.digest === 'string' && /^[a-f0-9]{64}$/.test(file.digest) &&
+        file.xml && file.xml.length > 0 && file.xml.length <= 262144 && createHash('sha256').update(file.xml).digest('hex') === file.digest,invalid);
+      let history,identity;
+      try {
+        history = JSON.parse(source.data);
+        identity = readSwsLabIdentity(file.xml);
+      } catch { throw new Error(invalid); }
+      const supplements = Array.isArray(history.events) ? history.events.flatMap(event =>
+        !event.recordType && Array.isArray(event.supplements) ? event.supplements : []) : [];
+      const matching = supplements.filter(supplement => supplement.line === file.line && supplement.recordType === 'L003');
+      const reference = matching.length === 1 ? swsLabReference(matching[0]) : null;
+      const audits = audit.all(file.batch + ':' + file.line + ':' + file.digest,file.author);
+      assert(reference && reference.name === file.filename && reference.orderNumber === file.order_number &&
+        identity.orderNumber === file.order_number && audits.length === 1 && audits[0].timestamp === file.uploaded,invalid);
     }
   }
   const mode = db.prepare("SELECT data FROM settings WHERE key='mode'").get()?.data;

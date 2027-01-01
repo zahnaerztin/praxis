@@ -740,8 +740,19 @@ function swsHistoryEvents(events,archive) {
           ? original + ' · ' + quantityTypes[original] : original;
         return [label,shown];
       });
+      const lab = supplement.labReference;
+      const labEvidence = supplement.recordType === 'L003' && (lab || supplement.labFile) ?
+        detailList([
+          ...(lab ? [['Erwarteter Dateiname',lab.name],['Fremdlaborauftragsnummer',lab.orderNumber]] : []),
+          ...(supplement.labFile ? [['SHA-256',supplement.labFile.digest],['Dateigröße',supplement.labFile.size + ' Bytes'],
+            ['Übernommen',supplement.labFile.uploaded]] : []),
+        ]) + (supplement.labFile && archive ? '<div class="actions"><a class="btn" href="/api/patients/' + esc(encodeURIComponent(archive.patient)) +
+          '/sws-history/' + esc(encodeURIComponent(archive.batch)) + '/lab/' + esc(supplement.line) + '">Fremdlabor-XML herunterladen</a></div>' : '') +
+        (lab && archive?.editable && !supplement.labFile ? '<form data-history-lab-form data-line="' + esc(supplement.line) + '">' +
+          '<label>Originale Fremdlabor-XML-Datei <input type="file" name="file" accept=".xml,application/xml,text/xml" required></label> ' +
+          '<button class="btn" type="submit">Datei prüfen</button><div data-history-lab-preview aria-live="polite"></div></form>' : '') : '';
       return '<details class="qm-review" data-history-entry="' + esc(supplement.line) + '"><summary>' +
-        esc(supplement.recordType + ' · Zusatzangaben · Zeile ' + supplement.line) + '</summary>' + detailList(values) + '</details>';
+        esc(supplement.recordType + ' · Zusatzangaben · Zeile ' + supplement.line) + '</summary>' + detailList(values) + labEvidence + '</details>';
     }).join('');
     return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' + esc(summary) + '</summary>' + detailList(details) + supplements + '</details>';
   }).join('');
@@ -764,6 +775,7 @@ function setupSwsHistory(screen) {
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
   let ebzPreview = null;
+  let labPreview = null;
   let serviceFilters = {code:'',plan:'',invoice:''};
   let invoiceFilters = {number:'',open:false};
   const showError = message => { error.textContent = message; error.hidden = !message; };
@@ -790,6 +802,7 @@ function setupSwsHistory(screen) {
   }
   async function loadBatch(id,page,line) {
     ebzPreview = null;
+    labPreview = null;
     const query = new URLSearchParams(line ? {line} : {page:String(page)});
     const data = await api(path + '/' + encodeURIComponent(id) + '?' + query);
     if (!screen.isConnected) return;
@@ -924,10 +937,30 @@ function setupSwsHistory(screen) {
     ebzPreview = null;
     screen.querySelectorAll('[data-history-ebz-preview]').forEach(target => target.replaceChildren());
   }
+  function clearLabPreview() {
+    labPreview = null;
+    screen.querySelectorAll('[data-history-lab-preview]').forEach(target => target.replaceChildren());
+  }
   screen.addEventListener('change',event => {
     if (event.target.closest('[data-history-ebz-form]')) clearEbzPreview();
+    if (event.target.matches('input[type="file"]') && event.target.closest('[data-history-lab-form]')) clearLabPreview();
   });
   screen.addEventListener('click',event => {
+    const labConfirm = event.target.closest('[data-history-lab-confirm]');
+    if (labConfirm) {
+      if (!labPreview || labPreview.form !== labConfirm.closest('[data-history-lab-form]')) return;
+      if (!labPreview.form.elements.confirmed.checked) return showError('Bestätigen Sie den patientenbezogenen SWS-Exportordner.');
+      const {file,line,token,batch:batchId} = labPreview;
+      return run(async () => {
+        const query = new URLSearchParams({name:file.name,token});
+        await api(path + '/' + encodeURIComponent(batchId) + '/lab/' + encodeURIComponent(line) + '?' + query,
+          'POST',file,{'X-SWS-Lab-Confirmed':'1'});
+        if (screen.isConnected) {
+          success('Die historische Fremdlabor-XML-Datei wurde übernommen.');
+          await loadBatch(batchId,1,line);
+        }
+      });
+    }
     const invoiceReset = event.target.closest('[data-history-invoice-reset]');
     if (invoiceReset) {
       if (busy) return;
@@ -972,6 +1005,29 @@ function setupSwsHistory(screen) {
     });
   });
   screen.addEventListener('submit',event => {
+    if (event.target.matches('[data-history-lab-form]')) {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      const form = event.target;
+      const file = form.elements.file.files[0];
+      clearLabPreview();
+      if (!file || !/\.xml$/i.test(file.name)) return showError('Wählen Sie die originale Fremdlabor-XML-Datei aus.');
+      const line = form.dataset.line;
+      const batchId = batch;
+      return run(async () => {
+        const query = new URLSearchParams({name:file.name});
+        const data = await api(path + '/' + encodeURIComponent(batchId) + '/lab/' + encodeURIComponent(line) + '/preview?' + query,'POST',file);
+        if (!screen.isConnected || !form.isConnected) return;
+        labPreview = {file,line,token:data.token,batch:batchId,form};
+        form.querySelector('[data-history-lab-preview]').innerHTML =
+          '<p>Die XML-Datei enthält keinen Patientennamen. Prüfen Sie die Zuordnung anhand des patientenbezogenen SWS-Exportordners.</p>' +
+          detailList([['Dateiname',data.name],['Auftragsnummer',data.orderNumber],['Belegnummer',data.receipt],
+            ['Labor',data.laboratory],['Datum',data.date ? displayDate(data.date) : 'Ohne Angabe'],['Schema',data.schema],
+            ['Dateigröße',data.size + ' Bytes'],['SHA-256',data.digest]]) +
+          '<label class="check-field"><input name="confirmed" type="checkbox" required> Datei aus dem patientenbezogenen SWS-Exportordner geprüft.</label>' +
+          '<div class="actions"><button class="btn primary" type="button" data-history-lab-confirm>Originaldatei übernehmen</button></div>';
+      });
+    }
     if (event.target.matches('[data-history-ebz-form]')) {
       event.preventDefault(); event.stopPropagation();
       if (busy) return;

@@ -65,6 +65,7 @@ import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
 import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsSourceLimit } from './sws-patient-import.mjs';
 import { swsParEbzReference,swsParMeasurement } from './sws-par.mjs';
+import { readSwsLabIdentity,swsLabReference,verifySwsLabInvoice } from './sws-labor.mjs';
 import { swsInvoiceDetails,swsReceivableAmounts } from './sws-invoices.mjs';
 import { swsMigrationTotals } from './sws-migration-review.mjs';
 import { migrationReviewPrint } from './migration-review-print.mjs';
@@ -199,7 +200,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
-  const audit = (actor, action, target = null) => run('INSERT INTO audits(timestamp,actor,action,target) VALUES (?,?,?,?)',now(),actor,action,target);
+  const audit = (actor, action, target = null, timestamp = now()) =>
+    run('INSERT INTO audits(timestamp,actor,action,target) VALUES (?,?,?,?)',timestamp,actor,action,target);
   const countAccounts = () => get('SELECT count(*) AS total FROM accounts').total;
 
   function newAccount({ login, name, role, password, patient = null }) {
@@ -1834,9 +1836,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const swsParEbzFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.type,f.mode,f.filename,f.digest,
       f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_par_ebz_files f
       JOIN records r ON r.id=f.batch JOIN accounts a ON a.id=f.author WHERE r.patient=? ORDER BY f.batch,f.line`,patient.id);
+    const swsLabFiles = all(`SELECT f.batch,f.line,f.order_number AS orderNumber,f.filename,f.digest,
+      f.uploaded,a.name AS author,length(f.xml) AS size FROM sws_lab_files f
+      JOIN records r ON r.id=f.batch AND r.patient=f.patient JOIN accounts a ON a.id=f.author
+      WHERE f.patient=? ORDER BY f.batch,f.line`,patient.id);
     return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzTherapyGroups,ebzHkpExtensions,
       ebzAmendments,ebzKbAmendments,ebzParAmendments,ebzParInputs,cptOrigins,ebzKfoEndings,ebzKfoResumptions,ebzKfoCourseNotices,
-      pmbBases,pmbAmendments,parTransferReviews,hkpTransferReviews,swsParEbzFiles,
+      pmbBases,pmbAmendments,parTransferReviews,hkpTransferReviews,swsParEbzFiles,swsLabFiles,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,psiInlineHandoffCorrections,instrumentBatchEvidence,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -1989,6 +1995,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       ebzPlans.get(entry.export),'ebz_test_delivery_reports','eml','id=?',[entry.id],true));
     for (const entry of data.swsParEbzFiles) files.push(versioned(1,'SWS-EBZ/' + entry.batch + '/' + entry.line + '.xml',
       entry.filename,entry.batch,'sws_par_ebz_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
+    for (const entry of data.swsLabFiles) files.push(versioned(1,'SWS-FLAB/' + entry.batch + '/' + entry.line + '.xml',
+      entry.filename,entry.batch,'sws_lab_files','xml','batch=? AND line=?',[entry.batch,entry.line],true,entry.size));
     for (const [entries,links,folder,label,table] of [
       [data.eebDocuments,data.eebCaseLinks,'eEB-Test','eEB-Testbescheinigung','eeb_test_documents'],
       [data.eebReceivedDocuments,data.eebReceivedCaseLinks,'eEB','Empfangene eEB-Nutzdaten','eeb_received_documents'],
@@ -2732,7 +2740,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return {...invoice,canImport:occurrences === 1 && Boolean(swsReceivableAmounts(event.invoiceNumber,invoice)) &&
       !invoiceNumberInUse(event.invoiceNumber)};
   };
-  const swsHistoryPage = (events,page,ebzFiles = new Map()) => {
+  const swsHistoryPage = (events,page,ebzFiles = new Map(),labFiles = new Map()) => {
     const total = events.length;
     const findingsCount = events.filter(event => event.recordType === 'L002').length;
     const psiCount = events.filter(event => event.recordType === 'L006').length;
@@ -2748,7 +2756,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (event.recordType === 'R001') return {...event,invoice:swsInvoiceView(event,fields,swsInvoiceOccurrences(events,event,fields)),invoiceFields:fields,
         ...(invoicePlan ? {invoicePlan:{recordType:invoicePlan.recordType,line:invoicePlan.line,fields:invoicePlan.fields}} : {})};
       return event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields),
-        ...(supplements ? {supplements:supplements.map(({recordType,fields,line}) => ({recordType,fields,line}))} : {})};
+        ...(supplements ? {supplements:supplements.map(({recordType,fields,line}) => {
+          const labReference = swsLabReference({recordType,fields});
+          return {recordType,fields,line,...(labReference ? {labReference,labFile:labFiles.get(labReference.orderNumber)} : {})};
+        })} : {})};
     }),page,pages,total,findingsCount,psiCount,parCount,invoiceCount,servicesCount:total-findingsCount-psiCount-parCount-invoiceCount,
       from:events[0]?.date || '',to:events.at(-1)?.date || ''};
   };
@@ -2856,7 +2867,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       pageNumber = Math.floor(index / swsHistoryPageSize) + 1;
     }
     const ebzFiles = new Map(all(swsParEbzSummary,row.id).map(({line,...file}) => [line,file]));
-    const page = swsHistoryPage(row.data.events,pageNumber,ebzFiles);
+    const labFiles = new Map(all(`SELECT order_number AS orderNumber,digest,length(xml) AS size,uploaded
+      FROM sws_lab_files WHERE patient=?`,row.patient).map(({orderNumber,...file}) => [orderNumber,file]));
+    const page = swsHistoryPage(row.data.events,pageNumber,ebzFiles,labFiles);
     audit(account.id,'sws.history.read',row.id);
     return {id:row.id,recorded:row.timestamp,hasClosingCounts:row.data.hasClosingCounts,...page};
   });
@@ -2940,6 +2953,67 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename*=UTF-8''" +
       encodeURIComponent(reference.name).replace(/['()*]/g,char => '%' + char.charCodeAt(0).toString(16)),
       'Content-Length':file.xml.length});
+    res.end(file.xml);
+  });
+  function swsLabSource(account,match) {
+    const row = recordAccess(account,match[2]);
+    const line = Number(match[3]);
+    check(row.patient === match[1] && row.kind === 'swshistory' && Number.isSafeInteger(line),
+      'Historischer Verlauf nicht gefunden.',404);
+    const event = row.data.events.find(entry => entry.supplements?.some(supplement => supplement.line === line));
+    const reference = swsLabReference(event?.supplements.find(supplement => supplement.line === line));
+    check(reference,'In dieser Akte ist keine gültige Fremdlabor-Quellzeile hinterlegt.',404);
+    return {row,line,reference};
+  }
+  const swsLabToken = (expires,account,session,row,line,patientVersion,digest) => createHmac('sha256',patientImportKey)
+    .update(JSON.stringify(['sws.lab',expires,account.id,session,row.patient,row.id,line,patientVersion,digest])).digest('hex');
+  route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/lab\/(\d+)(\/preview)?$/, ['admin'],
+    async ({req,account,match,url,token:session}) => {
+      const {row,line,reference} = swsLabSource(account,match);
+      const preview = Boolean(match[4]);
+      check(['application/xml','application/octet-stream','text/xml'].includes(req.headers['content-type']?.split(';')[0]),
+        'Wählen Sie die originale Fremdlabor-XML-Datei.',415);
+      check(url.searchParams.get('name') === reference.name,'Der Dateiname stimmt nicht mit der L003-Quellzeile überein.',409);
+      check(preview || req.headers['x-sws-lab-confirmed'] === '1','Bestätigen Sie den geprüften patientenbezogenen SWS-Exportordner.');
+      const bytes = await requestBytes(req,labInvoiceLimit);
+      const digest = sha(bytes);
+      const identity = preview ? await verifySwsLabInvoice(bytes) : readSwsLabIdentity(bytes);
+      check(identity.orderNumber === reference.orderNumber,'Die Auftragsnummer stimmt nicht mit der L003-Quellzeile überein.',409);
+      const result = {...identity,digest,size:bytes.length,name:reference.name};
+      return transaction(db,() => {
+        const patientVersion = readPatient(row.patient).version;
+        const current = get('SELECT digest,uploaded FROM sws_lab_files WHERE patient=? AND order_number=?',
+          row.patient,reference.orderNumber);
+        check(!current || current.digest === digest,'Für diesen Fremdlaborauftrag ist bereits eine andere Originaldatei archiviert.',409);
+        check(!get('SELECT 1 FROM sws_lab_files WHERE digest=? AND patient<>?',digest,row.patient),
+          'Diese Originaldatei ist bereits einer anderen Akte zugeordnet.',409);
+        const target = row.id + ':' + line + ':' + digest;
+        if (preview) {
+          const expires = Date.now() + 15 * 60_000;
+          audit(account.id,'sws.lab.preview',target);
+          return {...result,token:expires + '.' + swsLabToken(expires,account,session,row,line,patientVersion,digest)};
+        }
+        const supplied = /^(\d{13})\.([0-9a-f]{64})$/.exec(url.searchParams.get('token') || '');
+        check(supplied && Number(supplied[1]) >= Date.now() && timingSafeEqual(Buffer.from(supplied[2],'hex'),
+          Buffer.from(swsLabToken(Number(supplied[1]),account,session,row,line,patientVersion,digest),'hex')),
+        'Die Datei stimmt nicht mit der gültigen Vorschau überein. Prüfen Sie die Datei erneut.',409);
+        if (current) return {...result,uploaded:current.uploaded};
+        const uploaded = now();
+        run(`INSERT INTO sws_lab_files(patient,order_number,batch,line,filename,xml,digest,uploaded,author)
+          VALUES (?,?,?,?,?,?,?,?,?)`,row.patient,reference.orderNumber,row.id,line,reference.name,bytes,digest,uploaded,account.id);
+        audit(account.id,'sws.lab.import',target,uploaded);
+        return {...result,uploaded};
+      });
+    });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/lab\/(\d+)$/, clinicalRoles, ({res,account,match}) => {
+    const {row,line,reference} = swsLabSource(account,match);
+    const file = get('SELECT xml,digest FROM sws_lab_files WHERE patient=? AND order_number=?',row.patient,reference.orderNumber);
+    check(file,'Die Fremdlabor-Originaldatei ist noch nicht archiviert.',404);
+    check(sha(file.xml) === file.digest,'Die archivierte Fremdlabordatei stimmt nicht mit ihrer Prüfsumme überein.',503);
+    audit(account.id,'sws.lab.download',row.id + ':' + line);
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename*=UTF-8''" +
+      encodeURIComponent(reference.name).replace(/['()*]/g,char => '%' + char.charCodeAt(0).toString(16)),
+      'Cache-Control':'no-store','Content-Length':file.xml.length});
     res.end(file.xml);
   });
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-findings$/, clinicalRoles, ({account,match,url}) => {

@@ -67,6 +67,19 @@ async function validate(xml) {
   } finally { validationCount--; }
 }
 
+function labInvoiceIdentity(root) {
+  const [invoice] = root.children;
+  check(root.children.length === 1 && invoice.name === 'Rechnung','Die Labor-XML-Datei muss eine Rechnung enthalten.',422);
+  const {attrs} = invoice;
+  return {schema:root.attrs.Version,receipt:field(attrs.Laborrechnungsnummer,'Laborrechnungsnummer',50,true),
+    order:field(attrs.Auftragsnummer,'Auftragsnummer',50,true),laboratory:field(attrs.Laborname,'Laborname',200,true),
+    date:day(attrs.Laborlieferdatum?.slice(0,10),'Labordatum')};
+}
+
+export function readLabInvoiceIdentity(bytes) {
+  return labInvoiceIdentity(parse(bytes).root);
+}
+
 export async function readLabInvoice(bytes) {
   const {root,xml} = parse(bytes);
   await validate(xml);
@@ -89,8 +102,8 @@ export async function readLabInvoice(bytes) {
   const net = Number(attrs.Gesamtbetrag_netto), tax = Number(attrs.Mehrwertsteuer_gesamt), gross = Number(attrs.Gesamtbetrag_brutto);
   check(net+tax === gross && groups.reduce((sum,g) => sum+g.net,0) === net && groups.reduce((sum,g) => sum+g.tax,0) === tax,
     'Die Gesamtsummen des Laborbelegs stimmen nicht mit den Steuergruppen überein.',422);
-  return {schema:root.attrs.Version,receipt:field(attrs.Laborrechnungsnummer,'Laborrechnungsnummer',50,true),
-    order:field(attrs.Auftragsnummer,'Auftragsnummer',50,true),laboratory:field(attrs.Laborname,'Laborname',200,true),
+  const {date,...identity} = labInvoiceIdentity(root);
+  return {...identity,
     laboratoryId:field(attrs['Labor-ID'],'Labor-ID',80),manufacturingPlace:attrs.Herstellungsort,region:attrs.Abrechnungsbereich,
-    date:day(attrs.Laborlieferdatum.slice(0,10),'Labordatum'),net,tax,gross,groups,warnings};
+    date,net,tax,gross,groups,warnings};
 }

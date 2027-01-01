@@ -110,6 +110,7 @@ const labels = {
 };
 const additional = {
   swsParEbzFiles:'EBZ-Originaldateien aus dem Altsystem',
+  swsLabFiles:'Fremdlabor-Originaldateien aus dem Altsystem',
   ebz:'EBZ-Testanträge',ebzReplies:'EBZ-Testrückmeldungen',ebzDispatches:'EBZ-Testübergaben',
   ebzTherapyGroups:'EBZ-Testgruppen für Therapieschritte',
   ebzDeliveryReports:'Technische EBZ-Testzustellberichte',ebzHkpExtensions:'EBZ-Testmitteilungen zur HKP-Verlängerung',uptOrigins:'Referenzen zu UPT-Testanträgen',

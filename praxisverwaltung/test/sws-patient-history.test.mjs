@@ -44,9 +44,9 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const app = createApp({origin,demo:true,database});
   await new Promise((resolve,reject) => app.once('error',reject).listen(port,'127.0.0.1',resolve));
   t.after(async () => { await new Promise(resolve => app.close(resolve)); await rm(directory,{force:true,recursive:true}); });
-  async function request(path,{cookie='',body,method=body === undefined ? 'GET' : 'POST',status=200,binary=false}={}) {
+  async function request(path,{cookie='',body,method=body === undefined ? 'GET' : 'POST',status=200,binary=false,headers={}}={}) {
     const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,
-      'content-type':binary ? 'application/octet-stream' : 'application/json'},
+      'content-type':binary ? 'application/octet-stream' : 'application/json',...headers},
       body:body === undefined ? undefined : binary ? body : JSON.stringify(body)});
     const text = await response.text();
     assert.equal(response.status,status,JSON.stringify({path,text}));
@@ -838,4 +838,119 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     corrupted.prepare("UPDATE revisions SET data=json_set(data,'$.events[0].code','Geändert') WHERE record=?").run(result.id);
   } finally { corrupted.close(); }
   await assert.rejects(saveBackup(archive,join(directory,'invalid-copy.sqlite')),/Importnachweis/);
+  const secondFile = bytes(['S000 2','S001 Beispiel^Bert','S002 01011980']);
+  const secondChecked = (await request('migration/sws-patients/preview?name=SWS-KART.001',
+    {cookie:admin,body:secondFile,binary:true})).result;
+  const secondImported = (await request('migration/sws-patients',{cookie:admin,body:{draft:secondChecked.draft,
+    page:secondChecked.page,token:secondChecked.token,confirmed:true,
+    selections:[{line:secondChecked.rows[0].line,insurance:'Privat'}]}})).result;
+  const secondPatient = secondImported.created[0].id;
+  const secondBase = `patients/${secondPatient}/sws-history`;
+  const secondHistory = bytes(['S000 2','S001 Beispiel^Bert','S002 01011980',
+    'L000 2',service(77),supplementLines[0]]);
+  const secondPreview = (await request(secondBase + '/preview?name=SWS-KART.001',
+    {cookie:admin,body:secondHistory,binary:true})).result;
+  const secondBatch = (await request(secondBase,{cookie:admin,body:{draft:secondPreview.id,
+    token:secondPreview.token,confirmed:true}})).result;
+  const labLine = group.supplements[0].line;
+  const secondLabLine = secondPreview.events[0].supplements[0].line;
+  const labPath = `${base}/${groupedBatch.id}/lab/${labLine}`;
+  const secondLabPath = `${secondBase}/${secondBatch.id}/lab/${secondLabLine}`;
+  const labName = 'LAB-77.xml';
+  const labXml = (order='LAB-77',laboratory='Fiktives Labor') => Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>
+<Laborabrechnung xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://invalid.example/untrusted.xsd" Version="4.5">
+  <Rechnung Laborname="${laboratory}" Herstellungsort="D-Berlin" Abrechnungsbereich="BE" Laborlieferdatum="${today}" Laborrechnungsnummer="LAB-123" Auftragsnummer="${order}" Gesamtbetrag_netto="1000" Mehrwertsteuer_gesamt="70" Gesamtbetrag_brutto="1070">
+    <MWST-Gruppe Zwischensumme_netto="1000" Mehrwertsteuersatz="70" Mehrwertsteuerbetrag="70">
+      <Position Art="BEL" Nummer="0010" Beschreibung="Fiktives Modell" Einzelpreis="1000" Menge="1000"/>
+    </MWST-Gruppe>
+  </Rechnung>
+</Laborabrechnung>`);
+  const labBytes = labXml();
+  const namedLab = '?name=' + encodeURIComponent(labName);
+  const confirmedLab = {'X-SWS-Lab-Confirmed':'1'};
+  const missingLab = await fetch(origin + '/api/' + labPath,{headers:{cookie:clinical}});
+  assert.equal(missingLab.status,404);
+  await request(`${labPath}/preview?name=anderer.xml`,{cookie:admin,body:labBytes,binary:true,status:409});
+  await request(labPath + '/preview' + namedLab,{cookie:admin,body:labXml('LAB-78'),binary:true,status:409});
+  const doctypeLab = Buffer.from(labBytes.toString('utf8').replace('<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE Laborabrechnung [<!ENTITY x SYSTEM "file:///does-not-exist">]>'));
+  await request(labPath + '/preview' + namedLab,{cookie:admin,body:doctypeLab,binary:true,status:400});
+  await request(labPath + '/preview' + namedLab,{cookie:admin,body:labBytes,binary:true,
+    headers:{'content-type':'text/plain'},status:415});
+  for (const cookie of [clinical,office,portal]) {
+    await request(labPath + '/preview' + namedLab,{cookie,body:labBytes,binary:true,status:403});
+  }
+  await request(`patients/${otherPatient}/sws-history/${groupedBatch.id}/lab/${labLine}/preview` + namedLab,
+    {cookie:admin,body:labBytes,binary:true,status:404});
+  await request(`${base}/${groupedBatch.id}/lab/99999/preview` + namedLab,{cookie:admin,body:labBytes,binary:true,status:404});
+  const labChecked = (await request(labPath + '/preview' + namedLab,{cookie:admin,body:labBytes,binary:true})).result;
+  assert.equal(labChecked.orderNumber,'LAB-77');
+  assert.equal(labChecked.name,labName);
+  assert.equal(labChecked.digest,createHash('sha256').update(labBytes).digest('hex'));
+  assert.equal(labChecked.size,labBytes.length);
+  assert.equal(labChecked.receipt,'LAB-123');
+  assert.equal(labChecked.laboratory,'Fiktives Labor');
+  assert.equal(labChecked.date,today);
+  assert.equal(labChecked.schema,'4.5');
+  assert.ok(labChecked.token);
+  const labConfirmPath = labPath + namedLab + '&token=' + encodeURIComponent(labChecked.token);
+  await request(labConfirmPath,{cookie:admin,body:labBytes,binary:true,status:400});
+  await request(labPath + namedLab + '&token=invalid',{cookie:admin,body:labBytes,binary:true,headers:confirmedLab,status:409});
+  await request(labConfirmPath,{cookie:admin,body:labXml('LAB-77','Anderes Labor'),binary:true,headers:confirmedLab,status:409});
+  for (const cookie of [clinical,office,portal]) {
+    await request(labConfirmPath,{cookie,body:labBytes,binary:true,headers:confirmedLab,status:403});
+  }
+  const labImported = (await request(labConfirmPath,{cookie:admin,body:labBytes,binary:true,headers:confirmedLab})).result;
+  const labRetried = (await request(labConfirmPath,{cookie:admin,body:labBytes,binary:true,headers:confirmedLab})).result;
+  assert.equal(labRetried.digest,labImported.digest);
+  assert.equal(labImported.digest,labChecked.digest);
+  await request(labPath + '/preview' + namedLab,{cookie:admin,body:labXml('LAB-77','Anderes Labor'),binary:true,status:409});
+  await request(secondLabPath + '/preview' + namedLab,{cookie:admin,body:labBytes,binary:true,status:409});
+  const secondLabBytes = labXml('LAB-77','Anderes Labor');
+  const secondLabChecked = (await request(secondLabPath + '/preview' + namedLab,
+    {cookie:admin,body:secondLabBytes,binary:true})).result;
+  await request(secondLabPath + namedLab + '&token=' + encodeURIComponent(secondLabChecked.token),
+    {cookie:admin,body:secondLabBytes,binary:true,headers:confirmedLab});
+  const withLab = (await request(`${base}/${groupedBatch.id}?line=${labLine}`,{cookie:clinical})).result.events[0];
+  const labRow = withLab.supplements.find(item => item.line === labLine);
+  assert.deepEqual(labRow.labReference,{orderNumber:'LAB-77',name:labName});
+  assert.equal(labRow.labFile.digest,labChecked.digest);
+  assert.equal(labRow.labFile.size,labBytes.length);
+  assert.ok(labRow.labFile.uploaded);
+  for (const [path,original] of [[labPath,labBytes],[secondLabPath,secondLabBytes]]) {
+    const downloaded = await fetch(origin + '/api/' + path,{headers:{cookie:clinical}});
+    assert.equal(downloaded.status,200);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()),original);
+    for (const cookie of [office,portal]) assert.equal((await fetch(origin + '/api/' + path,{headers:{cookie}})).status,403);
+  }
+  const labZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(labZip.status,200);
+  const labFiles = unzipSync(new Uint8Array(await labZip.arrayBuffer()));
+  assert.deepEqual(Buffer.from(labFiles[`SWS-FLAB/${groupedBatch.id}/${labLine}.xml`]),labBytes);
+  const labArchive = JSON.parse(new TextDecoder().decode(labFiles['Akte.json']));
+  assert.ok(labArchive.swsLabFiles.some(item => item.batch === groupedBatch.id && item.line === labLine && item.digest === labChecked.digest));
+  assert.ok(!labArchive.swsLabFiles.some(item => item.batch === secondBatch.id));
+  const labBackupPath = join(directory,'lab-backup.sqlite');
+  await saveBackup(database,labBackupPath);
+  const labBackup = new DatabaseSync(labBackupPath,{readOnly:true});
+  try {
+    assert.equal(labBackup.prepare('SELECT count(*) AS n FROM sws_lab_files').get().n,2);
+    assert.deepEqual(Buffer.from(labBackup.prepare('SELECT xml FROM sws_lab_files WHERE batch=? AND line=?').get(groupedBatch.id,labLine).xml),labBytes);
+  } finally { labBackup.close(); }
+  const labSourceBackupPath = join(directory,'lab-source-damaged.sqlite');
+  await saveBackup(database,labSourceBackupPath);
+  const alteredLabSource = new DatabaseSync(labSourceBackupPath);
+  try {
+    alteredLabSource.exec('DROP TRIGGER sws_lab_file_no_update');
+    alteredLabSource.prepare('UPDATE sws_lab_files SET line=? WHERE batch=? AND line=?').run(labLine + 1,groupedBatch.id,labLine);
+  } finally { alteredLabSource.close(); }
+  await assert.rejects(saveBackup(labSourceBackupPath,join(directory,'invalid-lab-source.sqlite')));
+  const alteredLab = new DatabaseSync(labBackupPath);
+  try {
+    alteredLab.exec('DROP TRIGGER sws_lab_file_no_update');
+    const changed = labXml('LAB-77','Unbefugt geändert');
+    const digest = createHash('sha256').update(changed).digest('hex');
+    alteredLab.prepare('UPDATE sws_lab_files SET xml=?,digest=? WHERE batch=? AND line=?').run(changed,digest,groupedBatch.id,labLine);
+  } finally { alteredLab.close(); }
+  await assert.rejects(saveBackup(labBackupPath,join(directory,'invalid-lab.sqlite')));
 });

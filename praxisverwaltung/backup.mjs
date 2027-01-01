@@ -1,5 +1,6 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsJawRecord,readSwsKfoRecord,readSwsParRecord,readSwsProphylaxisRecord,readSwsProstheticRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsInsuranceRecord,normalizeSwsPatientKey,readSwsJawRecord,readSwsKfoRecord,readSwsParRecord,readSwsProphylaxisRecord,readSwsProstheticRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+  swsInsuranceSessionLimit,swsInsuranceRecordLimit,validateSwsInsuranceRecords,
   swsProphylaxisSessionLimit,swsProphylaxisRecordLimit,validateSwsProphylaxisRecords,
   swsJawPlanLimit,swsJawRecordLimit,validateSwsJawRecords,
   swsKfoPlanLimit,swsKfoRecordLimit,validateSwsKfoRecords,
@@ -15,6 +16,8 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
+import {hkpTransferXmlDigest,verifyEbzHkpTransferArtifact} from './ebz-hkp-transfer.mjs';
+import {readEbzHkpTransferApplication} from './ebz-reply.mjs';
 import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzKfoPaperFollowup,readEbzTestExportHeader,readSwsParEbz,readSwsProstheticEbz,readSwsKfoEbz,readSwsKbrEbz,readSwsKglEbz} from './ebz-reply.mjs';
 import {swsParEbzReference,swsProstheticEbzReference,swsKfoEbzReference,swsKbrEbzReference,swsKglEbzReference} from './sws-par.mjs';
 import {readSwsLabIdentity,swsLabReference} from './sws-labor.mjs';
@@ -118,7 +121,8 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
       if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
         const {archive,expectedArchive} = report;
-        const includesProphylaxis = report.format === 'praxiszimmer.migration.review.v10';
+        const includesInsurance = report.format === 'praxiszimmer.migration.review.v11';
+        const includesProphylaxis = includesInsurance || report.format === 'praxiszimmer.migration.review.v10';
         const includesJawEbz = includesProphylaxis || report.format === 'praxiszimmer.migration.review.v9';
         const includesJaw = includesJawEbz || report.format === 'praxiszimmer.migration.review.v8';
         const includesKfoEbz = includesJaw || report.format === 'praxiszimmer.migration.review.v7';
@@ -132,11 +136,12 @@ function summary(db) {
         const totalKeys = ['batches','services','findings','psi','par','invoiceRows','ebzFiles','linkedReceivables','linkedOpening',
           ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),...(includesZeEbzFiles ? ['zeEbzFiles'] : []),
           ...(includesKfo ? ['kfoPlans','kfoDetails'] : []),...(includesKfoEbz ? ['kfoEbzFiles'] : []),...(includesJaw ? ['kbrPlans','kglPlans'] : []),
-          ...(includesJawEbz ? ['kbrEbzFiles','kglEbzFiles'] : []),...(includesProphylaxis ? ['prophylaxis'] : [])];
+          ...(includesJawEbz ? ['kbrEbzFiles','kglEbzFiles'] : []),...(includesProphylaxis ? ['prophylaxis'] : []),
+          ...(includesInsurance ? ['insurance'] : [])];
         const compareKeys = ['invoiceRows','ebzFiles',...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),
           ...(includesZeEbzFiles ? ['zeEbzFiles'] : []),...(includesKfo ? ['kfoPlans'] : []),...(includesKfoEbz ? ['kfoEbzFiles'] : []),
           ...(includesJaw ? ['kbrPlans','kglPlans'] : []),...(includesJawEbz ? ['kbrEbzFiles','kglEbzFiles'] : []),
-          ...(includesProphylaxis ? ['prophylaxis'] : [])];
+          ...(includesProphylaxis ? ['prophylaxis'] : []),...(includesInsurance ? ['insurance'] : [])];
         assert((includesLabFiles || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
           !Array.isArray(archive) && Object.keys(archive).length === archiveKeys.length &&
           archiveKeys.every(key => Object.hasOwn(archive,key)) && archive.totals && typeof archive.totals === 'object' &&
@@ -187,6 +192,7 @@ function summary(db) {
       const fingerprints = new Set(indexed.map(row => row.fingerprint));
       assert(indexed.length === data.count && indexed.every(row => row.patient === patient),invalid);
       const sourceLines = new Set();
+      const insuranceSessionKeys = new Set();
       const kfoContextLines = new Map();
       let supplementCount = 0;
       let parRecordCount = 0;
@@ -194,6 +200,8 @@ function summary(db) {
       let kfoRecordCount = 0;
       let jawRecordCount = 0;
       let prophylaxisRecordCount = 0;
+      let insuranceRecordCount = 0;
+      let insuranceSource = null;
       let priorDate = '';
       for (const event of data.events) {
         assert(event && Array.isArray(event.fields) && event.fields.every(field => typeof field === 'string') &&
@@ -271,12 +279,40 @@ function summary(db) {
           try { validateSwsProphylaxisRecords(projected.prophylaxisRecords); }
           catch { throw new Error(invalid); }
         } else assert(event.prophylaxisRecords === undefined,invalid);
+        if (projected.recordType === 'V000') {
+          if (!insuranceSource) {
+            assert(tables.has('sws_patient_imports') && data.insuranceSource && typeof data.insuranceSource === 'object' &&
+              !Array.isArray(data.insuranceSource) && typeof data.insuranceSource.billingNumber === 'string' &&
+              /^\d+$/.test(data.insuranceSource.billingNumber) && Array.isArray(data.insuranceSource.patientKeyFormat) &&
+              Number.isSafeInteger(data.stamp) && data.stamp >= 0,invalid);
+            const imported = db.prepare('SELECT source FROM sws_patient_imports WHERE patient=?').get(patient);
+            assert(imported && /^[a-f0-9]{64}$/.test(imported.source),invalid);
+            insuranceSource={...data.insuranceSource,expected:imported.source};
+          }
+          let patientKey;
+          try { patientKey=normalizeSwsPatientKey(projected.fields[0],insuranceSource.patientKeyFormat); }
+          catch { throw new Error(invalid); }
+          const provenance = createHash('sha256').update(JSON.stringify([insuranceSource.billingNumber,data.stamp,patientKey])).digest('hex');
+          assert(provenance === insuranceSource.expected,invalid);
+          assert(Array.isArray(event.insuranceRecords) && event.insuranceRecords.length <= swsInsuranceSessionLimit,invalid);
+          insuranceRecordCount += event.insuranceRecords.length;
+          assert(insuranceRecordCount <= swsInsuranceRecordLimit,invalid);
+          projected.insuranceRecords = event.insuranceRecords.map((extra,index) =>
+            verifySourceRow(extra,event.line + index + 1,sourceLines,data.format,readSwsInsuranceRecord));
+          let session;
+          try { session=validateSwsInsuranceRecords(projected.insuranceRecords); }
+          catch { throw new Error(invalid); }
+          const key = JSON.stringify([patientKey,session.date,session.sequence]);
+          assert(!insuranceSessionKeys.has(key),invalid);
+          insuranceSessionKeys.add(key);
+          projected.date=session.date;
+        } else assert(event.insuranceRecords === undefined,invalid);
         if (event.invoicePlan !== undefined) {
           assert(projected.recordType === 'R001',invalid);
           projected.invoicePlan = verifySourceRow(event.invoicePlan,event.line + 1,sourceLines,data.format,readSwsInvoicePlan);
         }
         assert(event.date >= priorDate && event.recordType === projected.recordType &&
-          Object.entries(projected).every(([key,value]) => ['supplements','parRecords','prostheticRecords','kfoRecords','kfoContext','jawRecords','prophylaxisRecords','invoicePlan'].includes(key) ||
+          Object.entries(projected).every(([key,value]) => ['supplements','parRecords','prostheticRecords','kfoRecords','kfoContext','jawRecords','prophylaxisRecords','insuranceRecords','invoicePlan'].includes(key) ||
             JSON.stringify(event[key]) === JSON.stringify(value)) &&
           bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&
@@ -284,6 +320,7 @@ function summary(db) {
           fingerprints.delete(event.fingerprint),invalid);
         priorDate = event.date;
       }
+      assert(data.insuranceSource === undefined || insuranceSource,invalid);
       assert(fingerprints.size === 0,invalid);
       indexedTotal += indexed.length;
     }
@@ -1247,6 +1284,17 @@ function summary(db) {
       FROM ebz_hkp_transfer_reviews t JOIN ebz_exports e ON e.id=t.original_export
       JOIN ebz_test_replies a ON a.id=t.approval_reply`).iterate()) {
       assert(readEbzHkpParties(row.xml).payerId === row.payer,'Eine Zahnersatz-Kassenwechselprüfung verweist auf ein falsches Kassen-IK.');
+    }
+  }
+  if (tables.has('ebz_hkp_transfer_artifacts')) {
+    for (const {original,original_order_number,data,digest,source_digest,...artifact} of db.prepare(`
+      SELECT e.xml AS original,e.order_number AS original_order_number,t.data,
+        a.order_number AS orderNumber,a.schema_version AS schemaVersion,a.filename,a.xml,a.digest,a.source_digest
+      FROM ebz_hkp_transfer_artifacts a JOIN ebz_hkp_transfer_reviews t ON t.id=a.review
+      JOIN ebz_exports e ON e.id=t.original_export`).iterate()) {
+      assert(hkpTransferXmlDigest(original) === source_digest && hkpTransferXmlDigest(artifact.xml) === digest,
+        'Eine Prüfsumme des ZER-Kassenwechsel-Testantrags oder seines Bezugsantrags stimmt nicht.');
+      verifyEbzHkpTransferArtifact(readEbzHkpTransferApplication(original),{...JSON.parse(data),original_order_number},artifact);
     }
   }
   if (tables.has('ebz_pmb_basis')) {

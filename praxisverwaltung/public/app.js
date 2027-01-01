@@ -21,6 +21,7 @@ import { swsProstheticFields,swsProstheticStatus } from './sws-prosthetic.mjs';
 import { swsKfoFields } from './sws-kfo.mjs';
 import { swsJawFields } from './sws-jaw.mjs';
 import { swsProphylaxisFields,swsProphylaxisSeries } from './sws-prophylaxis.mjs';
+import { swsInsuranceFields,swsInsuranceMethod,swsInsuranceKind,swsInsuranceDeleted } from './sws-insurance.mjs';
 
 const root = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -525,17 +526,18 @@ async function swsHistoryPage(id,patient,selected) {
   const invoiceFilter = selected === 'invoices';
   const kfoFilter = selected === 'kfo';
   const prophylaxisFilter = selected === 'prophylaxis';
+  const insuranceFilter = selected === 'insurance';
   const jawFilter = selected === 'kbr' ? 'KBR' : selected === 'kgl' ? 'KGL' : '';
   const prostheticFilter = selected === 'prosthetic' || Boolean(selected?.startsWith('prosthetic~'));
   let initialPlan = '';
   if (selected?.startsWith('prosthetic~')) {
     try { initialPlan = decodeURIComponent(selected.slice('prosthetic~'.length)); } catch { initialPlan = ''; }
   }
-  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter || invoiceFilter || prostheticFilter || kfoFilter || jawFilter || prophylaxisFilter ? ['',''] : (selected || '').split('~',2);
+  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter || invoiceFilter || prostheticFilter || kfoFilter || jawFilter || prophylaxisFilter || insuranceFilter ? ['',''] : (selected || '').split('~',2);
   const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryCounts(batch) || '–'),esc(swsHistoryPeriod(batch.from,batch.to)),
     '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
   return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selectedBatch) +
-    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-invoice-filter="' + (invoiceFilter ? '1' : '') + '" data-prosthetic-filter="' + (prostheticFilter ? '1' : '') + '" data-kfo-filter="' + (kfoFilter ? '1' : '') + '" data-jaw-filter="' + jawFilter + '" data-prophylaxis-filter="' + (prophylaxisFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
+    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-invoice-filter="' + (invoiceFilter ? '1' : '') + '" data-prosthetic-filter="' + (prostheticFilter ? '1' : '') + '" data-kfo-filter="' + (kfoFilter ? '1' : '') + '" data-jaw-filter="' + jawFilter + '" data-prophylaxis-filter="' + (prophylaxisFilter ? '1' : '') + '" data-insurance-filter="' + (insuranceFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
     panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
       esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
       (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
@@ -543,6 +545,7 @@ async function swsHistoryPage(id,patient,selected) {
       '<div class="panel-copy actions">' + link('Historische Leistungen suchen','patient/' + id + '/sws-history/services','file') +
       link('Historische PSI-Befunde ansehen','patient/' + id + '/sws-history/psi','file') +
       link('Historische Prophylaxebefunde ansehen','patient/' + id + '/sws-history/prophylaxis','file') +
+      link('Historische Versicherungsnachweise ansehen','patient/' + id + '/sws-history/insurance','file') +
       link('Historische PAR-Pläne ansehen','patient/' + id + '/sws-history/par','file') +
       link('Historische Zahnersatzpläne suchen','patient/' + id + '/sws-history/prosthetic','file') +
       link('Historische KFO-Pläne suchen','patient/' + id + '/sws-history/kfo','file') +
@@ -553,6 +556,11 @@ async function swsHistoryPage(id,patient,selected) {
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
     (parFilter ? panel('Historische PAR-Pläne','<div class="panel-copy" data-history-par-result aria-live="polite"></div>') : '') +
+    (insuranceFilter ? panel('Historische Versicherungsnachweise','<div class="panel-copy"><p>Filtern Sie nach dem überlieferten Einlese- oder Eingabedatum.</p>' +
+      '<form data-history-insurance-form>' + grid(input('from','Datum ab','','date') + input('to','Datum bis','','date')) +
+      '<div class="actions"><button class="btn" type="submit">Nachweise suchen</button> ' +
+      '<button class="btn" type="button" data-history-insurance-reset>Filter zurücksetzen</button></div></form>' +
+      '<div data-history-insurance-result aria-live="polite"></div></div>') : '') +
     (prophylaxisFilter ? panel('Historische Prophylaxebefunde','<div class="panel-copy"><p>Filtern Sie nach dem Sitzungsdatum im Altsystem.</p>' +
       '<form data-history-prophylaxis-form>' + grid(input('from','Sitzung ab','','date') + input('to','Sitzung bis','','date')) +
       '<div class="actions"><button class="btn" type="submit">Sitzungen suchen</button> ' +
@@ -606,6 +614,7 @@ function swsHistoryCounts(data) {
   if (data.kbrCount != null) parts.push(data.kbrCount === 1 ? '1 Kieferbruch-Plan' : data.kbrCount + ' Kieferbruch-Pläne');
   if (data.kglCount != null) parts.push(data.kglCount === 1 ? '1 Kiefergelenk-Plan' : data.kglCount + ' Kiefergelenk-Pläne');
   if (data.prophylaxisCount != null) parts.push(data.prophylaxisCount === 1 ? '1 Prophylaxesitzung' : data.prophylaxisCount + ' Prophylaxesitzungen');
+  if (data.insuranceCount != null) parts.push(data.insuranceCount === 1 ? '1 Versicherungsnachweis' : data.insuranceCount + ' Versicherungsnachweise');
   if (data.invoiceCount != null) parts.push(data.invoiceCount === 1 ? '1 Rechnungssatz' : data.invoiceCount + ' Rechnungssätze');
   return parts.join(' · ');
 }
@@ -715,6 +724,30 @@ function swsHistoryEbzEvidence(record,archive,kind) {
     (reference && archive?.editable && !record.ebzFile ? '<form data-history-ebz-original-form data-kind="' + kind + '" data-line="' + esc(record.line) + '">' +
       '<label>Originale EBZ-XML-Datei <input type="file" name="file" accept=".xml,application/xml,text/xml" required></label> ' +
       '<button class="btn" type="submit">Datei prüfen</button><div data-history-ebz-original-preview aria-live="polite"></div></form>' : '');
+}
+function swsHistoryInsuranceEvent(event) {
+  const names = {
+    V001:'Kostenträger',V002:'Kostenträgerkennungen',V003:'VKNR / WoP',V004:'Versichertennummer',V005:'Versichertenstatus',
+    V006:'Statusergänzung',V007:'Titel',V008:'Vorname und Geschlecht',V009:'Namenszusatz',V010:'Familienname',
+    V011:'Geburtsdatum',V012:'Anschrift',V013:'Ländercode',V014:'Postleitzahl',V015:'Ort',V016:'Gültigkeit',
+    V017:'Einlese- oder Eingabedatum',V018:'Einleseuhrzeit oder laufende Nummer',V019:'Interne Kassenidentifikation',
+    V020:'Einlesekennzeichen',V021:'Löschkennzeichen',V022:'Kartenart',V023:'Quartalszugehörigkeit',
+    V024:'Kostenerstattung',V025:'Zuzahlstatus',V026:'Privatkarteninformationen',V027:'Privatkarteninformationen',
+    V028:'Zulassung portables Lesegerät',V029:'Selektivverträge',V030:'Ruhender Leistungsanspruch',
+    V031:'Prüfnachweis',V032:'Aktenzeichen',
+  };
+  const records = (event.insuranceRecords || []).map(record => {
+    const values = record.fields || [];
+    const raw = table(['Feld','Originalwert'],values.map((field,index) => [
+      esc(String(index + 1).padStart(2,'0')),'<span class="long-text">' + esc(field === '' ? '–' : field) + '</span>',
+    ]),'Keine Feldangaben vorhanden.','Originalfelder');
+    return '<details class="qm-review" data-history-entry="' + esc(record.line) + '"><summary>' +
+      esc(record.recordType + ' · ' + (names[record.recordType] || 'Originalsatz') + ' · Zeile ' + record.line) + '</summary>' +
+      detailList(swsInsuranceFields(record.recordType,values)) + '<details><summary>Originalfelder</summary>' + raw + '</details></details>';
+  }).join('');
+  return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' +
+    esc(displayDate(event.date) + ' · Historischer Versicherungsnachweis · Zeile ' + event.line) + '</summary>' +
+    '<p>Die Angaben stammen aus dem historischen SWS-Versicherungsnachweis.</p>' + records + '</details>';
 }
 function swsProphylaxisPoint(point) {
   return (point.teeth.length === 2 ? 'Zahnzwischenraum ' : 'Zahn ') + point.teeth.join(' / ');
@@ -887,6 +920,7 @@ function swsHistoryEvents(events,archive) {
   const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
     '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
+    if (event.recordType === 'V000') return swsHistoryInsuranceEvent(event);
     if (event.recordType === 'I001') return swsHistoryProphylaxisEvent(event);
     if (event.recordType === 'W001' || event.recordType === 'U001') return swsHistoryJawEvent(event,archive);
     if (event.recordType === 'F001' || event.recordType === 'F002') return swsHistoryKfoEvent(event,archive);
@@ -972,6 +1006,8 @@ function setupSwsHistory(screen) {
   const jawResult = screen.querySelector('[data-history-jaw-result]');
   const prophylaxisForm = screen.querySelector('[data-history-prophylaxis-form]');
   const prophylaxisResult = screen.querySelector('[data-history-prophylaxis-result]');
+  const insuranceForm = screen.querySelector('[data-history-insurance-form]');
+  const insuranceResult = screen.querySelector('[data-history-insurance-result]');
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
   let ebzPreview = null;
@@ -983,6 +1019,7 @@ function setupSwsHistory(screen) {
   let kfoFilters = {plan:'',basis:''};
   let jawPlan = '';
   let prophylaxisFilters = {from:'',to:''};
+  let insuranceFilters = {from:'',to:''};
   const showError = message => { error.textContent = message; error.hidden = !message; };
   const setBusy = value => {
     busy = value;
@@ -1133,6 +1170,37 @@ function setupSwsHistory(screen) {
       '<button class="btn" type="button" data-history-prophylaxis-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
       '<button class="btn" type="button" data-history-prophylaxis-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
+  async function loadInsurance(page) {
+    const query = new URLSearchParams({page:String(page)});
+    if (insuranceFilters.from) query.set('from',insuranceFilters.from);
+    if (insuranceFilters.to) query.set('to',insuranceFilters.to);
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-insurance?' + query);
+    if (!screen.isConnected) return;
+    insuranceResult.innerHTML = '<p>' + esc(data.total) + ' historische Versicherungsnachweise aus der Systemwechseldatei.</p>' +
+      table(['Einlese- / Eingabedatum','Kostenträger','Einlesekennzeichen','Löschkennzeichen','Kartenart','Quartal',''],data.entries.map(item => [
+        esc(displayDate(item.date)),esc(item.payer || '–'),esc(swsInsuranceMethod(item.method) || '–'),
+        esc(swsInsuranceDeleted(item.deleted)),esc(swsInsuranceKind(item.kind) || '–'),esc(item.quarter || '–'),
+        link('Nachweis öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
+      ]),'Keine historischen Versicherungsnachweise für diesen Zeitraum vorhanden.','Historische Versicherungsnachweise') +
+      '<nav aria-label="Seiten der historischen Versicherungsnachweise"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
+      '<button class="btn" type="button" data-history-insurance-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-history-insurance-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+  }
+  if (insuranceForm) {
+    insuranceForm.addEventListener('input',() => {
+      insuranceResult.textContent = 'Filter geändert. Wählen Sie „Nachweise suchen“, um die Ergebnisse zu aktualisieren.';
+    });
+    insuranceForm.addEventListener('submit',event => {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      const from = insuranceForm.elements.from.value;
+      const to = insuranceForm.elements.to.value;
+      if (from && to && from > to) return showError('Der Beginn des Zeitraums muss vor dem Ende liegen.');
+      insuranceFilters = {from,to};
+      insuranceResult.replaceChildren();
+      run(() => loadInsurance(1));
+    });
+  }
   if (prophylaxisForm) {
     prophylaxisForm.addEventListener('input',() => {
       prophylaxisResult.textContent = 'Filter geändert. Wählen Sie „Sitzungen suchen“, um die Ergebnisse zu aktualisieren.';
@@ -1275,6 +1343,17 @@ function setupSwsHistory(screen) {
     if (event.target.matches('input[type="file"]') && event.target.closest('[data-history-lab-form]')) clearLabPreview();
   });
   screen.addEventListener('click',event => {
+    const insuranceReset = event.target.closest('[data-history-insurance-reset]');
+    if (insuranceReset) {
+      if (busy) return;
+      insuranceForm.elements.from.value = '';
+      insuranceForm.elements.to.value = '';
+      insuranceFilters = {from:'',to:''};
+      insuranceResult.replaceChildren();
+      return run(() => loadInsurance(1));
+    }
+    const insurancePage = event.target.closest('[data-history-insurance-page]');
+    if (insurancePage) return run(() => loadInsurance(Number(insurancePage.dataset.historyInsurancePage)));
     const prophylaxisReset = event.target.closest('[data-history-prophylaxis-reset]');
     if (prophylaxisReset) {
       if (busy) return;
@@ -1480,6 +1559,7 @@ function setupSwsHistory(screen) {
   else if (screen.dataset.kfoFilter) run(() => loadKfo(1));
   else if (screen.dataset.jawFilter) run(() => loadJaw(1));
   else if (screen.dataset.prophylaxisFilter) run(() => loadProphylaxis(1));
+  else if (screen.dataset.insuranceFilter) run(() => loadInsurance(1));
   else if (screen.dataset.invoiceFilter) run(() => loadInvoices(1));
   else if (screen.dataset.serviceFilter) run(() => loadServices(1));
   else if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1,screen.dataset.selectedLine));
@@ -14286,6 +14366,7 @@ const migrationValues = [
 ];
 const migrationValue = (key,value) => key === 'opening' ? money(value) : String(value);
 const migrationArchiveValues = [
+  ['insurance','Archivierte Versicherungsnachweise'],
   ['prophylaxis','Archivierte Prophylaxesitzungen'],
   ['kbrPlans','Archivierte Kieferbruchpläne'],['kglPlans','Archivierte Kiefergelenkpläne'],
   ['kfoPlans','Archivierte KFO-Pläne'],['kfoDetails','Eigenständige KFO-Patientenzusätze'],
@@ -14637,6 +14718,7 @@ async function migrationReviewPage(from,to,page) {
     '<h3 class="panel-copy">Archivierte Verläufe</h3>' + table(['Übernommen am','Inhalt',''],archive.batches.map(item => [
       esc(timestamp(item.timestamp)),esc(swsHistoryCounts({...item.counts,servicesCount:item.counts.services,
         findingsCount:item.counts.findings,psiCount:item.counts.psi,parCount:item.counts.par,prophylaxisCount:item.counts.prophylaxis,
+        insuranceCount:item.counts.insurance,
         prostheticCount:item.counts.prosthetic,kfoCount:item.counts.kfoPlans,kfoContextCount:item.counts.kfoDetails,
         kbrCount:item.counts.kbrPlans,kglCount:item.counts.kglPlans,invoiceCount:item.counts.invoiceRows})),
       link('Verlauf öffnen','patient/' + item.patient + '/sws-history/' + item.id,'file'),
@@ -14670,6 +14752,7 @@ async function migrationReviewPage(from,to,page) {
         input('archiveProsthetic','Zahnersatzpläne (Z001) laut Altsystem, optional','','number') +
         input('archiveKfoPlans','KFO-Pläne (F002) laut Altsystem, optional','','number') +
         input('archiveProphylaxis','Prophylaxesitzungen (I001) laut Altsystem, optional','','number') +
+        input('archiveInsurance','Versicherungsnachweise (V000) laut Altsystem, optional','','number') +
         input('archiveKbrPlans','Kieferbruchpläne (W001) laut Altsystem, optional','','number') +
         input('archiveKglPlans','Kiefergelenkpläne (U001) laut Altsystem, optional','','number')) : '') +
     area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
@@ -14695,7 +14778,7 @@ function setupMigrationReview(form) {
     ['archiveZeEbzFiles','zeEbzFiles'],['archiveKfoEbzFiles','kfoEbzFiles'],['archiveKbrEbzFiles','kbrEbzFiles'],
     ['archiveKglEbzFiles','kglEbzFiles'],['archiveLabFiles','labFiles'],
     ['archiveProsthetic','prosthetic'],['archiveKfoPlans','kfoPlans'],['archiveKbrPlans','kbrPlans'],['archiveKglPlans','kglPlans'],
-    ['archiveProphylaxis','prophylaxis']];
+    ['archiveProphylaxis','prophylaxis'],['archiveInsurance','insurance']];
   for (const [name] of archiveFields) {
     const field = form.elements[name];
     if (field) { field.min = 0; field.step = 1; }

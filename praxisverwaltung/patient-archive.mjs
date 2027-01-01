@@ -9,6 +9,7 @@ import { swsProstheticFields } from './public/sws-prosthetic.mjs';
 import { swsKfoFields } from './public/sws-kfo.mjs';
 import { swsJawFields } from './public/sws-jaw.mjs';
 import { swsProphylaxisFields } from './public/sws-prophylaxis.mjs';
+import { swsInsuranceFields } from './public/sws-insurance.mjs';
 import { swsInvoiceDetails } from './sws-invoices.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
@@ -783,6 +784,12 @@ function overview(archive,files) {
       'PSI aus Altsystem':data.events.filter(event => event.recordType === 'L006').map(event => ({
         'Befunddatum':event.date,'Originalwerte nach Sextant':event.sextants.map(({id,code}) =>
           id + ' · ' + (code === 'x' ? 'x (zahnlos)' : code || 'Ohne Angabe')),
+      })),
+      'Versicherungsnachweise aus Altsystem':data.events.filter(event => event.recordType === 'V000').map(event => ({
+        'Einlese- oder Eingabedatum':event.date,'Quellzeile des Versicherungsverhältnisses':event.line,
+        'Zugehörige Originalzeilen':event.insuranceRecords.map(({recordType,fields,line}) => ({
+          'Satzart':recordType,'Quellzeile':line,...Object.fromEntries(swsInsuranceFields(recordType,fields)),
+        })),
       })),
       'PAR-Pläne aus Altsystem':data.events.filter(event => event.recordType === 'P001').map(event => ({
         'Quellzeile':event.line,'Planreferenz im Altsystem':event.planReference,'Anlagedatum':event.date,

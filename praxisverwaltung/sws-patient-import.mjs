@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { check } from './domain.mjs';
 
 export const swsSourceLimit = 128 * 1024 * 1024;
+export const swsInsuranceSessionLimit = 250;
+export const swsInsuranceRecordLimit = 2500;
 export const swsProphylaxisSessionLimit = 250;
 export const swsProphylaxisRecordLimit = 2500;
 export const swsJawPlanLimit = 250;
@@ -64,10 +66,15 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002','W001','U001','I001'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001','Z001','F001','F002','W001','U001','I001','V000'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'V000') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    check(fields.length === 1 && fields[0]?.trim(),'Ein Versicherungsnachweis enthält keine eindeutige Patientenidentifikation.');
+    return {recordType,date:'',fields};
+  }
   if (recordType === 'I001') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     const sessionDate = date(fields[0] || '');
@@ -132,6 +139,38 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   check(serviceDate && fields[5],'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
+}
+export function readSwsInsuranceRecord(raw,{encoding,separator,escape}) {
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && /^V0(?:0[1-9]|[12]\d|3[0-2])$/.test(recordType) &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische Versicherungsdatensatz ist ungültig.');
+  return {recordType,fields:swsFields(swsPayload(raw,separator),separator,escape,encoding,false)};
+}
+export function validateSwsInsuranceRecords(records) {
+  check(Array.isArray(records) && records.length <= swsInsuranceSessionLimit,
+    'Ein Versicherungsnachweis darf höchstens 250 Zusatzsätze enthalten.');
+  const seen = new Set();
+  let previous = '', sessionDate = '', sequence = '';
+  for (const record of records) {
+    check(record && /^V0(?:0[1-9]|[12]\d|3[0-2])$/.test(record.recordType) && Array.isArray(record.fields) &&
+      record.recordType >= previous && (!seen.has(record.recordType) || ['V027','V031'].includes(record.recordType)),
+    'Ein Versicherungsnachweis enthält wiederholte oder falsch angeordnete Datensätze.');
+    previous=record.recordType;
+    seen.add(record.recordType);
+    if (record.recordType === 'V017') {
+      sessionDate=date(record.fields[0] || '');
+      check(sessionDate && record.fields.slice(1).every(field => field === ''),'Das Einlesedatum des Versicherungsnachweises ist ungültig.');
+    }
+    if (record.recordType === 'V018') {
+      sequence=record.fields[0] || '';
+      check(/^\d+$/.test(sequence) && record.fields.slice(1).every(field => field === ''),
+        'Die Einlesezeit oder laufende Nummer des Versicherungsnachweises ist ungültig.');
+    }
+  }
+  check(sessionDate && sequence,'Der Versicherungsnachweis benötigt Einlesedatum und Einlesezeit oder laufende Nummer.');
+  return {date:sessionDate,sequence};
 }
 export function readSwsProphylaxisRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
@@ -251,6 +290,14 @@ export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   return {recordType,fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.recordType === 'V000') {
+    const canonicalFields = fields => {
+      const result = fields.slice();
+      while (result.at(-1) === '') result.pop();
+      return result;
+    };
+    return ['V000',canonicalFields(event.fields),event.insuranceRecords.map(({recordType,fields}) => [recordType,canonicalFields(fields)]),occurrence];
+  }
   if (event.recordType === 'I001') {
     const canonicalFields = fields => {
       const result = fields.slice();
@@ -344,12 +391,17 @@ function sourcePatientKey(value,format) {
   check(number >= format.min && number <= format.max,'Eine Patientenkennung liegt außerhalb des Nummernkreises der Datei.');
   return String(number);
 }
+export function normalizeSwsPatientKey(value,formatFields) {
+  check(typeof value === 'string' && Array.isArray(formatFields) && formatFields.every(field => typeof field === 'string'),
+    'Die SWS-Patientenkennung oder der Nummernkreis ist ungültig.');
+  return sourcePatientKey(value.trim(),patientKeyFormat(formatFields));
+}
 
 function createSwsParser(name, billingNumber, historyMatch) {
   check(typeof billingNumber === 'string' && /^\d+$/.test(billingNumber), 'Die Abrechnungsnummer der Praxis fehlt oder ist ungültig.');
   check(historyMatch === undefined || typeof historyMatch === 'function', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
   let separator='^', escape='\\', encoding='', stamp=null, current=null, started=false, ended=false, line=0;
-  let patientCount=0, declaredPatientCount=null, keyFormat=null;
+  let patientCount=0, declaredPatientCount=null, keyFormat=null, keyFormatFields=null;
   let historySelected=false, historyScope=false, matchedSourceId=null;
   let serviceGroup=null, supplementCount=0;
   let parScope=false, parSelected=false, parGroup=null, parRecordCount=0;
@@ -363,6 +415,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let jawScope='', jawSelected=false, jawGroup=null, jawRecordCount=0;
   let jawBreakCount=0, declaredJawBreakCount=null, jawJointCount=0, declaredJawJointCount=null;
   let prophylaxisScope=false, prophylaxisSelected=false, prophylaxisGroup=null, prophylaxisRecordCount=0;
+  let insuranceGroup=null, insuranceRecordCount=0, insuranceCount=0, declaredInsuranceCount=null;
+  const insuranceSessionKeys = new Set();
   let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
@@ -394,6 +448,18 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (prophylaxisGroup) validateSwsProphylaxisRecords(prophylaxisGroup.records);
     prophylaxisScope=false; prophylaxisSelected=false; prophylaxisGroup=null;
   }
+  function finishInsurance() {
+    if (insuranceGroup?.event) {
+      const {date:sessionDate,sequence} = validateSwsInsuranceRecords(insuranceGroup.event.insuranceRecords);
+      const key = JSON.stringify([insuranceGroup.sourceId,sessionDate,sequence]);
+      check(!insuranceSessionKeys.has(key),'Ein Versicherungsnachweis hat denselben Patienten-, Datums- und Einleseschlüssel wie ein anderer Nachweis.');
+      insuranceSessionKeys.add(key);
+      insuranceGroup.event.date=sessionDate;
+      check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.',413);
+      history.push(insuranceGroup.event);
+    }
+    insuranceGroup=null;
+  }
 
   function record(raw) {
     line++;
@@ -414,6 +480,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (historyMatch && (code[0]!=='F' || code==='F000')) finishKfo();
     if (historyMatch && (code[0]!==jawScope || code==='W000' || code==='U000')) finishJaw();
     if (historyMatch && (code[0]!=='I' || code==='I000')) finishProphylaxis();
+    if (historyMatch && (code[0]!=='V' || code==='V000')) finishInsurance();
     if (code[0]!=='L') {
       historySelected=false;
       historyScope=false;
@@ -431,7 +498,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (!['R001','R002'].includes(code)) invoiceGroup=null;
     if (code[0]!=='S' && code[0]!=='X') current=null;
     if (!['L001','L003','L004','L005','L007'].includes(code)) serviceGroup=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (['P','Z','F','W','U','I'].includes(code[0]) || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (['P','Z','F','W','U','I','V'].includes(code[0]) || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -455,12 +522,15 @@ function createSwsParser(name, billingNumber, historyMatch) {
       const f=fields();
       check(/^\d+$/.test(f[0] || '') && f[0]===billingNumber, 'Die Abrechnungsnummer der SWS-Datei stimmt nicht mit der Praxis überein.');
     } else if (code==='X015') {
-      keyFormat = patientKeyFormat(fields());
+      keyFormatFields = fields();
+      keyFormat = patientKeyFormat(keyFormatFields);
     } else if (code==='X006') {
       const f=fields();
       check(/^\d{1,15}$/.test(f[4] || '') && Number.isSafeInteger(Number(f[4])), 'Der Patientenzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
       declaredPatientCount=Number(f[4]);
       if (historyMatch) {
+        check(/^\d{1,15}$/.test(f[5] || '') && Number.isSafeInteger(Number(f[5])), 'Der Versicherungszähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+        declaredInsuranceCount=Number(f[5]);
         check(/^\d{1,15}$/.test(f[6] || ''),'Der Leistungszähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
         declaredServiceCount=Number(f[6]);
         check(/^\d{1,15}$/.test(f[7] || '') && Number.isSafeInteger(Number(f[7])), 'Der Befundzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
@@ -479,6 +549,31 @@ function createSwsParser(name, billingNumber, historyMatch) {
         declaredJawJointCount=Number(f[13]);
       }
       ended=true; current=null;
+    } else if (code==='V000') {
+      check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Versicherungsdaten.');
+      const f=fields();
+      check(f.length===1 && f[0], 'Eine Patientenidentifikation für Versicherungsdaten fehlt oder ist mehrdeutig.');
+      const sourceId=sourcePatientKey(f[0],keyFormat);
+      const matches=historyMatch(stamp,sourceId);
+      check(typeof matches === 'boolean', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
+      insuranceCount++;
+      insuranceGroup={event:null,sourceId};
+      if (matches) {
+        check(matchedSourceId === null || matchedSourceId === sourceId, 'Der Behandlungsverlauf darf nur für eine Patientenidentifikation ausgewählt werden.');
+        matchedSourceId=sourceId;
+        insuranceGroup.event={line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),
+          raw:Buffer.from(raw).toString('base64'),insuranceRecords:[]};
+      }
+    } else if (code[0]==='V') {
+      check(insuranceGroup && /^V0(?:0[1-9]|[12]\d|3[0-2])$/.test(code),
+        'Ein Versicherungsdatensatz steht außerhalb eines Nachweises oder ist unbekannt.');
+      if (insuranceGroup.event) {
+        check(insuranceGroup.event.insuranceRecords.length < swsInsuranceSessionLimit,'Ein Versicherungsnachweis enthält mehr als 250 Zusatzsätze.',413);
+        check(insuranceRecordCount < swsInsuranceRecordLimit,'Der Behandlungsverlauf enthält mehr als 2.500 Versicherungs-Zusatzsätze.',413);
+        insuranceGroup.event.insuranceRecords.push({...readSwsInsuranceRecord(raw,{encoding,separator,escape}),
+          line,raw:Buffer.from(raw).toString('base64')});
+        insuranceRecordCount++;
+      }
     } else if (code==='I000') {
       check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Prophylaxedaten.');
       const f=fields();
@@ -757,9 +852,12 @@ function createSwsParser(name, billingNumber, historyMatch) {
     if (historyMatch) finishKfo();
     if (historyMatch) finishJaw();
     if (historyMatch) finishProphylaxis();
+    if (historyMatch) finishInsurance();
     check(['X000','X003','X004','X005'].every(code => seen.has(code)), 'Erforderliche SWS-Parameter fehlen.');
     check(declaredPatientCount === null || declaredPatientCount === patientCount,
       'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');
+    check(declaredInsuranceCount === null || declaredInsuranceCount === insuranceCount,
+      'Der Versicherungszähler im SWS-Abschlusssatz stimmt nicht mit den Versicherungsnachweisen überein.');
     check(declaredServiceCount === null || declaredServiceCount === serviceCount,
       'Der Leistungszähler im SWS-Abschlusssatz stimmt nicht mit den Leistungssätzen überein.');
     check(declaredFindingCount === null || declaredFindingCount === findingCount,
@@ -785,7 +883,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       }
       delete row._seen;
     }
-    return historyMatch ? {stamp,format:{encoding,separator,escape},exportDate,hasClosingCounts:ended,rows,history} : {stamp,rows};
+    return historyMatch ? {stamp,format:{encoding,separator,escape},exportDate,hasClosingCounts:ended,rows,history,
+      ...(history.some(event => event.recordType === 'V000') ? {insuranceSource:{billingNumber,patientKeyFormat:keyFormatFields}} : {})} : {stamp,rows};
   }
   return {record, finish};
 }

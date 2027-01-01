@@ -7,7 +7,7 @@ import { byExamination,chartFinding,dentalSnapshot,surfaceFindings,surfaceHasRes
 import { reprocessingChecks,reprocessingMethods,reprocessingResults,reprocessingRisks,reprocessingScopes,steamSterilization } from './reprocessing-fields.js';
 import { dicomMaxBytes,dicomSeriesMaxBytes,dicomSeriesMaxFiles,radiographTypes,radiographOrigins,radiographRegions } from './dicom-format.js';
 import { dicomSeriesIssue } from './dicom-series.js';
-import { psiCodes,psiMethod,psiSextants } from './psi-fields.js';
+import { psiBefore,psiCodes,psiMethod,psiPrevious,psiSextants } from './psi-fields.js';
 import { treatmentPlanStates } from './treatment-targets.js';
 import { conversationFields } from './conversation-fields.js';
 import { bemaCodeKey,bemaEditionForDay,bemaEntryForDay,bemaEntrySource,bemaWithdrawal,isFuGroup } from './bema-reference.js';
@@ -290,6 +290,7 @@ async function patientView(id, tab = 'entries', tooth = '') {
         plan:row.data.treatmentPlan,targets:row.data.treatmentTargets}));
     const chart = (teeth.length || treatments.length ? '<div class="panel-copy" data-dental-dates>' + grid(
       input('chartDate','Befundstand zum Stichtag','','date') + input('chartBaseline','Früherer Stichtag zum Vergleich','','date')) +
+      '<p class="dental-selection">Die Stichtage beziehen sich auf das Befunddatum. Berichtigungen werden in der jeweils aktuellen Fassung berücksichtigt; die frühere Fassung finden Sie beim jeweiligen Befund unter „Versionen anzeigen“. Parodontalbefunde und Diagnosen sind nicht Teil des Stichtagsvergleichs.</p>' +
       '<p class="dental-selection" data-dental-date-label role="status">Aktueller Befundstand</p>' +
       '<div data-dental-changes></div></div>' : '') +
       '<dental-chart mixed surfaces data-workspace-tooth="' + esc(id) + '" data-chart-selected="' +
@@ -4301,14 +4302,20 @@ function psiResults(data,previous) {
     return '<section class="qm-review psi-result" id="psi-' + id + '" tabindex="-1"><h3>' + esc(id + ' · ' + sextant.label) + '</h3>' +
       detailList([['PSI-Code',psiCodeLabel(record)],...(record.anomaly ? [['Sternchen','Klinische Auffälligkeit']] : []),
         ...(record.tooth ? [['Untersuchter Index- oder Ersatzzahn',record.tooth]] : []),
-        ...(before ? [['Vorige Erhebung',psiCodeLabel(before)]] : []),['Anmerkung',record.note]]) + '</section>';
+        ...(before ? [['Vorige Erhebung',psiCodeLabel(before)],
+          ...(before.tooth ? [['Vorher untersuchter Zahn',before.tooth]] : []),
+          ...(before.tooth && record.tooth && before.tooth !== record.tooth ?
+            [['Vergleichshinweis','Unterschiedliche Index- oder Ersatzzähne; die Werte sind nicht unmittelbar vergleichbar.']] : [])] : []),
+        ['Anmerkung',record.note]]) + '</section>';
   }).join('') + '</div>';
 }
 async function psiView(row) {
   const [results,information,billing] = await Promise.all([list('psi',row.patient),api('/psi/' + row.id + '/information'),
     api('/psi/' + row.id + '/billing')]);
   const d = row.data;
-  const previous = results.filter(entry => psiDateKey(entry) < psiDateKey(row)).sort((a,b) => psiDateKey(b).localeCompare(psiDateKey(a)))[0];
+  const previous = psiPrevious(results,row);
+  const ambiguousPrevious = !previous && results.some(entry => entry.id !== row.id &&
+    (psiBefore(entry.data,row.data) || (entry.data.date === row.data.date && !psiBefore(row.data,entry.data))));
   const comparison = previous?.data.method === d.method ? previous : null;
   const linked = billing.conflicts.find(position => position.sameSource);
   const actions = state.recovery ? '' : button('Berichtigen','psi-edit:' + row.id,'edit') +
@@ -4322,7 +4329,8 @@ async function psiView(row) {
       ['Fachliche Einordnung und weiteres Vorgehen',d.assessment],['Grund der Berichtigung',d.correction]]) +
       (previous ? '<div class="panel-copy">' + link('Vorige Erhebung vom ' + displayDate(previous.data.date) +
         ' · Fassung ' + previous.version,'record/' + previous.id,'file') +
-        (!comparison ? '<p>Die vorige Erhebung wurde mit einer anderen Untersuchungsmethode dokumentiert.</p>' : '') + '</div>' : ''),
+        (!comparison ? '<p>Die vorige Erhebung wurde mit einer anderen Untersuchungsmethode dokumentiert.</p>' : '') + '</div>' : '') +
+      (ambiguousPrevious ? '<p class="panel-copy">Die zeitlich letzte frühere Erhebung ist nicht eindeutig bestimmbar. Bitte Uhrzeiten in den Befunden prüfen.</p>' : ''),
       button('Versionen anzeigen','history:' + row.id,'clock')) +
     panel('Schriftliche Patienteninformation',table(['Vordruck','PSI-Fassung','Portal',''],information.map(item => [
       esc(item.data.copyLabel),esc(item.data.psiSource.version),esc(item.sharedVersion ? 'Bereitgestellt' : 'Intern'),recordLink(item),

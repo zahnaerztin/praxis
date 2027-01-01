@@ -20,3 +20,16 @@ export function psiMethod(birth,date) {
   const age = Number(date.slice(0,4)) - Number(birth.slice(0,4)) - Number(date.slice(5) < birth.slice(5));
   return age < 18 ? 'Indexzähne' : 'Sextanten';
 }
+
+export function psiBefore(older,newer) {
+  return older.date < newer.date || (older.date === newer.date && Boolean(older.examinationTime) &&
+    Boolean(newer.examinationTime) && older.examinationTime < newer.examinationTime);
+}
+
+export function psiPrevious(rows,current) {
+  const ambiguousSameDay = rows.some(row => row !== current && (!row.id || row.id !== current.id) &&
+    row.data.date === current.data.date && !psiBefore(row.data,current.data) && !psiBefore(current.data,row.data));
+  if (ambiguousSameDay) return null;
+  const eligible = rows.filter(row => psiBefore(row.data,current.data));
+  return eligible.find(candidate => eligible.every(other => other === candidate || psiBefore(other.data,candidate.data))) || null;
+}

@@ -5850,13 +5850,34 @@ function hkpSignedFormPanel(plan,evidence) {
     return ['<strong>Formular ' + esc(data.form) + '</strong><small>Besprochene Fassung ' + esc(data.plan.version) + '</small>' +
         (data.revocation ? status(data.status) + '<small>' + esc(data.revocation.reason) + '</small>' :
           status(current(entry) ? 'Aktuelle Planfassung' : 'Frühere Planfassung')),
-      esc(displayDate(data.date)) + '<small>' + esc(data.signer) + '</small>',
-      data.delivery ? esc(displayDate(data.delivery.date)) + '<small>' + esc(data.delivery.channel) + '</small>' : 'Noch nicht dokumentiert',
+      esc(displayDate(data.date)) + '<small>' + esc(data.signer) + '</small>' +
+        (data.representative ? '<small class="long-text">' + esc(data.representative) + '</small>' : ''),
+      data.delivery ? esc(displayDate(data.delivery.date)) + '<small>' + esc(data.delivery.channel) + '</small>' +
+        '<small class="long-text">' + esc(data.delivery.reference) + '</small>' : 'Noch nicht dokumentiert',
       '<a class="text-link" href="/api/hkp/' + plan.id + '/form-evidence/' + entry.id + '/pdf">Unterschriebenes PDF</a>' +
         (!state.recovery && current(entry) && !data.delivery ? button('Übergabe dokumentieren',action + 'handoff','check','quiet') : '') +
         (!state.recovery && data.status === 'Dokumentiert' ? button('Zuordnung aufheben',action + 'void','close','quiet') : '')];
   }),'Für diese Planung ist noch kein unterschriebenes Formular in der Akte zugeordnet.','Unterschriebene HKP-Formulare');
   return panel('Unterschriebene Patienteninformation',rows,create);
+}
+function hkpAttachmentSelect(name,label,files) {
+  return select(name,label,[['','Bitte auswählen'],...files.map(file => [file.id,
+    [file.data.title,file.data.filename,timestamp(file.created)].filter(Boolean).join(' · ')])],'') +
+    '<div class="wide" data-hkp-file-preview hidden><p data-hkp-file-description aria-live="polite"></p>' +
+    '<a class="text-link" data-hkp-file-link target="_blank" rel="noopener noreferrer">Ausgewähltes PDF prüfen (neues Tab)</a></div>';
+}
+function setupHkpAttachmentSelect(form,name,files) {
+  const control = form.elements[name];
+  const preview = form.querySelector('[data-hkp-file-preview]');
+  const sync = () => {
+    const file = files.find(item => item.id === control.value);
+    preview.hidden = !file;
+    if (!file) return;
+    preview.querySelector('[data-hkp-file-description]').textContent = [file.data.title,file.data.filename,timestamp(file.created)].filter(Boolean).join(' · ');
+    preview.querySelector('[data-hkp-file-link]').href = '/api/attachments/' + encodeURIComponent(file.id);
+  };
+  control.addEventListener('change',sync);
+  sync();
 }
 async function hkpSignedForm(id) {
   const plan = await api('/records/' + id);
@@ -5870,7 +5891,7 @@ async function hkpSignedForm(id) {
   }
   modal(title,'<p>Wählen Sie das unterschriebene Originalformular zur besprochenen Fassung ' +
     esc(plan.data.hkp.decision?.discussedVersion || '') + '.</p>' + grid(
-      select('attachment','Unterschriebenes PDF aus der Akte',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
+      hkpAttachmentSelect('attachment','Unterschriebenes PDF aus der Akte',files) +
       input('date','Datum der Unterschrift',state.today,'date',true) +
       select('signer','Unterzeichnende Person',['Versicherte Person','Vertretung']) +
       '<div data-hkp-representative>' + input('representative','Name und Vertretungsgrund','','text',true) + '</div>') +
@@ -5882,6 +5903,7 @@ async function hkpSignedForm(id) {
     await render();
   });
   const form = dialog.querySelector('form');
+  setupHkpAttachmentSelect(form,'attachment',files);
   form.elements.attachment.required = form.elements.confirmed.required = true;
   const representative = form.querySelector('[data-hkp-representative]');
   const sync = () => setFormGroup(representative,form.elements.signer.value === 'Vertretung');
@@ -7437,7 +7459,7 @@ async function hkpContinuationForm(id) {
   const files = await list('attachment',plan.patient);
   modal('Folge-HKP nach Teilabrechnung',
     '<p>Teilrechnung ' + esc(context.invoice.number) + '. Die externe Teilabrechnung muss bereits erfolgt und nachgewiesen sein. Danach erstellen Sie einen neuen HKP zur erneuten Kassenbewilligung.</p>' + grid(
-      select('evidence','PDF-Nachweis der externen Teilabrechnung',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
+      hkpAttachmentSelect('evidence','PDF-Nachweis der externen Teilabrechnung',files) +
       input('externalDate','Datum der externen Teilabrechnung',state.today,'date',true) +
       area('externalReference','Referenz und fachlicher Abgleich der externen Teilabrechnung','')) +
     boolField('confirmed','Die externe Teilabrechnung und der Nachweis sind für diese Teilrechnung geprüft.'),
@@ -7448,6 +7470,7 @@ async function hkpContinuationForm(id) {
         externalKind:context.invoice.mode === 'direct' ? 'Krankenkasse' : 'KZV'});
     });
   dialog.querySelector('form').elements.confirmed.required = true;
+  setupHkpAttachmentSelect(dialog.querySelector('form'),'evidence',files);
 }
 
 async function hkpForm(id,patient,continuation = null) {

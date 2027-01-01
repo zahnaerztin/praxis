@@ -16,7 +16,7 @@ import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
-import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
+import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { buildEbzTestPmb } from './ebz-pmb.mjs';
@@ -9279,12 +9279,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(billingCase.patient === row.patient,'Der KFO-Behandlungsplan gehört zu einer anderen Akte.',409);
     return {row,billingCase};
   }
-  function kfoTestReview(plan,billingCase,patient,practice) {
+  function kfoTestReview(plan,billingCase,patient,practice,origin = null) {
     const {first,last,birth,street,city,insurance,payer,member} = patient.details;
     const values = {
       patient:{first,last,birth,street,city},
-      payer:{name:billingCase.data.payer || payer,member:billingCase.data.member || member,ik:billingCase.data.ik},
+      payer:{name:billingCase.data.payer || payer,member:billingCase.data.member || member,ik:origin?.parties.payerId || billingCase.data.ik},
       practice:{street:practice.street,city:practice.city,email:practice.email},
+      ...(origin ? {originalParties:{billingNumber:origin.parties.provider.Abrechnungsnummer,
+        dentistNumber:origin.parties.provider.Zahnarztnummer,replacementNumber:origin.parties.insured.Ersatznummer || ''}} : {}),
     };
     const key = sha(JSON.stringify([plan.id,plan.version,billingCase.id,billingCase.version,insurance,values]));
     return {...values,key};
@@ -9299,16 +9301,69 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(plannedStart < birthday.toISOString().slice(0,10),
       'Der Beginn der KFO-Regelbehandlung muss vor dem 18. Geburtstag liegen.',422);
   }
-  function kfoPlanData(input,billingCase) {
+  function kfoApprovedOrigin(billingCase,id) {
+    const original = get(`SELECT e.id,e.plan,e.plan_version,e.order_number,e.xml,v.data
+      FROM ebz_exports e JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
+      JOIN records r ON r.id=e.plan WHERE e.id=? AND e.message_type='KFO' AND r.kind='kfoplan'
+      AND r.patient=? AND json_extract(v.data,'$.caseId')=? AND json_type(v.data,'$.followup') IS NULL`,
+      id,billingCase.patient,billingCase.id);
+    if (!original || !['Genehmigt','Genehmigung geändert'].includes(latestTestAnswer(id)?.outcome)) return null;
+    const approval = get(`SELECT id,message FROM ebz_test_replies WHERE export=? AND kind='ANW'
+      AND json_extract(message,'$.code')='10' AND json_extract(message,'$.outcome')='Genehmigt'
+      ORDER BY json_extract(message,'$.date') DESC,json_extract(message,'$.time') DESC,rowid DESC LIMIT 1`,id);
+    if (!approval) return null;
+    const parties = readEbzKfoParties(original.xml);
+    if (billingCase.data.ik && billingCase.data.ik !== parties.payerId) return null;
+    const decision = JSON.parse(approval.message);
+    return {id:original.id,planId:original.plan,sourceVersion:original.plan_version,orderNumber:original.order_number,
+      approvedOn:decision.decided,fromQuarter:decision.kfoApproval?.fromQuarter,decisionId:approval.id,data:JSON.parse(original.data),parties};
+  }
+  function requireKfoOrigin(billingCase,followup) {
+    check(followup && typeof followup.originalId === 'string','Wählen Sie einen genehmigten KFO-Erstantrag.',422);
+    const origin = kfoApprovedOrigin(billingCase,followup.originalId);
+    check(origin && origin.decisionId === followup.decisionId,
+      'Die ausgewählte Testgenehmigung ist für diesen KFO-Folgeantrag nicht mehr wirksam.',409);
+    return origin;
+  }
+  function kfoFollowupTiming(patient,date,plannedStart,originalStart,origin,kind) {
+    kfoRegularEligibility(patient,origin.data.date,originalStart);
+    check(originalStart >= origin.approvedOn && date >= originalStart && date <= localDay() &&
+      plannedStart >= date && plannedStart > originalStart,
+      'Der tatsächliche Beginn muss am oder nach dem Bewilligungsdatum und vor dem geplanten Folgeabschnitt liegen.',422);
+    check(!origin.fromQuarter || quarterOf(originalStart).replace('-Q','-') >= origin.fromQuarter,
+      'Der tatsächliche Beginn liegt vor dem bewilligten Anspruchsquartal.',422);
+    if (kind === 'extension') {
+      const quarterIndex = value => Number(value.slice(0,4)) * 4 + Number(quarterOf(value).at(-1));
+      check(quarterIndex(plannedStart) - quarterIndex(originalStart) >= 16,
+        'Eine reguläre KFO-Verlängerung beginnt frühestens nach 16 Behandlungsquartalen.',422);
+    }
+  }
+  function kfoPlanData(input,billingCase,previous = null) {
     const date = day(input.date,'Datum des KFO-Befunds');
     const plannedStart = day(input.plannedStart,'Geplanter Behandlungsbeginn');
-    kfoRegularEligibility(readPatient(billingCase.patient),date,plannedStart);
-    return {title:field(input.title,'Bezeichnung des KFO-Behandlungsplans',200,true),caseId:billingCase.id,
-      date,plannedStart,kigEvidence:field(input.kigEvidence,'Messwert oder Befundnachweis für die KIG-Einstufung',1500,true),
-      clinical:prepareKfoPlan(input.clinical)};
+    const patient = readPatient(billingCase.patient);
+    const base = {title:field(input.title,'Bezeichnung des KFO-Behandlungsplans',200,true),caseId:billingCase.id,date,plannedStart};
+    const followup = input.followup;
+    if (previous) check((previous.followup?.originalId || '') === (followup?.originalId || '') &&
+      (previous.followup?.kind || '') === (followup?.kind || ''),'Der Antragsbezug dieser Planung ist festgelegt.',409);
+    if (!followup) {
+      kfoRegularEligibility(patient,date,plannedStart);
+      return {...base,kigEvidence:field(input.kigEvidence,'Messwert oder Befundnachweis für die KIG-Einstufung',1500,true),
+        clinical:prepareKfoPlan(input.clinical)};
+    }
+    const kind = one(followup.kind,['therapyChange','extension'],'KFO-Folgeantragsart');
+    const origin = requireKfoOrigin(billingCase,followup);
+    const originalStart = day(followup.originalStart,'Tatsächlicher Beginn der ursprünglichen Behandlung');
+    kfoFollowupTiming(patient,date,plannedStart,originalStart,origin,kind);
+    const {kig,lowerKig,kigConfirmed} = origin.data.clinical;
+    return {...base,kigEvidence:origin.data.kigEvidence,clinical:prepareKfoPlan({...input.clinical,kig,lowerKig,kigConfirmed},{kind}),
+      followup:{kind,originalStart,reason:field(followup.reason,'Fachliche Begründung des Folgeantrags',600,true),
+        originalId:origin.id,originalOrderNumber:origin.orderNumber,originalPlanId:origin.planId,originalVersion:origin.sourceVersion,
+        approvedOn:origin.approvedOn,decisionId:origin.decisionId}};
   }
-  function kfoTestState(billingCase,excludedId = '') {
-    const entries = all(kfoPlanRows,billingCase).flatMap(plan => ebzCaseTestHistory(plan.id,'KFO',excludedId));
+  function kfoTestState(billingCase,excludedId = '',originalId = null) {
+    const entries = all(kfoPlanRows + " AND json_extract(data,'$.followup.originalId') IS ?",billingCase,originalId)
+      .flatMap(plan => ebzCaseTestHistory(plan.id,'KFO',excludedId));
     const failed = entries.filter(entry => entry.answer?.outcome === 'Abgelehnt' || (!entry.answer && entry.technical_rejection));
     const blocked = entries.some(entry => (entry.answer && entry.answer.outcome !== 'Abgelehnt') ||
       (!entry.answer && entry.dispatch && !entry.technical_rejection));
@@ -9333,16 +9388,23 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const applications = all(ebzSummary + " WHERE e.plan=? AND e.message_type='KFO' ORDER BY e.rowid DESC",plan.id)
       .map(entry => ({...entry,response:latestTestAnswer(entry.id)}));
     audit(account.id,'kfo.plan.read',plan.id);
-    const initialBlocked = kfoTestState(billingCase.id).blocked;
-    const testReview = initialBlocked ? null : kfoTestReview(plan,billingCase,readPatient(plan.patient),profile());
-    return {plan,applications,initialBlocked,testReview};
+    const followup = plan.data.followup;
+    const origin = followup ? kfoApprovedOrigin(billingCase,followup.originalId) : null;
+    const initialBlocked = kfoTestState(billingCase.id,'',followup?.originalId ?? null).blocked ||
+      Boolean(followup && origin?.decisionId !== followup.decisionId);
+    const testReview = initialBlocked ? null : kfoTestReview(plan,billingCase,readPatient(plan.patient),profile(),origin);
+    const candidate = !followup && applications.find(entry => ['Genehmigt','Genehmigung geändert'].includes(entry.response?.outcome));
+    const basis = candidate && !kfoTestState(billingCase.id,'',candidate.id).blocked ? kfoApprovedOrigin(billingCase,candidate.id) : null;
+    const followupEligible = basis ? {id:basis.id,orderNumber:basis.orderNumber,approvedOn:basis.approvedOn,
+      decisionId:basis.decisionId,sourceVersion:basis.sourceVersion} : null;
+    return {plan,applications,initialBlocked,testReview,followupEligible};
   });
   route('PUT', /^\/api\/kfo\/plans\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     return transaction(db,() => {
       const {row,billingCase} = kfoPlanAccess(account,match[1]);
       check(row.version === input.version,'Der KFO-Behandlungsplan wurde zwischenzeitlich geändert.',409);
-      return saveRecord('kfoplan',row.patient,kfoPlanData(input,billingCase),account.id,row);
+      return saveRecord('kfoplan',row.patient,kfoPlanData(input,billingCase,row.data),account.id,row);
     });
   });
   route('POST', /^\/api\/ebz\/kfo\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
@@ -9352,18 +9414,30 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(source.version === input.version,'Der KFO-Behandlungsplan wurde zwischenzeitlich geändert.',409);
       const patient = readPatient(source.patient);
       const practice = profile();
-      const review = kfoTestReview(source,billingCase,patient,practice);
+      const {followup,date,plannedStart} = source.data;
+      const origin = followup ? requireKfoOrigin(billingCase,followup) : null;
+      const review = kfoTestReview(source,billingCase,patient,practice,origin);
       check(input.reviewKey === review.key,
         'Die Testdaten wurden noch nicht geprüft oder zwischenzeitlich geändert. Öffnen Sie die Datenübersicht erneut.',409);
       check(!review.payer.ik || review.payer.ik === input.payerId,'Das Haupt-IK stimmt nicht mit dem KFO-Abrechnungsfall überein.',422);
       const issue = day(input.issueDate,'Ausstellungsdatum des KFO-Testantrags');
-      kfoRegularEligibility(patient,source.data.date,source.data.plannedStart);
-      check(issue >= source.data.date && issue <= source.data.plannedStart,
+      if (origin) {
+        kfoFollowupTiming(patient,date,plannedStart,followup.originalStart,origin,followup.kind);
+        const {provider,insured} = origin.parties;
+        check(input.billingNumber === provider.Abrechnungsnummer && input.dentistNumber === provider.Zahnarztnummer,
+          'Abrechnungs- und Zahnarztnummer müssen dem genehmigten KFO-Erstantrag entsprechen.',422);
+        check(insured.Ersatznummer ? input.replacementNumber === insured.Ersatznummer :
+          !input.replacementNumber && review.payer.member === insured.Krankenversichertennummer,
+          'Die Versichertenkennung muss dem genehmigten KFO-Erstantrag entsprechen.',422);
+      } else {
+        kfoRegularEligibility(patient,date,plannedStart);
+      }
+      check(issue >= date && issue <= plannedStart,
         'Stellen Sie den KFO-Testantrag zwischen Befunddatum und geplantem Behandlungsbeginn aus.',422);
       const details = {...patient.details,payer:review.payer.name,member:review.payer.member};
       const artifact = buildEbzTestKfo({source,patient:{...patient,details},practice,input});
-      check(artifact.submissionDate <= source.data.plannedStart,'Der simulierte KFO-Erstantrag liegt nach dem geplanten Behandlungsbeginn.',422);
-      const {blocked,failed,retryDate} = kfoTestState(billingCase.id);
+      check(artifact.submissionDate <= plannedStart,'Der simulierte KFO-Testantrag liegt nach dem geplanten Behandlungsbeginn.',422);
+      const {blocked,failed,retryDate} = kfoTestState(billingCase.id,'',followup?.originalId ?? null);
       const content = xml => xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')
         .replace(/<kfo:Antragsnummer>[^<]+<\/kfo:Antragsnummer>/,'');
       const existing = all(`SELECT id,order_number,schema_version,xml FROM ebz_exports
@@ -10287,11 +10361,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const current = ebzCaseTestHistory(row.id,'KFO').find(entry => entry.id === request.id);
         check(!current.answer && !current.dispatch && !current.technical_rejection,
           'Diese KFO-Testdatei wurde bereits übergeben oder beantwortet. Erstellen Sie bei Bedarf eine neue Testdatei.',409);
-        const {blocked,retryDate} = kfoTestState(billingCase.id,request.id);
-        check(!blocked,'Für diesen Abrechnungsfall ist bereits eine andere KFO-Testübergabe oder Rückmeldung dokumentiert.',409);
         const snapshot = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',row.id,request.plan_version));
+        const followup = snapshot.data.followup;
+        const {blocked,retryDate} = kfoTestState(billingCase.id,request.id,followup?.originalId ?? null);
+        check(!blocked,'Für diesen KFO-Vorgang ist bereits eine andere Testübergabe oder Rückmeldung dokumentiert.',409);
+        if (followup) requireKfoOrigin(billingCase,followup);
         check(date <= snapshot.data.plannedStart && date >= retryDate,
-          'Die Testübergabe liegt außerhalb des zulässigen Zeitraums für diesen KFO-Erstantrag.',422);
+          'Die Testübergabe liegt außerhalb des zulässigen Zeitraums für diesen KFO-Testantrag.',422);
         const header = readEbzTestExportHeader(request.xml);
         check(!billingCase.data.ik || billingCase.data.ik === header.payerId,
           'Das Haupt-IK der Testdatei stimmt nicht mehr mit dem KFO-Abrechnungsfall überein.',409);
@@ -10436,6 +10512,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const {request,dispatch} = resolveEbzTestReply(message);
       check(!withdrawnTherapyExport(request.id),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       const originalHeader = readEbzTestExportHeader(request.xml);
+      if (message.type === 'ANW' && originalHeader.type === 'KFO' && message.code === '10') {
+        const followup = get(`SELECT json_extract(v.data,'$.followup.originalId') AS original
+          FROM ebz_exports e JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version WHERE e.id=?`,request.id);
+        if (followup?.original) {
+          const handedOff = get(`SELECT simulated_date FROM ebz_test_dispatches WHERE export=? AND revoked_at IS NULL
+            ORDER BY simulated_date DESC,rowid DESC LIMIT 1`,request.id);
+          check(handedOff && message.date >= handedOff.simulated_date && message.decided >= handedOff.simulated_date,
+            'Für die Antwort auf den KFO-Folgeantrag fehlt eine zeitlich passende Testübergabe.',422);
+        }
+      }
       if (message.type === 'ANW' && originalHeader.type === 'KFO' && ['22','23','25','26'].includes(message.code)) {
         const previous = get(`SELECT message FROM ebz_test_replies WHERE export=? AND kind='ANW'
           AND (json_extract(message,'$.date')<? OR (json_extract(message,'$.date')=? AND json_extract(message,'$.time')<=?))

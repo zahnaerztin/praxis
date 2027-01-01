@@ -267,6 +267,13 @@ export function readEbzHkpParties(xml) {
   return readEbzApplicationParties(root,header);
 }
 
+export function readEbzKfoParties(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  check(header.type === 'KFO','Wählen Sie als Bezug einen KFO-Testantrag.');
+  return readEbzApplicationParties(root,header);
+}
+
 export function readEbzParApplication(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);

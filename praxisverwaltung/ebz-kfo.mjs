@@ -120,12 +120,14 @@ function otherDetails(value) {
   check(Object.keys(value).every(key => keys.includes(key)),'Die sonstigen KFO-Angaben enthalten einen unbekannten Bereich.');
   return Object.fromEntries(Object.entries(value).map(([key,text]) => [key,ebzValue(text,'Sonstige KFO-Angabe',600)]));
 }
-export function prepareKfoPlan(input) {
+export function prepareKfoPlan(input,{kind='initial'} = {}) {
   check(input && typeof input === 'object','Der KFO-Behandlungsplan fehlt.');
-  const kig = one(input.kig,kigCodes,'KIG-Einstufung');
-  const lowerKig = one(input.lowerKig,['00','E3','E4'],'KIG E3/E4 im Unterkiefer');
-  check(lowerKig === '00' || Number(lowerKig[1]) <= Number(kig[1]),'Die höchste KIG-Einstufung darf nicht niedriger als der Unterkieferbefund sein.');
-  check(input.kigConfirmed === true,'Bestätigen Sie die anhand des klinischen Befundes ermittelte KIG-Einstufung.');
+  one(kind,['initial','therapyChange','extension'],'Art des KFO-Plans');
+  const kig = kind === 'initial' || input.kig ? one(input.kig,kigCodes,'KIG-Einstufung') : '';
+  const lowerKig = one(input.lowerKig ?? (kind === 'initial' ? undefined : '00'),['00','E3','E4'],'KIG E3/E4 im Unterkiefer');
+  check(!kig || lowerKig === '00' || Number(lowerKig[1]) <= Number(kig[1]),'Die höchste KIG-Einstufung darf nicht niedriger als der Unterkieferbefund sein.');
+  check(kind !== 'initial' && !kig && lowerKig === '00' || input.kigConfirmed === true,
+    'Bestätigen Sie die anhand des klinischen Befundes ermittelte KIG-Einstufung.');
   const toothFindings = toothDetails(input.toothFindings ?? []);
   const biteFindings = biteDetails(input.biteFindings ?? [],kfoBiteDiagnosis,'Bisslage-Diagnose');
   const biteTherapy = biteDetails(input.biteTherapy ?? [],kfoBiteTherapy,'Bisslage-Therapie');
@@ -135,7 +137,7 @@ export function prepareKfoPlan(input) {
   const diagnosisLower = selection(input.diagnosisLower,diagnosisCodes,'Diagnose Unterkiefer');
   const therapyUpper = selection(input.therapyUpper,therapyCodes,'Therapie Oberkiefer');
   const therapyLower = selection(input.therapyLower,therapyCodes,'Therapie Unterkiefer');
-  check(anamnesis.length || otherFindings.anamnesis || toothFindings.some(row => row.group === 'anamnesis'),'Wählen Sie mindestens eine Anamneseangabe.');
+  check(kind !== 'initial' || anamnesis.length || otherFindings.anamnesis || toothFindings.some(row => row.group === 'anamnesis'),'Wählen Sie mindestens eine Anamneseangabe.');
   check(diagnosisUpper.length || diagnosisLower.length || otherFindings.diagnosisUpper || otherFindings.diagnosisLower || biteFindings.length || toothFindings.some(row => row.group.startsWith('diagnosis')),
     'Wählen Sie mindestens eine Diagnose.');
   check(therapyUpper.length || therapyLower.length || otherFindings.therapyUpper || otherFindings.therapyLower || biteTherapy.length || toothFindings.some(row => row.group.startsWith('therapy')),
@@ -148,14 +150,15 @@ export function prepareKfoPlan(input) {
   const lower120 = score120(input.lower120);
   check(upper119 || lower119 || lower120,'Erfassen Sie mindestens eine Bewertung für BEMA 119 oder 120.');
   const services = plannedServices(input.services ?? []);
+  check(kind === 'initial' || !services.some(row => row.code === '5'),'BEMA 5 ist bei Therapieänderung und Verlängerung nicht vorgesehen.');
   check(!services.some(row => ['126a','127a'].includes(row.code)) || devices.includes('17') || devices.includes('18'),
     'BEMA 126a und 127a sind in dieser Testunterstützung nur für einen ausdrücklich ausgewählten Frontzahnretainer vorgesehen.');
-  const quarters = integer(input.quarters,'Behandlungsdauer in Quartalen',1,99);
+  const quarters = integer(input.quarters,'Behandlungsdauer in Quartalen',1,kind === 'extension' ? 12 : 99);
   const totalCents = integer(input.totalCents,'Gesamtkosten in Cent',1,9999999);
   const laborCents = input.laborCents === '' || input.laborCents === null || input.laborCents === undefined ? null :
     integer(input.laborCents,'Material- und Laborkosten in Cent',1,9999999);
   check(laborCents === null || laborCents <= totalCents,'Material- und Laborkosten dürfen die Gesamtkosten nicht übersteigen.');
-  return {kig,lowerKig,kigConfirmed:true,anamnesis,diagnosisUpper,diagnosisLower,therapyUpper,therapyLower,toothFindings,biteFindings,biteTherapy,otherFindings,
+  return {kig,lowerKig,kigConfirmed:input.kigConfirmed === true,anamnesis,diagnosisUpper,diagnosisLower,therapyUpper,therapyLower,toothFindings,biteFindings,biteTherapy,otherFindings,
     devices,upper119,lower119,lower120,services,quarters,totalCents,laborCents};
 }
 function findingGroup(clinical,key,name,item,field) {
@@ -199,19 +202,34 @@ function assessment120(entries) {
 const money = cents => (cents/100).toFixed(2).replace('.',',');
 export function buildEbzTestKfo({source,patient,practice,input,now}) {
   check(source?.kind === 'kfoplan' && source.data?.clinical,'Wählen Sie einen KFO-Behandlungsplan.');
-  const c = prepareKfoPlan(source.data.clinical);
+  const followup = source.data.followup || null;
+  const kind = followup ? one(followup.kind,['therapyChange','extension'],'Art des KFO-Folgeantrags') : 'initial';
+  const c = prepareKfoPlan(source.data.clinical,{kind});
   const issued = day(input.issueDate,'Ausstellungsdatum des KFO-Testplans');
   const start = day(source.data.plannedStart,'Geplanter Behandlungsbeginn');
   const birth = day(patient?.details?.birth,'Geburtsdatum');
   check(issued >= day(source.data.date,'Datum des KFO-Behandlungsplans') && start >= birth,'Die Daten des KFO-Plans sind ungültig.');
+  let originalNumber = '',originalStart = '';
+  if (followup) {
+    originalNumber = ebzValue(followup.originalOrderNumber,'Ursprüngliche KFO-Antragsnummer',30);
+    check(/^(?:0\d{12}|(?:21|26)\d{11})KF[A-Za-z0-9]{15}$/.test(originalNumber) &&
+      originalNumber.startsWith(input.billingNumber),'Die ursprüngliche KFO-Antragsnummer passt nicht zur Praxis.');
+    originalStart = day(followup.originalStart,'Ursprünglicher Behandlungsbeginn');
+    check(originalStart <= start && originalStart >= birth,'Der ursprüngliche Behandlungsbeginn passt nicht zum Folgeantrag.');
+  }
   const eighteenth = String(Number(birth.slice(0,4))+18) + birth.slice(4);
-  check(start < eighteenth,'Diese Testunterstützung setzt einen Behandlungsbeginn vor dem 18. Geburtstag voraus.');
+  check((originalStart || start) < eighteenth,'Diese Testunterstützung setzt einen Behandlungsbeginn vor dem 18. Geburtstag voraus.');
+  const quarter = value => value.slice(0,4) + '-' + Math.ceil(Number(value.slice(5,7))/3);
   return buildTestApplication({type:'KFO',issued,patient,practice,input,now,render:(orderNumber,newSchema) => [
     tag('kfo','Verarbeitungskennzeichen','10'),tag('kfo','Antragsnummer',orderNumber),tag('kfo','Ausstellungsdatum',ebzDate(issued)),
-    tag('kfo','Art_des_Behandlungsplans','03'),block('kfo','KFOA',[
-      tag('kfoa','Krankenkassenwechsel_Behandlerwechsel','0'),...(newSchema ? [tag('kfoa','Kennzeichen_Behandlungsart','0')] : []),
-      tag('kfoa','KIG',c.kig),
-      ...(newSchema || (c.lowerKig !== '00' && c.lowerKig !== c.kig) ? [tag('kfoa','KIG_E3_E4',c.lowerKig)] : []),
+    tag('kfo','Art_des_Behandlungsplans',kind === 'initial' ? '03' : kind === 'therapyChange' ? '04' : '05'),block('kfo','KFOA',[
+      tag('kfoa','Krankenkassenwechsel_Behandlerwechsel','0'),
+      ...(originalNumber ? [tag('kfoa','Antragsnummer_urspruenglicher_Behandlungsplan',originalNumber)] : []),
+      ...(newSchema ? [tag('kfoa','Kennzeichen_Behandlungsart','0')] : []),
+      ...(kind === 'extension' ? [block('kfoa','Verlaengerung',[tag('kfoa','Behandlungsbeginn',quarter(originalStart)),
+        tag('kfoa','Beginn_Verlaengerung',quarter(start)),tag('kfoa','Voraussichtliche_Dauer',c.quarters)])] : []),
+      ...(kind === 'initial' ? [tag('kfoa','KIG',c.kig),
+        ...(newSchema || (c.lowerKig !== '00' && c.lowerKig !== c.kig) ? [tag('kfoa','KIG_E3_E4',c.lowerKig)] : [])] : []),
       findingGroup(c,'anamnesis','Angaben_zur_Anamnese','Anamnese','Anamnesekennzeichen'),
       block('kfoa','Angaben_zur_Diagnose',[
         findingGroup(c,'diagnosisUpper','Oberkiefer','Diagnose','Diagnosekennzeichen'),
@@ -232,7 +250,7 @@ export function buildEbzTestKfo({source,patient,practice,input,now}) {
         ...c.services.map(row => block('kfoa','Leistung_BEMA',[tag('kfoa','Gebuehrennummer_BEMA',row.code),tag('kfoa','Anzahl',row.count)])),
         block('kfoa','Massnahmen',[assessment('OK_119',c.upper119),assessment('UK_119',c.lower119),assessment120(c.lower120)]),
       ]),
-      tag('kfoa','Behandlungsdauer',c.quarters),...(c.laborCents ? [tag('kfoa','Material_und_Laborkosten',money(c.laborCents))] : []),
+      ...(kind !== 'extension' ? [tag('kfoa','Behandlungsdauer',c.quarters)] : []),...(c.laborCents ? [tag('kfoa','Material_und_Laborkosten',money(c.laborCents))] : []),
       tag('kfoa','Gesamtkosten',money(c.totalCents)),
     ]),
   ]});

@@ -134,3 +134,36 @@ test('KFO other findings alone form complete groups and validate in both schemas
   assert.throws(() => prepareKfoPlan({...clinical,otherFindings:{unknown:'Text'}}),/unbekannten Bereich/);
   assert.throws(() => prepareKfoPlan({...clinical,otherFindings:null}),/sonstigen KFO-Angaben/);
 });
+
+test('KFO therapy changes and extensions are new applications with a reference, for both schemas',async t => {
+  const root=process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const dir=root ? await mkdtemp(join(tmpdir(),'ebz-kfo-followup-')) : null;
+  if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
+  const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  const originalOrderNumber='0300000012501KF000000000000001';
+  const member={details:{...patient.details,birth:'2008-01-05'}};
+  for (const [kind,type] of [['therapyChange','04'],['extension','05']]) {
+    for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
+      const followup={kind,originalOrderNumber,originalStart:'2025-02-01',reason:'Fiktiver Grund'};
+      const clinicalFollow={...clinical,kig:'',lowerKig:'00',kigConfirmed:false,anamnesis:[],quarters:kind === 'extension' ? 4 : 15};
+      const next={...source,data:{...source.data,plannedStart:'2026-12-15',followup,clinical:clinicalFollow}};
+      const output=buildEbzTestKfo({source:next,patient:member,practice,input:{...input,submissionDate}});
+      assert.equal(output.schema,schema);
+      assert.match(output.xml,/<kfo:Verarbeitungskennzeichen>10<\/kfo:Verarbeitungskennzeichen>/);
+      assert.ok(output.xml.includes(`<kfo:Art_des_Behandlungsplans>${type}</kfo:Art_des_Behandlungsplans>`));
+      assert.ok(output.xml.includes(`<kfoa:Antragsnummer_urspruenglicher_Behandlungsplan>${originalOrderNumber}</kfoa:Antragsnummer_urspruenglicher_Behandlungsplan>`));
+      assert.equal(output.xml.includes('<kfoa:KIG>'),false);
+      assert.equal(output.xml.includes('<kfoa:KIG_E3_E4>'),false);
+      assert.equal(output.xml.includes('<kfoa:Angaben_zur_Anamnese>'),false);
+      assert.equal(output.xml.includes('<kfoa:Behandlungsdauer>'),kind !== 'extension');
+      if (kind === 'extension') assert.match(output.xml,/<kfoa:Behandlungsbeginn>2025-1<\/kfoa:Behandlungsbeginn><kfoa:Beginn_Verlaengerung>2026-4<\/kfoa:Beginn_Verlaengerung><kfoa:Voraussichtliche_Dauer>4<\/kfoa:Voraussichtliche_Dauer>/);
+      if (dir) {
+        const file=join(dir,kind+'-'+schema+'.xml'); await writeFile(file,output.xml);
+        const result=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
+        assert.ifError(result.error); assert.equal(result.status,0,result.stderr+result.stdout);
+      }
+    }
+  }
+  assert.throws(() => prepareKfoPlan({...clinical,services:[{code:'5',count:1}]},{kind:'therapyChange'}),/BEMA 5/);
+  assert.throws(() => prepareKfoPlan({...clinical,quarters:13},{kind:'extension'}),/Behandlungsdauer/);
+});

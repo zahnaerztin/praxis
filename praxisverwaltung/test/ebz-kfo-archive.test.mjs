@@ -27,3 +27,25 @@ test('the offline KFO archive explains coded findings, assessment and costs in e
   assert.match(text,/Gnathische Mittellinienverschiebung rechts.*1,5 mm/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });
+
+test('KFO follow-up points to the exact earlier plan revision and preserves the historical approval',() => {
+  const timestamp='2031-02-01T10:00:00Z';
+  const original={title:'Erstantrag',date:'2027-01-01',plannedStart:'2027-01-02',clinical:{}};
+  const followup={kind:'extension',originalPlanId:'original',originalVersion:1,originalOrderNumber:'0300000012701KF000000000000001',
+    originalStart:'2027-01-02',approvedOn:'2027-01-03',reason:'Fiktive Begründung <ärztlich>',decisionId:'historical-decision'};
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'original',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data:original},
+      {version:2,timestamp,author:'Praxis',data:{...original,title:'Später überarbeitet'}}]},
+    {id:'next',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data:{...original,title:'Verlängerung',followup}}]},
+  ]};
+  const [html,json]=archiveDocuments(archive,[]);
+  const text=html.bytes.toString();
+  assert.match(text,/<a href="#eintrag-original-fassung-1">Erstantrag · Fassung 1<\/a>/);
+  assert.match(text,/<dt>Art des Folgeantrags<\/dt><dd>Verlängerung<\/dd>/);
+  assert.match(text,/0300000012701KF000000000000001/);
+  assert.match(text,/02\.01\.2027/);
+  assert.match(text,/<dt>Datum der zugrunde liegenden Testbewilligung<\/dt><dd>03\.01\.2027<\/dd>/);
+  assert.match(text,/<dt>Referenz der Testbewilligung<\/dt><dd>historical-decision<\/dd>/);
+  assert.match(text,/Fiktive Begründung &lt;ärztlich&gt;/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});

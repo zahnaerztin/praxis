@@ -189,7 +189,7 @@ function valueHtml(value, format = '', key = '') {
 
 const versionAnchor = (record,version) => 'eintrag-' + record + '-fassung-' + version;
 
-function kfoPlanFields(data) {
+function kfoPlanFields(data,revisionReference) {
   const clinical = data.clinical || {};
   const euro = new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'});
   const amount = cents => Number.isInteger(cents) ? euro.format(cents / 100) : '';
@@ -207,7 +207,7 @@ function kfoPlanFields(data) {
     ...(text ? {'Erläuterung':text} : {}),
     ...(unilateral ? {'Einseitige Bissabweichung':true} : {}),
   }));
-  return valueHtml({
+  const fields = valueHtml({
     'Befunddatum':displayDay(data.date),
     'Geplanter Behandlungsbeginn':displayDay(data.plannedStart),
     'Kieferorthopädische Indikationsgruppe':clinical.kig || '',
@@ -243,6 +243,17 @@ function kfoPlanFields(data) {
     'Gesamtkosten':amount(clinical.totalCents),
     'Material- und Laborkosten':amount(clinical.laborCents),
   });
+  const followup = data.followup;
+  if (!followup) return fields;
+  return valueHtml({
+    'Art des Folgeantrags':followup.kind === 'therapyChange' ? 'Therapieänderung' : followup.kind === 'extension' ? 'Verlängerung' : followup.kind,
+    'Ursprüngliche Antragsnummer':followup.originalOrderNumber,
+    'Tatsächlicher Beginn der ursprünglichen Behandlung':displayDay(followup.originalStart),
+    'Datum der zugrunde liegenden Testbewilligung':displayDay(followup.approvedOn),
+    'Referenz der Testbewilligung':followup.decisionId,
+    'Interne Begründung':followup.reason,
+  }) + '<dl><dt>Ursprünglicher KFO-Plan</dt><dd>' + revisionReference(followup.originalPlanId,followup.originalVersion,
+    'Erstantrag · Fassung ' + followup.originalVersion) + '</dd></dl>' + fields;
 }
 
 function overview(archive,files) {
@@ -378,7 +389,7 @@ function overview(archive,files) {
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
-    ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',kfoPlanFields],
+    ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],
     ['swshistory',data => valueHtml({
       'Leistungen aus Altsystem':data.events.filter(event => !event.recordType).map(event => {
         const detail = swsServiceDetails(event.code,event.fields);

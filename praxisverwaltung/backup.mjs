@@ -316,6 +316,38 @@ function summary(db) {
         OR coalesce(json_extract(v.data,'$.kigEvidence'),'')=''))
         OR (r.kind='kfoplan' AND e.message_type IS NOT 'KFO') LIMIT 1`).get();
     assert(!invalid,'Ein EBZ-KFO-Testantrag hat einen widersprüchlichen Fall- oder Befundbezug.');
+    if (tables.has('ebz_test_replies')) {
+      const invalidFollowup = db.prepare(`SELECT r.id FROM records r JOIN revisions v ON v.record=r.id
+        LEFT JOIN ebz_exports o ON o.id=json_extract(v.data,'$.followup.originalId')
+        LEFT JOIN records original ON original.id=o.plan
+        LEFT JOIN revisions ov ON ov.record=o.plan AND ov.version=o.plan_version
+        LEFT JOIN ebz_test_replies approval ON approval.id=json_extract(v.data,'$.followup.decisionId')
+        WHERE r.kind='kfoplan' AND json_type(v.data,'$.followup') IS NOT NULL AND (
+          json_type(v.data,'$.followup') IS NOT 'object'
+          OR json_extract(v.data,'$.followup.kind') NOT IN ('therapyChange','extension')
+          OR json_extract(v.data,'$.followup.kind') IS NULL
+          OR json_type(v.data,'$.followup.reason') IS NOT 'text'
+          OR length(trim(json_extract(v.data,'$.followup.reason'))) NOT BETWEEN 1 AND 600
+          OR json_type(v.data,'$.followup.originalStart') IS NOT 'text'
+          OR length(json_extract(v.data,'$.followup.originalStart'))<>10
+          OR o.id IS NULL OR o.message_type IS NOT 'KFO'
+          OR original.kind IS NOT 'kfoplan' OR original.patient IS NOT r.patient
+          OR o.plan IS NOT json_extract(v.data,'$.followup.originalPlanId')
+          OR o.plan_version IS NOT json_extract(v.data,'$.followup.originalVersion')
+          OR o.order_number IS NOT json_extract(v.data,'$.followup.originalOrderNumber')
+          OR ov.data IS NULL OR json_type(ov.data,'$.followup') IS NOT NULL
+          OR json_extract(ov.data,'$.caseId') IS NOT json_extract(v.data,'$.caseId')
+          OR approval.id IS NULL OR approval.export IS NOT o.id OR approval.kind IS NOT 'ANW'
+          OR json_extract(approval.message,'$.code') IS NOT '10'
+          OR json_extract(approval.message,'$.outcome') IS NOT 'Genehmigt'
+          OR json_extract(approval.message,'$.orderNumber') IS NOT o.order_number
+          OR json_extract(approval.message,'$.decided') IS NOT json_extract(v.data,'$.followup.approvedOn')
+          OR json_extract(approval.message,'$.decided') IS NULL
+          OR json_extract(v.data,'$.followup.originalStart') < json_extract(approval.message,'$.decided')
+          OR json_extract(v.data,'$.followup.originalStart') > json_extract(v.data,'$.plannedStart')
+        ) LIMIT 1`).get();
+      assert(!invalidFollowup,'Ein EBZ-KFO-Folgeantrag hat einen widersprüchlichen historischen Bewilligungs- oder Erstantragsbezug.');
+    }
   }
   if (tables.has('ebz_hkp_amendments')) {
     const invalid = db.prepare(`SELECT h.amendment FROM ebz_hkp_amendments h

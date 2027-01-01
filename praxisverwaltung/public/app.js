@@ -8516,7 +8516,9 @@ function renderKfoPlan(d) {
   const c = d.clinical || {};
   const assessment120 = kfo120Assessment(c.lower120);
   const assessment = score => score ? Object.entries(score).map(([key,value]) => key + ': ' + value + ' Punkte').join(' · ') : 'Nicht bewertet';
-  return detailList([['Befunddatum',displayDate(d.date)],['Geplanter Behandlungsbeginn',displayDate(d.plannedStart)],
+  return detailList([...(d.followup ? [['Folgeantrag',d.followup.kind === 'extension' ? 'Verlängerung' : 'Therapieänderung'],
+    ['Genehmigter Erstantrag',d.followup.originalOrderNumber],['Tatsächlicher ursprünglicher Beginn',displayDate(d.followup.originalStart)],['Begründung',d.followup.reason]] : []),
+    ['Befunddatum',displayDate(d.date)],[d.followup ? 'Geplanter Beginn des Folgeabschnitts' : 'Geplanter Behandlungsbeginn',displayDate(d.plannedStart)],
     ['KIG',c.kig],['Unterkiefer-Engstand',c.lowerKig === '00' ? 'Kein E3/E4' : c.lowerKig],['Messwert / Befundnachweis',d.kigEvidence],['Anamnese',kfoLabels(c.anamnesis,kfoAnamnesis)],
     ['Diagnose Oberkiefer',kfoLabels(c.diagnosisUpper,kfoDiagnosis)],['Diagnose Unterkiefer',kfoLabels(c.diagnosisLower,kfoDiagnosis)],
     ['Therapie Oberkiefer',kfoLabels(c.therapyUpper,kfoTherapy)],['Therapie Unterkiefer',kfoLabels(c.therapyLower,kfoTherapy)],
@@ -8533,20 +8535,35 @@ function renderKfoPlan(d) {
     ['Voraussichtliche Quartale',c.quarters],['Gesamtkosten',money(c.totalCents)],['Material- und Laborkosten',c.laborCents == null ? 'Keine Angabe' : money(c.laborCents)]]);
 }
 async function kfoPlanView(id) {
-  const {plan,applications,initialBlocked} = await api('/kfo/plans/' + id);
+  const {plan,applications,initialBlocked,followupEligible} = await api('/kfo/plans/' + id);
   const d = plan.data;
   return '<a class="text-link back" href="#gkvcase/' + esc(d.caseId) + '">‹ KFO-Kassenfall</a>' +
     pageHead(d.title,'KFO-Behandlungsplan · Fassung ' + plan.version,
       clinical() && !state.recovery ? button('Plan bearbeiten','kfo-plan-edit:' + id,'edit') +
-        (!initialBlocked ? button('KFO-Testantrag erstellen','ebz-kfo:' + id,'file','primary') : '') : '') +
+        (!initialBlocked ? button(d.followup ? 'KFO-Folgeantrag als Test erstellen' : 'KFO-Testantrag erstellen','ebz-kfo:' + id,'file','primary') : '') +
+        (followupEligible ? button('Therapieänderung planen','kfo-followup:' + id + ':therapyChange','plus') +
+          button('Verlängerung planen','kfo-followup:' + id + ':extension','plus') : '') : '') +
     '<p class="panel-copy">Aus dieser Planfassung kann ein lokaler, unsignierter EBZ-Testantrag mit ausschließlich fiktiven Daten erstellt werden. Er wird nicht übermittelt.</p>' +
-    (initialBlocked ? '<p class="panel-copy">Nach Testübergabe oder Rückmeldung ist ein weiterer Erstantrag gesperrt. Eine Änderung benötigt einen eigenen Ablauf.</p>' : '') +
+    (initialBlocked ? '<p class="panel-copy">Nach Testübergabe oder Rückmeldung ist ein weiterer Testantrag für diesen Plan gesperrt.</p>' : '') +
+    (d.followup ? panel('Bezug zum genehmigten KFO-Erstantrag',detailList([
+      ['Art',d.followup.kind === 'extension' ? 'Verlängerung' : 'Therapieänderung'],['Antragsnummer',d.followup.originalOrderNumber],
+      ['Genehmigt am',displayDate(d.followup.approvedOn)],['Beginn der ursprünglichen Behandlung',displayDate(d.followup.originalStart)],['Begründung',d.followup.reason]]) +
+      '<p class="panel-copy">' + link('Genehmigten Erstantrag öffnen','ebz/' + d.followup.originalId,'file') + '</p>') : '') +
     panel('Behandlungsplanung',renderKfoPlan(d),button('Planfassungen ansehen','history:' + id,'clock')) +
     ebzApplications(applications,plan.version,'Planfassung','KFO-Testanträge');
 }
-async function kfoPlanForm(caseId,id = '') {
+async function kfoPlanForm(caseId,id = '',followupKind = '') {
   const detail = id ? await api('/kfo/plans/' + id) : null;
-  const plan = detail?.plan, d = plan?.data || {}, c = d.clinical || {};
+  const eligible = followupKind ? detail?.followupEligible : null;
+  if (followupKind && (!eligible || !['therapyChange','extension'].includes(followupKind))) throw new Error('Der genehmigte Erstantrag steht nicht mehr für einen Folgeplan zur Verfügung.');
+  const previous = eligible ? await api('/ebz/' + eligible.id) : null;
+  if (eligible && (!previous?.snapshot?.data || previous.snapshot.version !== eligible.sourceVersion)) throw new Error('Die genehmigte Planfassung konnte nicht geladen werden.');
+  const plan = followupKind ? null : detail?.plan;
+  const d = followupKind ? {...previous.snapshot.data,title:followupKind === 'extension' ? 'KFO-Verlängerungsplan' : 'KFO-Therapieänderungsplan',
+    date:state.today,plannedStart:state.today,clinical:{...previous.snapshot.data.clinical,services:[],quarters:'',totalCents:null,laborCents:null}} : plan?.data || {};
+  const followup = followupKind ? {kind:followupKind,originalId:eligible.id,decisionId:eligible.decisionId,
+    originalOrderNumber:eligible.orderNumber,approvedOn:eligible.approvedOn} : d.followup;
+  const c = d.clinical || {};
   const kase = await api('/records/' + (caseId || d.caseId));
   const checks = (name,label,options,selected = []) => '<fieldset class="plan-part"><legend>' + esc(label) + '</legend>' +
     options.map(([key,text]) => boolField(name,key + ' · ' + text,selected.includes(key)).replace('name="' + name + '"','name="' + name + '" value="' + esc(key) + '"')).join('') + '</fieldset>';
@@ -8583,15 +8600,24 @@ async function kfoPlanForm(caseId,id = '') {
         select('lower120' + (i+1),(i+1) + '. ' + label,[['','Bitte auswählen'],...points.map(([n,text]) => [String(n),n + ' Punkte · ' + text])],String(c.lower120?.[i+1] || ''))).join('') +
       select('lower120extra3','Weitere Verschiebungsrichtung bei Kriterium 3',[['','Keine'],['2','2 Punkte · lateral'],['3','3 Punkte · distal']],String(c.lower120?.extra3 || ''),false)) +
     '<p class="panel-copy" data-kfo-120-summary aria-live="polite"></p></fieldset>';
-  modal(id ? 'KFO-Plan bearbeiten' : 'KFO-Plan anlegen',
+  modal(followup ? (followup.kind === 'extension' ? 'KFO-Verlängerungsplan' : 'KFO-Therapieänderungsplan') : id ? 'KFO-Plan bearbeiten' : 'KFO-Plan anlegen',
     '<p>Begrenzter Testumfang: Regelbehandlung mit den unten aufgeführten Schlüsseln. Frühbehandlung und weitere Sonderfälle werden hier noch nicht abgebildet.</p>' +
-    '<p>Der geplante Behandlungsbeginn ist kein bereits gebuchter Beginn. Für diesen Regelfall muss er vor dem 18. Geburtstag und am oder nach dem Ausstellungsdatum liegen.</p>' +
+    (followup ? '<p>Bezug: genehmigter Testantrag ' + esc(followup.originalOrderNumber) + ' vom ' + esc(displayDate(followup.approvedOn)) +
+      '. Prüfen und aktualisieren Sie die übernommenen klinischen Angaben. Erfassen Sie alle künftig geplanten Leistungen, die Dauer und Kosten neu; BEMA 5 ist für den Folgeantrag nicht vorgesehen.</p>' +
+      '<p>Der tatsächliche ursprüngliche Behandlungsbeginn muss am oder nach der Genehmigung liegen. Der neue Befund darf nicht vor diesem Beginn liegen; der geplante Folgeabschnitt beginnt danach und frühestens am Befunddatum.' +
+      (followup.kind === 'extension' ? ' Eine Verlängerung beginnt frühestens nach 16 Behandlungsquartalen und umfasst höchstens 12 Quartale.' : '') + '</p>' :
+      '<p>Der geplante Behandlungsbeginn ist kein bereits gebuchter Beginn. Für diesen Regelfall muss er vor dem 18. Geburtstag und am oder nach dem Ausstellungsdatum liegen.</p>') +
     grid(input('title','Titel',d.title || 'KFO-Behandlungsplan','text',true) + input('date','Befunddatum',d.date || state.today,'date',true) +
-      input('plannedStart','Geplanter Behandlungsbeginn',d.plannedStart || state.today,'date',true) +
-      select('kig','KIG-Einstufung',[['','Bitte auswählen'],...kfoKig.map(code => [code,code + ' · ' + kfoKigLabels[code[0]]])],c.kig) +
+      input('plannedStart',followup ? 'Geplanter Beginn des Folgeabschnitts' : 'Geplanter Behandlungsbeginn',d.plannedStart || state.today,'date',true) +
+      (followup ? input('originalStart','Tatsächlicher Beginn der ursprünglichen Behandlung',followup.originalStart || '','date',true) +
+        area('followupReason','Interne Begründung des Folgeantrags',followup.reason || '') : '') +
+      (followup ? '' : select('kig','KIG-Einstufung',[['','Bitte auswählen'],...kfoKig.map(code => [code,code + ' · ' + kfoKigLabels[code[0]]])],c.kig) +
       select('lowerKig','Engstand im Unterkiefer',[['','Bitte auswählen'],['00','Kein E3/E4'],['E3','E3'],['E4','E4']],c.lowerKig) +
-      area('kigEvidence','Messwert und Befundnachweis zur KIG-Einstufung',d.kigEvidence || '')) +
-    boolField('kigConfirmed','Die KIG-Einstufung wurde anhand des dokumentierten Befunds geprüft.',c.kigConfirmed) +
+      area('kigEvidence','Messwert und Befundnachweis zur KIG-Einstufung',d.kigEvidence || ''))) +
+    (followup ? '<p>Die interne Begründung wird nicht in die EBZ-Datei aufgenommen. Eine zu übertragende Erläuterung zur Diagnose können Sie unten unter „Sonstige Angaben“ erfassen.</p><section class="plan-part"><h3>Übernommene KIG-Grundlage</h3>' + detailList([['KIG',c.kig],['Unterkiefer',c.lowerKig],['Nachweis',d.kigEvidence]]) +
+      '<input type="hidden" name="kig" value="' + esc(c.kig) + '"><input type="hidden" name="lowerKig" value="' + esc(c.lowerKig) + '">' +
+      '<input type="hidden" name="kigEvidence" value="' + esc(d.kigEvidence) + '"></section>' :
+      boolField('kigConfirmed','Die KIG-Einstufung wurde anhand des dokumentierten Befunds geprüft.',c.kigConfirmed)) +
     checks('anamnesis','Anamnese',kfoAnamnesis,c.anamnesis) + checks('diagnosisUpper','Diagnose Oberkiefer',kfoDiagnosis,c.diagnosisUpper) +
     checks('diagnosisLower','Diagnose Unterkiefer',kfoDiagnosis,c.diagnosisLower) + checks('therapyUpper','Therapie Oberkiefer',kfoTherapy,c.therapyUpper) +
     checks('therapyLower','Therapie Unterkiefer',kfoTherapy,c.therapyLower) + checks('devices','Geräte',kfoDevices.filter(([code]) => !['17','18'].includes(code)),c.devices) +
@@ -8609,7 +8635,7 @@ async function kfoPlanForm(caseId,id = '') {
     scores('upper119','BEMA 119 Oberkiefer',c.upper119) + scores('lower119','BEMA 119 Unterkiefer',c.lower119) +
     score120 +
     '<fieldset class="plan-part"><legend>Zusätzliche diagnostische BEMA-Leistungen</legend><p>Nicht geplante Leistungen leer lassen. Modellanalyse 117: je Modellpaar nach BEMA 7a, auch bei bereits dokumentierter Modellherstellung. Weitere Leistungen und Ausnahmesituationen werden hier noch nicht abgebildet.</p>' +
-      grid(kfoServices.filter(([code]) => !['126a','127a'].includes(code)).map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</fieldset>' +
+      grid(kfoServices.filter(([code]) => !['126a','127a'].includes(code) && (!followup || code !== '5')).map(([code,label]) => input('service-' + code,code + ' · ' + label,(c.services || []).find(item => item.code === code)?.count || '','number')).join('')) + '</fieldset>' +
     '<details class="plan-part"' + (Object.values(c.otherFindings || {}).some(Boolean) ? ' open' : '') + '><summary>Sonstige Angaben ergänzen</summary>' +
       '<p>Nur ausfüllen, wenn die verfügbaren Schlüssel den Befund oder die Planung nicht passend beschreiben. Pro Bereich ist eine Erläuterung ohne Zeilenumbruch möglich.</p>' +
       grid(kfoOtherFields.map(([key,label]) => area('other-' + key,'Sonstiges · ' + label,c.otherFindings?.[key] || '',false)).join('')) + '</details>' +
@@ -8626,7 +8652,7 @@ async function kfoPlanForm(caseId,id = '') {
           form.elements.lower120extra3.value === form.elements.lower1203.value) {
         throw new Error('Die weitere Verschiebungsrichtung bei BEMA 120 muss sich von der ersten Richtung unterscheiden.');
       }
-      const services = kfoServices.flatMap(([code]) => form.elements['service-' + code].value ?
+      const services = kfoServices.flatMap(([code]) => form.elements['service-' + code]?.value ?
         [{code,count:Number(form.elements['service-' + code].value)}] : []);
       const devices = [...picked('devices'),...(values.retainer ? [values.retainer] : [])],retainerE3 = devices.includes('17'),retainerE4 = devices.includes('18');
       if (retainerE3 && values.lowerKig !== 'E3' || retainerE4 && values.lowerKig !== 'E4') {
@@ -8680,7 +8706,7 @@ async function kfoPlanForm(caseId,id = '') {
         if (codes.has(code) && !opposite && !biteFindings.find(item => item.code === code).unilateral)
           throw new Error('Bestätigen Sie beim Regelbiss die einseitige Abweichung oder erfassen Sie den Distal- oder Mesialbiss der Gegenseite.');
       }
-      const clinical = {kig:values.kig,lowerKig:values.lowerKig,kigConfirmed:form.elements.kigConfirmed.checked,anamnesis:picked('anamnesis'),diagnosisUpper:picked('diagnosisUpper'),
+      const clinical = {kig:values.kig,lowerKig:values.lowerKig,kigConfirmed:followup ? true : form.elements.kigConfirmed.checked,anamnesis:picked('anamnesis'),diagnosisUpper:picked('diagnosisUpper'),
         diagnosisLower:picked('diagnosisLower'),therapyUpper:picked('therapyUpper'),therapyLower:picked('therapyLower'),devices,
         upper119:score('upper119'),lower119:score('lower119'),lower120:form.elements.lower120Enabled.checked ? {
           ...Object.fromEntries([1,2,3,4].map(i => [i,Number(form.elements['lower120' + i].value)])),
@@ -8689,15 +8715,18 @@ async function kfoPlanForm(caseId,id = '') {
         otherFindings:Object.fromEntries(kfoOtherFields.map(([key]) => [key,form.elements['other-' + key].value.trim()]).filter(([,value]) => value)),
         quarters:Number(values.quarters),totalCents:Math.round(Number(values.total)*100),
         laborCents:values.labor ? Math.round(Number(values.labor)*100) : null};
-      const payload = {title:values.title,date:values.date,plannedStart:values.plannedStart,kigEvidence:values.kigEvidence,clinical};
-      const saved = id ? await api('/kfo/plans/' + id,'PUT',{...payload,version:plan.version}) :
+      const payload = {title:values.title,date:values.date,plannedStart:values.plannedStart,kigEvidence:values.kigEvidence,clinical,
+        ...(followup ? {followup:{kind:followup.kind,originalId:followup.originalId,decisionId:followup.decisionId,
+          originalStart:values.originalStart,reason:values.followupReason}} : {})};
+      const saved = plan ? await api('/kfo/plans/' + id,'PUT',{...payload,version:plan.version}) :
         await api('/kfo/cases/' + kase.id + '/plans','POST',{...payload,caseVersion:kase.version});
       success('KFO-Plan gespeichert.');
       return () => go('record/' + saved.id);
     });
   const form = dialog.querySelector('form');
-  form.elements.kigConfirmed.required = true;
+  if (!followup) form.elements.kigConfirmed.required = true;
   form.elements.kigEvidence.maxLength = 1500;
+  if (followup) { form.elements.followupReason.maxLength = 600; form.elements.originalStart.min = followup.approvedOn; }
   for (const [key] of kfoOtherFields) form.elements['other-' + key].maxLength = 600;
   const syncRetainer = () => {
     const field = form.elements.retainer,previous = field.value;
@@ -8714,9 +8743,9 @@ async function kfoPlanForm(caseId,id = '') {
   const syncDates = () => { form.elements.plannedStart.min = form.elements.date.value; };
   form.elements.date.addEventListener('change',syncDates); syncDates();
   form.elements.date.max = state.today;
-  form.elements.quarters.min = '1'; form.elements.quarters.max = '99';
+  form.elements.quarters.min = '1'; form.elements.quarters.max = followup?.kind === 'extension' ? '12' : '99';
   for (const name of ['total','labor']) { form.elements[name].min = '0.01'; form.elements[name].max = '99999.99'; form.elements[name].step = '0.01'; }
-  for (const [code,,max] of kfoServices) { const field = form.elements['service-' + code]; field.min = '1'; field.max = String(max); field.step = '1'; }
+  for (const [code,,max] of kfoServices) { const field = form.elements['service-' + code]; if (field) { field.min = '1'; field.max = String(max); field.step = '1'; } }
   const configureBite = row => {
     const mm = row.querySelector('[name=biteMm]');
     if (mm) { mm.min = '0.5'; mm.max = '20'; mm.step = '0.1'; }
@@ -8766,12 +8795,14 @@ async function ebzKfoForm(id) {
   const {plan,initialBlocked,testReview} = await api('/kfo/plans/' + id);
   if (initialBlocked) throw new Error('Ein weiterer KFO-Erstantrag ist nach Testübergabe oder Rückmeldung gesperrt.');
   const {patient,payer,practice} = testReview;
+  const originalParties = testReview.originalParties;
   const city = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
   const [patientPostal,patientCity] = city(patient.city), [practicePostal,practiceCity] = city(practice.city);
   const street = String(patient.street || '').match(/^(.*)\s+(\d\S*)$/);
   const defaultSubmission = [state.today,plan.data.plannedStart].sort()[0];
-  modal('EBZ-Testantrag für Kieferorthopädie','<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten. Es erfolgt keine Übermittlung.</p>' +
+  modal(plan.data.followup ? 'EBZ-Folgeantrag für Kieferorthopädie' : 'EBZ-Testantrag für Kieferorthopädie','<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten. Es erfolgt keine Übermittlung.</p>' +
     '<p>Planfassung ' + esc(plan.version) + ' · Gleiche Eingaben öffnen eine bereits erstellte Testdatei.</p>' +
+    (originalParties ? '<p>Der Folgeantrag bezieht sich auf ' + esc(plan.data.followup.originalOrderNumber) + '. Haupt-IK, Versichertenkennung, Abrechnungsnummer und Zahnarztnummer müssen dem Erstantrag entsprechen. Anschriften können aktualisiert werden.</p>' : '') +
     '<section class="plan-part"><h3>Fest übernommene Angaben prüfen</h3><p>Diese Angaben stammen aus dem Kassenfall, der Patientenakte und dem Praxisprofil und werden in die Testdatei übernommen. Prüfen Sie, ob alle Werte fiktiv sind. Ändern Sie sie gegebenenfalls an ihrer Quelle, bevor Sie den Testantrag erstellen.</p>' +
       detailList([['Vorname und Nachname', [patient.first,patient.last].filter(Boolean).join(' ')],['Geburtsdatum',displayDate(patient.birth)],
         ['Krankenkasse',payer.name],['Versichertennummer',payer.member || 'Nicht hinterlegt'],
@@ -8780,14 +8811,15 @@ async function ebzKfoForm(id) {
     '<section class="plan-part"><h3>Datum und ergänzende Testangaben</h3><p>Das Ausstellungsdatum liegt zwischen dem Befunddatum ' + esc(displayDate(plan.data.date)) +
       ' und dem geplanten Behandlungsbeginn ' + esc(displayDate(plan.data.plannedStart)) + '. Das simulierte Erstellungsdatum der Datei liegt frühestens am Ausstellungsdatum und am 01.04.2026, spätestens am geplanten Behandlungsbeginn.</p>' +
     (plan.data.plannedStart < '2026-04-01' ? '<p>Für diesen geplanten Beginn steht kein unterstütztes Erstellungsdatum zur Verfügung. Prüfen Sie den Plan.</p>' : '') +
-    '<p>Die vorbelegte Patientenanschrift und der Praxisort können für den Test angepasst werden. Das Haupt-IK stammt aus dem Kassenfall und muss mit dessen Angabe übereinstimmen, sofern dort eines hinterlegt ist.</p>' + grid(
+    '<p>Die vorbelegte Patientenanschrift und der Praxisort können für den Test angepasst werden. ' +
+      (originalParties ? 'Das Haupt-IK wird aus dem Erstantrag übernommen.' : 'Das Haupt-IK stammt aus dem Kassenfall und muss mit dessen Angabe übereinstimmen, sofern dort eines hinterlegt ist.') + '</p>' + grid(
       input('submissionDate','Simuliertes Erstellungsdatum der Datei',defaultSubmission,'date',true) + input('issueDate','Ausstellungsdatum des Testantrags',plan.data.date,'date',true) +
-      input('payerId','Haupt-IK der fiktiven Krankenkasse',payer.ik || '','text',true) + input('replacementNumber','Ersatznummer statt der angezeigten Versichertennummer (optional)') +
+      input('payerId','Haupt-IK der fiktiven Krankenkasse',payer.ik || '','text',true) + input('replacementNumber','Ersatznummer statt der angezeigten Versichertennummer (optional)',originalParties?.replacementNumber || '') +
       select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
       select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') + input('patientStreet','Straße',street?.[1] || patient.street,'text',true) +
       input('patientHouse','Hausnummer',street?.[2]) + input('patientPostal','Postleitzahl',patientPostal,'text',true) + input('patientCity','Ort',patientCity,'text',true) +
       input('country','Ländercode DEÜV','D','text',true) + input('cardDate','Karteneinlesedatum','','date') +
-      input('billingNumber','Fiktive Abrechnungsnummer','','text',true) + input('dentistNumber','Fiktive Zahnarztnummer','','text',true) +
+      input('billingNumber','Fiktive Abrechnungsnummer',originalParties?.billingNumber || '','text',true) + input('dentistNumber','Fiktive Zahnarztnummer',originalParties?.dentistNumber || '','text',true) +
       input('dentistName','Fiktiver Name der Zahnärztin oder des Zahnarztes','','text',true) + input('practicePhone','Telefon','','tel') +
       input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) + input('practiceCity','Praxisort',practiceCity,'text',true)) + '</section>' +
     boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
@@ -8799,6 +8831,7 @@ async function ebzKfoForm(id) {
     });
   const form = dialog.querySelector('form');
   form.elements.synthetic.required = form.elements.patientAgreement.required = true;
+  if (originalParties) for (const name of ['payerId','replacementNumber','billingNumber','dentistNumber']) form.elements[name].readOnly = true;
   form.elements.issueDate.min = plan.data.date;
   form.elements.issueDate.max = plan.data.plannedStart;
   form.elements.submissionDate.max = plan.data.plannedStart;
@@ -11879,6 +11912,7 @@ async function runAction(action, target) {
     }
     case 'kfo-plan-new': await kfoPlanForm(a); break;
     case 'kfo-plan-edit': await kfoPlanForm('',a); break;
+    case 'kfo-followup': await kfoPlanForm('',a,b); break;
     case 'ebz-kfo': await ebzKfoForm(a); break;
     case 'ebz-kgl': await ebzKbForm(a); break;
     case 'ebz-kbr': await ebzKbForm(a,true); break;

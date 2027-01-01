@@ -8858,12 +8858,13 @@ function treatmentNoteDetails(row) {
   return panel('Zahnbezogene Behandlung',(plan ? '<div class="panel-copy actions">' +
     button(plan.title + ' · Fassung ' + plan.version + ' ansehen','letter-source:' + plan.id + ':' + plan.version,'clock') +
     link('Aktuellen Plan öffnen','record/' + plan.id,'plan','quiet') + '</div>' : '') +
-    (targets?.length ? table(['Zahn','Flächen','Maßnahme','Befundbezug'],targets.map(target => [
+    (targets?.length ? '<p class="clinical-table-hint">Bei Bedarf seitlich scrollen, um alle Angaben zu sehen.</p>' +
+      table(['Zahn','Flächen','Maßnahme','Befundbezug'],targets.map(target => [
       row.patient ? link('Zahn ' + target.tooth,'patient/' + row.patient + '/teeth/' + target.tooth,'file') : esc('Zahn ' + target.tooth),
       esc(treatmentSurfaces(target)),esc(target.measure),
       target.source ? button(displayDate(target.source.date) + ' · Fassung ' + target.source.version,
         'letter-source:' + target.source.id + ':' + target.source.version,'clock','quiet') : '—',
-    ])) : ''));
+    ]),undefined,'Zahnbezogene Behandlung') : ''));
 }
 async function treatmentPlanPanel(row) {
   const notes = await api('/plans/' + row.id + '/treatments');
@@ -9012,14 +9013,15 @@ const diagnosisStart = row => button('Diagnose erfassen','diagnosis-new:' + row.
 
 function diagnosisListing(rows,patient) {
   const sorted = rows.sort((a,b) => b.data.date.localeCompare(a.data.date) || b.created.localeCompare(a.created));
-  const listing = items => table(['Befunddatum','ICD-10-GM','Diagnosesicherheit','FDI','Status',''],items.map(row => {
+  const listing = (items,label) => (items.length ? '<p class="clinical-table-hint">Bei Bedarf seitlich scrollen, um alle Angaben zu sehen.</p>' : '') +
+    table(['Befunddatum','ICD-10-GM','Diagnosesicherheit','FDI','Status',''],items.map(row => {
     const d = row.data;
     return [esc(displayDate(d.date)),esc(diagnosisCodeLabel(d.icd)),esc(diagnosisCertainty[d.certainty]),
       esc(d.teeth.join(', ')),status(d.status),recordLink(row)];
-  }),'Keine Diagnosen in dieser Ansicht.');
-  return panel('Offene Diagnosen',listing(sorted.filter(row => row.data.status === 'Offen')),
+  }),'Keine Diagnosen in dieser Ansicht.',label);
+  return panel('Offene Diagnosen',listing(sorted.filter(row => row.data.status === 'Offen'),'Offene Diagnosen'),
     state.recovery ? '' : button('Diagnose erfassen','diagnosis-new:' + patient,'plus','primary')) +
-    panel('Abgeschlossene Diagnosen und Fehleinträge',listing(sorted.filter(row => row.data.status !== 'Offen')));
+    panel('Abgeschlossene Diagnosen und Fehleinträge',listing(sorted.filter(row => row.data.status !== 'Offen'),'Abgeschlossene Diagnosen und Fehleinträge'));
 }
 
 function diagnosisSourceTiming(source,date) {

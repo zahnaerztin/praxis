@@ -362,6 +362,17 @@ function overview(archive,files) {
       (entries.has(id) ? '<a href="#eintrag-' + escape(id) + '">' + escape(label) +
         ' öffnen</a> · Fassung nicht dokumentiert' : escape(label) + ' · Fassung nicht dokumentiert (Eintrag im Paket nicht enthalten)');
   }
+  function serviceTreatmentFields(data,kind) {
+    const source = kind === 'gkvservice' ? data.treatmentSource : data.source;
+    let reference;
+    if (!source?.id) reference = 'Kein Behandlungsbezug dokumentiert';
+    else {
+      const entry = entries.get(source.id);
+      reference = entry && entry.kind !== 'note' ? 'Der referenzierte Eintrag ist kein Behandlungseintrag' :
+        clinicalSourceReference(source.id,source.version,source.title || 'Behandlungseintrag');
+    }
+    return valueHtml(data,kind) + '<dl><dt>Dokumentierter Behandlungsbezug</dt><dd>' + reference + '</dd></dl>';
+  }
   function surfaceNames(tooth) {
     return new Map(toothPositions.includes(tooth) ? toothSurfaces(tooth) : []);
   }
@@ -745,7 +756,8 @@ function overview(archive,files) {
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['radiograph',data => scanFields(data,'radiograph')],
     ['instrumentuse',instrumentUseFields],['consent',consentFields],['tooth',toothFields],
-    ['healthprofile',healthProfileFields],
+    ['healthprofile',healthProfileFields],['gkvservice',data => serviceTreatmentFields(data,'gkvservice')],
+    ['privatecharge',data => serviceTreatmentFields(data,'privatecharge')],
     ['incomingdocument',data => intakeFields(data,'incomingdocument')],['attachment',data => intakeFields(data,'attachment')],['letter',letterFields],
     ['hkpstart',hkpStartFields],['plan',planFields],['kfoplan',data => kfoPlanFields(data,revisionReference)],['kfopaper',kfoPaperFields],
     ['swshistory',data => valueHtml({

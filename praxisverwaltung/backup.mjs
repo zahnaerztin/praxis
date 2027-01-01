@@ -541,6 +541,25 @@ function summary(db) {
     assert(Buffer.from(content.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(content).digest('hex') === digest,
       'Ein unterschriebenes HKP-Formular ist beschädigt.');
   }
+  const invalidInvoice3e = db.prepare(`SELECT v.record FROM revisions v JOIN records r ON r.id=v.record
+    LEFT JOIN records f ON f.id=json_extract(v.data,'$.hkpBilling.copyEvidence.id')
+    LEFT JOIN revisions fv ON fv.record=f.id AND fv.version=json_extract(v.data,'$.hkpBilling.copyEvidence.version')
+    LEFT JOIN attachments a ON a.record=f.id
+    WHERE r.kind='invoice' AND json_type(v.data,'$.hkpBilling.copyEvidence')='object' AND (
+      json_extract(v.data,'$.hkpBilling.mode') IS NOT 'direct' OR json_extract(v.data,'$.hkpBilling.copy') IS NOT f.id OR
+      f.kind IS NOT 'attachment' OR f.patient IS NOT r.patient OR fv.record IS NULL OR a.record IS NULL)
+    LIMIT 1`).get();
+  assert(!invalidInvoice3e,'Ein Vordruck 3e verweist nicht auf seine gesicherte PDF-Fassung in derselben Akte.');
+  const invoice3eFiles = db.prepare(`WITH originals AS (
+    SELECT DISTINCT json_extract(v.data,'$.hkpBilling.copyEvidence.id') AS file,
+      json_extract(v.data,'$.hkpBilling.copyEvidence.digest') AS digest
+    FROM revisions v JOIN records r ON r.id=v.record
+    WHERE r.kind='invoice' AND json_type(v.data,'$.hkpBilling.copyEvidence')='object'
+    ) SELECT a.content,o.digest FROM originals o JOIN attachments a ON a.record=o.file`);
+  for (const {content,digest} of invoice3eFiles.iterate()) {
+    assert(Buffer.from(content.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(content).digest('hex') === digest,
+      'Ein geprüfter Vordruck 3e ist beschädigt.');
+  }
   const invalidHkpAbort = db.prepare(`SELECT r.id FROM records r JOIN revisions a ON a.record=r.id
     LEFT JOIN records p ON p.id=json_extract(a.data,'$.plan.id')
     LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(a.data,'$.plan.version')

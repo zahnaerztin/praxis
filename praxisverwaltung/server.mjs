@@ -917,6 +917,37 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(file?.kind === 'attachment' && file.patient === patient,'Das PDF gehört zu einer anderen Akte oder wurde nicht gefunden.');
     return file;
   }
+  async function inspectInvoice3e(patient,id) {
+    const file = patientAttachment(patient,id);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',id)?.content;
+    check(bytes,'Vordruck 3e wurde nicht gefunden.',404);
+    check(activeDocumentChecks < 2,'Es laufen bereits zwei PDF-Prüfungen. Versuchen Sie es erneut.',429);
+    let pages;
+    activeDocumentChecks++;
+    try { pages = await inspectPortalPdf(bytes); }
+    finally { activeDocumentChecks--; }
+    return {id:file.id,version:file.version,digest:sha(bytes),pages};
+  }
+  function verifyInvoice3e(patient,source) {
+    if (source.mode !== 'direct' && !source.copy) return;
+    const proof = source.copyEvidence;
+    check(source.copy && proof?.id === source.copy && Number.isInteger(proof.version) &&
+      Number.isInteger(proof.pages) && proof.pages > 0 && /^[0-9a-f]{64}$/.test(proof.digest || ''),
+    'Für Vordruck 3e fehlt der technische Prüfnachweis. Legen Sie den Rechnungsentwurf mit geprüftem PDF neu an.',409);
+    const file = patientAttachment(patient,source.copy);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
+    check(file.version === proof.version && bytes && sha(bytes) === proof.digest,
+      'Die geprüfte PDF-Fassung von Vordruck 3e wurde geändert oder fehlt. Prüfen Sie den Vorgang erneut.',409);
+  }
+  async function prepareHkpInvoiceMode(plan,input) {
+    check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+    const mode = plan.data.hkp.directBilling || plan.data.hkp.care === 'Andersartige Versorgung' ? 'direct' : 'copayment';
+    const copy = field(input.copy,'Ausgefüllter Vordruck 3e',36,mode === 'direct');
+    check(mode === 'direct' || !copy,'Vordruck 3e gehört zur Direktabrechnung.');
+    if (copy) check(input.copyReviewed === true,'Bestätigen Sie den geprüften Vordruck 3e zu diesem Fall.');
+    const copyEvidence = copy ? await inspectInvoice3e(plan.patient,copy) : null;
+    return {mode,copy,copyEvidence};
+  }
   function readPdf(input) {
     const encoded = field(input.content,'Datei',7000000,true);
     check(/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) && encoded.length % 4 === 0,'Ungültige Dateikodierung.');
@@ -4889,6 +4920,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/invoices\/([0-9a-f-]+)\/annexes\/([0-9a-f-]+)$/, [...staffRoles,'patient'], ({ res,account,match }) => {
     const row = invoiceRecord(account,match[1]);
     check(invoiceAnnexes(row).some(item => item.id === match[2]),'Rechnungsanlage nicht gefunden.',404);
+    if (row.data.hkpBilling?.copy === match[2]) verifyInvoice3e(row.patient,row.data.hkpBilling);
     const file = patientAttachment(row.patient,match[2]);
     audit(account.id,'invoice.annex.download',row.id + ':' + file.id);
     sendAttachment(res,file);
@@ -5642,7 +5674,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Die GOZ-Teil- und Vollleistungen überschreiten die geplante Anzahl der Grundleistung.',409);
       }
     }
-    if (source.copy) patientAttachment(invoice.patient,source.copy);
+    verifyInvoice3e(invoice.patient,source);
     const bema = new Map();
     const bemaItems = invoice.data.items.filter(item => item.type === 'BEMA');
     if (source.partialReview && bemaItems.some(item => item.code.toUpperCase() === '99A')) {
@@ -5692,6 +5724,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/partial-invoice$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     check(input.confirmed === true,'Bestätigen Sie den fachlichen Abgleich von Abbruch, Bescheid und Abrechnungsweg.');
+    const billing = await prepareHkpInvoiceMode(hkpInformationPlan(account,match[1]),input);
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
@@ -5708,15 +5741,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const note = readRecord(review.data.treatment.id);
       check(note?.kind === 'note' && note.patient === plan.patient && note.version === review.data.treatment.version,
         'Der Behandlungseintrag wurde geändert. Prüfen Sie den Abbruch erneut.',409);
-      const mode = plan.data.hkp.directBilling || plan.data.hkp.care === 'Andersartige Versorgung' ? 'direct' : 'copayment';
-      const copy = field(input.copy,'Ausgefüllter Vordruck 3e',36,mode === 'direct');
-      check(mode !== 'copayment' || !copy,'Vordruck 3e gehört zur Direktabrechnung.');
-      if (copy) {
-        check(input.copyReviewed === true,'Bestätigen Sie den geprüften Vordruck 3e zu diesem Fall.');
-        patientAttachment(plan.patient,copy);
-      }
+      verifyInvoice3e(plan.patient,billing);
       const source = {plan:plan.id,planVersion:plan.version,payer:review.data.payer.id,payerVersion:review.data.payer.version,
-        partialReview:{id:review.id,version:review.version},mode,completed:review.data.date,reference:review.data.reason,copy,
+        partialReview:{id:review.id,version:review.version},...billing,completed:review.data.date,reference:review.data.reason,
         noticeDate:decision.noticeDate,noticeReference:event.reference || '',
         hardshipEligible:decision.hardshipApproved === true && plan.data.hkp.care === 'Regelversorgung',
         funding:review.data.confirmedTotal,credit:0,gross:0};
@@ -5732,6 +5759,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const completed = day(input.completed,'Datum des Behandlungsabschlusses');
     const reference = field(input.reference,'Nachweis zum Behandlungsabschluss',1200,true);
     const payerId = field(input.payer,'Kostenträgervorgang',36,true);
+    const billing = await prepareHkpInvoiceMode(hkpInformationPlan(account,match[1]),input);
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
@@ -5744,15 +5772,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
       const {payer,decision,event,approvalEvent} = hkpBillingApproval(plan,payerId,input.payerVersion);
       hkpBillingDates(completed,decision);
-      const mode = plan.data.hkp.directBilling || plan.data.hkp.care === 'Andersartige Versorgung' ? 'direct' : 'copayment';
-      const copy = field(input.copy,'Ausgefüllter Vordruck 3e',36,mode === 'direct');
-      check(mode !== 'copayment' || !copy,'Vordruck 3e gehört zur Direktabrechnung.');
-      if (copy) {
-        check(input.copyReviewed === true,'Bestätigen Sie den geprüften Vordruck 3e zu diesem Fall.');
-        patientAttachment(plan.patient,copy);
-      }
+      verifyInvoice3e(plan.patient,billing);
       const source = {plan:plan.id,planVersion:plan.version,payer:payer.id,payerVersion:input.payerVersion,
-        mode,completed,reference,copy,noticeDate:decision.noticeDate,noticeReference:approvalEvent.reference || '',
+        ...billing,completed,reference,noticeDate:decision.noticeDate,noticeReference:approvalEvent.reference || '',
         ...(decision.approvalVersion ? {payerSupplement:{
           date:event.action === 'hkpExtension' ? decision.extension.date : decision.increase.date,
           reference:event.reference || '',approvalVersion:decision.approvalVersion,
@@ -5760,7 +5782,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         hardshipEligible:decision.hardshipApproved === true && plan.data.hkp.care === 'Regelversorgung',
         funding:decision.subsidy,credit:0,gross:0};
       const saved = saveRecord('invoice',plan.patient,{
-        title:mode === 'direct' ? 'Zahnersatz · Direktabrechnung' : 'Zahnersatz · Eigenanteil',
+        title:billing.mode === 'direct' ? 'Zahnersatz · Direktabrechnung' : 'Zahnersatz · Eigenanteil',
         date:localDay(),due:'',body:'',items:[],amount:0,billingAddress:null,status:'Entwurf',hkpBilling:source,
       },account.id);
       audit(account.id,'hkp.invoice',plan.id + ':' + saved.id);
@@ -6121,6 +6143,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     run('INSERT INTO invoice_documents VALUES (?,?,?,?,?)',row.id,cancellation ? 'cancellation' : 'invoice',row.version,pdf,sha(pdf));
   }
   function readInvoicePdf(row,cancellation=null) {
+    if (!cancellation && row.data.hkpBilling) verifyInvoice3e(row.patient,row.data.hkpBilling);
     const target = cancellation ? 'cancellation' : 'invoice';
     const archived = get('SELECT pdf,digest FROM invoice_documents WHERE invoice=? AND target=?',row.id,target);
     if (!archived) return renderInvoicePdf(invoicePdfSnapshot(row,cancellation));

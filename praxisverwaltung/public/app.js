@@ -6906,25 +6906,33 @@ async function hkpFeeReviewForm(id) {
   const approvals = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt');
   if (!approvals.length) throw new Error('Für den Folge-HKP muss zuerst ein neuer vollständiger Kassenbescheid dokumentiert werden.');
   const previous = record.reviews[0];
+  const previousPositions = new Map((previous?.data.positions || []).map(position => [position.sourceIndex,position]));
+  const approvalOptions = approvals.map(entry => [entry.id + ':' + entry.decision.version,
+    entry.insurer + ' · ' + displayDate(entry.decision.noticeDate) + ' · Fassung ' + entry.decision.version]);
+  const previousApproval = previous ? previous.data.payer.id + ':' + previous.data.payer.version : '';
+  const selectedApproval = approvalOptions.some(([key]) => key === previousApproval) ? previousApproval :
+    approvalOptions.length === 1 ? approvalOptions[0][0] : '';
   const positions = record.origin.items.map((item,index) => ({item,index})).filter(({item}) => !['Labor','Material','Auslage'].includes(item.type));
   const rows = positions.map(({item,index}) => {
     const done = item.completion === 'Vollständig' || item.type === 'BEMA' && item.code.toUpperCase() === '99A';
+    const saved = previousPositions.get(index);
     const code = [item.type,item.code,item.partialBasis ? 'zu ' + item.partialBasis : '',item.tooth].filter(Boolean).join(' · ');
-    return '<fieldset class="line-item" data-fee-review-index="' + index + '"><legend>' + esc(code) + '</legend>' +
+    return '<fieldset class="line-item" data-fee-review-index="' + index + '"' + (done ? ' data-fee-reviewed-in-full' : '') +
+      '><legend>' + esc(code) + '</legend>' +
       '<p>Bereits berechnet: ' + esc(money(item.amount)) + ' · ' + esc(item.completion || 'Leistungsstand fehlt') + '</p>' +
       (item.type === 'BEMA' && item.code.toUpperCase() === '99A' ?
         '<p>Die berechnete anatomische Abformung wird hier mit Rest 0 dokumentiert; dies sagt nichts über das übrige Prothesenhonorar aus.</p>' : '') + grid(
-        input('fullAmount','Geprüftes volles Honorar dieser Position (€)',done ? decimal(item.amount) : '', 'text',true) +
-        (item.type === 'BEMA' && !done ? select('previousPercent','Geprüfter BEMA-Honorarstand',[['','Bitte auswählen'],['50','50 %'],['75','75 %']],'',false) : '') +
-        input('remainingAmount','Geprüftes Resthonorar (€)',done ? '0' : '', 'text',true) +
-        area('reference','Nachweis und fachlicher Prüfvermerk','')) + '</fieldset>';
+        input('fullAmount','Geprüftes volles Honorar dieser Position (€)',decimal(done ? item.amount : saved?.fullAmount),'text',true) +
+        (item.type === 'BEMA' && !done ? select('previousPercent','Geprüfter BEMA-Honorarstand',[['','Bitte auswählen'],['50','50 %'],['75','75 %']],
+          saved?.previousPercent == null ? '' : String(saved.previousPercent)) : '') +
+        input('remainingAmount','Geprüftes Resthonorar (€)',decimal(done ? 0 : saved?.remainingAmount),'text',true) +
+        area('reference','Nachweis und fachlicher Prüfvermerk',saved?.reference)) + '</fieldset>';
   }).join('');
   modal(previous ? 'Resthonorar-Prüfung berichtigen' : 'Resthonorare fachlich prüfen',
     '<p>Teilrechnung ' + esc(record.origin.number) + ' · Ursprungsfassung ' + esc(record.origin.version) +
     '. Prüfen Sie jede bereits berechnete Gebührenposition einzeln. Das volle Honorar bezieht sich auf dieselbe Bewertungs- und Honorargrundlage wie die Teilrechnung. Der BEMA-Honorarstand ist unabhängig von der Festzuschussstufe. Für vollständig berechnete Leistungen ist kein Rest anzusetzen. Aus den Angaben wird keine Rechnung erzeugt.</p>' +
-    select('approval','Neuer Kassenbescheid',approvals.map(entry => [entry.id + ':' + entry.decision.version,
-      entry.insurer + ' · ' + displayDate(entry.decision.noticeDate)])) + rows +
-    area('note','Übergreifender fachlicher Prüfvermerk','') + (previous ? area('reason','Grund der Berichtigung','') : '') +
+    select('approval','Neuer Kassenbescheid',[['','Bitte auswählen'],...approvalOptions],selectedApproval) + rows +
+    area('note','Übergreifender fachlicher Prüfvermerk',previous?.data.note) + (previous ? area('reason','Grund der Berichtigung','') : '') +
     boolField('confirmed','Ausgangspositionen, Nachweise, BEMA- beziehungsweise GOZ-Honorarstand und Restbeträge sind fachlich geprüft.'),
     previous ? 'Prüfung berichtigen' : 'Prüfung festhalten',async form => {
       const values = serialize(form);
@@ -6936,7 +6944,12 @@ async function hkpFeeReviewForm(id) {
       success('Resthonorar-Prüfung festgehalten. Es wurde keine Rechnung angelegt.');
       return () => render();
     });
-  dialog.querySelector('form').elements.confirmed.required = true;
+  const form = dialog.querySelector('form');
+  form.elements.confirmed.required = true;
+  form.querySelectorAll('[data-fee-reviewed-in-full]').forEach(row => {
+    row.querySelector('[name="fullAmount"]').readOnly = true;
+    row.querySelector('[name="remainingAmount"]').readOnly = true;
+  });
 }
 async function hkpFeeReviewDetails(id,reviewId) {
   const {reviews} = await api('/hkp/' + id + '/fee-review');
@@ -8850,7 +8863,9 @@ async function invoiceAction(id,action) {
     area('partialFeeReview','Fachlicher Prüfvermerk zur Teilrechnung','') +
     boolField('partialInsurerNotified','Die Krankenkasse wurde über den Behandlungsabbruch informiert.') +
     boolField('partialConfirmed','Die Teilrechnung einschließlich Abrechnungsweg und Beträgen ist fachlich geprüft.') : '';
-  modal(action,'<p>' + explanations[action] + '</p>' + laborFields + partialFields + (['Stornieren','Verwerfen'].includes(action) ?
+  const directReview = action === 'Freigeben' && row.data.hkpBilling?.mode === 'direct' ?
+    '<p>Gleichen Sie den ausgefüllten Vordruck 3e abschließend mit den tatsächlichen Rechnungsbeträgen, der genehmigten Planfassung, dem Bescheid und dem Behandlungsabschluss beziehungsweise der Teilleistung ab. Die technische PDF-Prüfung ersetzt diesen fachlichen Abgleich nicht.</p>' : '';
+  modal(action,'<p>' + explanations[action] + '</p>' + laborFields + partialFields + directReview + (['Stornieren','Verwerfen'].includes(action) ?
     area('reason',action === 'Stornieren' ? 'Stornogrund für den Rechnungsempfang' : 'Grund für das Verwerfen','') : ''),action,async form => {
     await api('/invoices/' + id + '/action','POST',{ ...serialize(form),version:row.version,action,
       partialConfirmed:form.elements.partialConfirmed?.checked === true,partialInsurerNotified:form.elements.partialInsurerNotified?.checked === true });

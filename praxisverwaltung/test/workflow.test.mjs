@@ -1180,8 +1180,11 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const directInput = {version:directAccepted.version,reviewVersion:directReview.version,confirmed:true};
   await team(directPath + '/partial-invoice',directInput,400);
   await team(directPath + '/partial-invoice',{...directInput,copy:ownCopy.id},400);
+  const broken3e = await team('records/attachment',{...attached,patient:own.id,content:Buffer.from('%PDF-broken').toString('base64')});
+  await team(directPath + '/partial-invoice',{...directInput,copy:broken3e.id,copyReviewed:true},422);
   const directInvoice = await team(directPath + '/partial-invoice',{...directInput,copy:ownCopy.id,copyReviewed:true});
   const directDraft = await team('records/' + directInvoice.id);
+  assert.equal(directDraft.data.hkpBilling.copyEvidence.digest,createHash('sha256').update(pdf.stdout).digest('hex'));
   const gozPartial = {type:'GOZ',code:'2230',date:'2026-07-02',tooth:'16',description:'Nicht vollendete Krone',quantity:'1',
     fee:'37,18',factor:'2,3',completion:'Teilleistung',partialBasis:'2200'};
   const directUpdated = await team('records/' + directInvoice.id,{...directDraft.data,version:directDraft.version,items:[gozPartial]},200,'PUT');
@@ -1195,10 +1198,34 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
     partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'GOZ-Prüfung'},409);
   const timely = await team('records/' + directInvoice.id,{...directDuplicate.data,version:directDuplicate.version,
     items:[{...gozPartial,date:'2026-06-01'}]},200,'PUT');
+  const tamper = new DatabaseSync(database);
+  // Simulate an old draft created before PDF evidence existed, then restore its exact revision.
+  const revision = tamper.prepare('SELECT data FROM revisions WHERE record=? AND version=?').get(directInvoice.id,timely.version).data;
+  tamper.exec('DROP TRIGGER revision_no_update');
+  tamper.prepare("UPDATE revisions SET data=json_remove(data,'$.hkpBilling.copyEvidence') WHERE record=? AND version=?")
+    .run(directInvoice.id,timely.version);
+  await team('invoices/' + directInvoice.id + '/action',{version:timely.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'GOZ-Teilleistung und Vordruck geprüft'},409);
+  await team('invoices/' + directInvoice.id + '/annexes/' + ownCopy.id,undefined,409);
+  tamper.prepare('UPDATE revisions SET data=? WHERE record=? AND version=?').run(revision,directInvoice.id,timely.version);
+  tamper.exec("CREATE TRIGGER revision_no_update BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'revision is append-only'); END");
+  tamper.prepare('UPDATE attachments SET content=? WHERE record=?').run(Buffer.from('%PDF-broken'),ownCopy.id);
+  await team('invoices/' + directInvoice.id + '/action',{version:timely.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'GOZ-Teilleistung und Vordruck geprüft'},409);
+  tamper.prepare('UPDATE attachments SET content=? WHERE record=?').run(pdf.stdout,ownCopy.id);
   const directIssued = await team('invoices/' + directInvoice.id + '/action',{version:timely.version,action:'Freigeben',
     partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'GOZ-Teilleistung und Vordruck geprüft'});
   assert.equal(directIssued.data.hkpBilling.mode,'direct');
   assert.equal(directIssued.data.hkpBilling.credit,0);
+  const changed3e = Buffer.from(pdf.stdout);
+  changed3e[changed3e.length - 1] ^= 1;
+  tamper.prepare('UPDATE attachments SET content=? WHERE record=?').run(changed3e,ownCopy.id);
+  await team('invoices/' + directInvoice.id + '/pdf',undefined,409);
+  await team('invoices/' + directInvoice.id + '/package',undefined,409);
+  await team('invoices/' + directInvoice.id + '/annexes/' + ownCopy.id,undefined,409);
+  await assert.rejects(saveBackup(database,join(directory,'damaged-3e.sqlite')),/Vordruck 3e ist beschädigt/);
+  tamper.prepare('UPDATE attachments SET content=? WHERE record=?').run(pdf.stdout,ownCopy.id);
+  tamper.close();
   const directPdf = await team('invoices/' + directInvoice.id + '/pdf');
   const directText = spawnSync(pdfPython(),['-I','-B','-c',
     'import io,sys; from pypdf import PdfReader; sys.stdout.buffer.write("\\n".join(p.extract_text() for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages).encode("utf-8"))'],
@@ -1352,6 +1379,9 @@ test('HKP invoices use actual costs and the verified decision for both payment p
   const wrong = await attachment(other.id);
   await create(direct,{copy:wrong.id,copyReviewed:true},400);
   await create(direct,{copy:copy.id},400);
+  const broken3e = await team('records/attachment',{patient:own.id,title:'Defekter Vordruck',filename:'defekt.pdf',
+    content:Buffer.from('%PDF-broken').toString('base64')});
+  await create(direct,{copy:broken3e.id,copyReviewed:true},422);
   const abandoned = await create(direct,{copy:copy.id,copyReviewed:true});
   const stale = await actual(await team('records/' + abandoned.id),[goz]);
   const correction = await direct.event(direct.input.payerVersion,'correct');

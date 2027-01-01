@@ -1,4 +1,5 @@
 import io
+import re
 import sys
 
 from pypdf import PdfReader
@@ -12,6 +13,7 @@ HKP_PREVIEW_TITLES = {
     'Interne A4-Feldprobe 3d - Seiten 1 und 2',
     'Interne A4-Feldprobe 3d - Seiten 1 bis 3',
 }
+HKP_PREVIEW_HEADING = re.compile(r'(?:INTERNE VORSCHAU|PRÜFEXEMPLAR)\s*[-–·]\s*KEIN AMTLICHER VORDRUCK')
 BLOCKED_KEYS = {
     "/AA", "/JS", "/JavaScript", "/EmbeddedFiles", "/EF", "/AF", "/XFA", "/RichMediaContent", "/RichMediaSettings",
 }
@@ -74,7 +76,12 @@ def inspect_document(content, reject_hkp_preview=False):
         if len(pending) > MAX_OBJECTS:
             return "limit"
     count = len(reader.pages)
-    return count if 1 <= count <= 150 else "limit"
+    if not 1 <= count <= 150:
+        return "limit"
+    # All HKP preview modes mark the first page, including exported pages without document metadata.
+    if reject_hkp_preview and HKP_PREVIEW_HEADING.search(reader.pages[0].extract_text().upper()):
+        return 'hkp-preview'
+    return count
 
 
 def main():

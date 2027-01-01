@@ -78,6 +78,13 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
     const uploadedPreview = await upload(patient,preview);
     const rejected = await call(evidencePath,{...signedInput,attachment:uploadedPreview.id},422);
     assert.match(rejected.error,/interne HKP-Prüfausgabe/);
+    const copiedPages = spawnSync(pdfPython(),['-I','-B','-c',
+      'import io,sys; from pypdf import PdfReader,PdfWriter; w=PdfWriter(); w.append_pages_from_reader(PdfReader(io.BytesIO(sys.stdin.buffer.read()))); output=io.BytesIO(); w.write(output); sys.stdout.buffer.write(output.getvalue())'],
+    {input:preview});
+    assert.equal(copiedPages.status,0,copiedPages.stderr.toString());
+    const copiedPreview = await upload(patient,copiedPages.stdout);
+    const rejectedCopy = await call(evidencePath,{...signedInput,attachment:copiedPreview.id},422);
+    assert.match(rejectedCopy.error,/interne HKP-Prüfausgabe/);
   }
   const first = await call(evidencePath,signedInput);
   assert.equal(first.data.plan.version,discussed.version);

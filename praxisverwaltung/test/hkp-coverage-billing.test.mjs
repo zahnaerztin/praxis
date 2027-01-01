@@ -2,9 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
 import {spawnSync} from 'node:child_process';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {unzipSync} from 'fflate';
 import {createApp} from '../server.mjs';
 import {pdfPython} from '../invoice-pdf.mjs';
 import {registerHkpStart} from './hkp-start-fixture.mjs';
+import {inspectDatabase,saveBackup} from '../backup.mjs';
 
 const today = '2026-12-31', approved = '2026-12-01', end = '2026-12-15';
 const planInput = {type:'HKP',date:approved,title:'Fiktiver HKP',body:'Krone',standard:'Regelversorgung',care:'Regelversorgung',
@@ -19,9 +25,14 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const origin = 'http://127.0.0.1:' + port;
-  const server = createApp({origin,demo:true});
+  const directory = await mkdtemp(join(tmpdir(),'praxis-hkp-coverage-'));
+  const database = join(directory,'praxis.sqlite');
+  const server = createApp({origin,database,demo:true});
   await new Promise(resolve => server.listen(port,'127.0.0.1',resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory,{force:true,recursive:true});
+  });
   const call = (cookie = '') => async (path,body,status=200,method=body ? 'POST' : 'GET') => {
     const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,'content-type':'application/json'},
       body:body && JSON.stringify(body)});
@@ -196,29 +207,68 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
   });
 
   await t.test('98h can be released at most once per jaw across BEMA partial and full positions',async () => {
-    const denture = await setup({planDetails:{findings:[{number:'3.1',regions:'OK UK',count:'2'}],
-      bema:[{number:'96a',count:'2'},{number:'98h/1',count:'2'},{number:'98h/2',count:'1'}]}});
-    const dentureNote = await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date:today,
-      title:'Prothesenabbruch',body:'Fiktiv',treatmentPlan:{id:denture.plan.id,version:denture.accepted.version}});
-    const dentureReview = await team(denture.path + '/partial-review',{...reviewInput,version:denture.accepted.version,
-      payer:denture.payer.id,payerVersion:denture.approval.version,note:dentureNote.id,noteVersion:dentureNote.version,
-      rows:[{findingIndex:0,caseNumber:'8.5',quantity:'1',baseAmount:'239,03',confirmedAmount:'119,52'}]});
-    const draft = await team(denture.path + '/partial-invoice',{
-      version:denture.accepted.version,reviewVersion:dentureReview.version,confirmed:true});
-    let dentureInvoice = await team('records/' + draft.id);
+    const setupDenture = async () => {
+      const denture = await setup({planDetails:{findings:[{number:'3.1',regions:'OK UK',count:'2'}],
+        bema:[{number:'96a',count:'2'},{number:'98h/1',count:'2'},{number:'98h/2',count:'1'},{number:'100b',count:'1'}]}});
+      const note = await team('records/note',{healthView:{record:null,version:0,anamnesis:null},patient:patient.id,date:end,
+        title:'Prothesenabbruch und Einprobe der Metallbasis',body:'Fiktiv',treatmentPlan:{id:denture.plan.id,version:denture.accepted.version}});
+      const review = await team(denture.path + '/partial-review',{...reviewInput,version:denture.accepted.version,
+        payer:denture.payer.id,payerVersion:denture.approval.version,note:note.id,noteVersion:note.version,
+        rows:[{findingIndex:0,caseNumber:'8.5',quantity:'1',baseAmount:'239,03',confirmedAmount:'119,52'}]});
+      const draft = await team(denture.path + '/partial-invoice',{
+        version:denture.accepted.version,reviewVersion:review.version,confirmed:true});
+      return {note,draft};
+    };
     const component = {...partialItem,code:'99b',partialBasis:'98h/1',tooth:'OK',date:end};
     const otherComponent = {...component,code:'98h/2',partialBasis:'',completion:'Vollständig'};
     const dentureBase = {...component,partialBasis:'96a'};
-    const releaseDenture = async (positions,status) => {
-      dentureInvoice = await team('records/' + draft.id,{...dentureInvoice.data,version:dentureInvoice.version,
-        items:[dentureBase,{...dentureBase,tooth:'UK'},...positions]},200,'PUT');
-      return team('invoices/' + draft.id + '/action',{version:dentureInvoice.version,action:'Freigeben',
-        partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'},status);
+    const regularBases = [dentureBase,{...dentureBase,tooth:'UK'}];
+    const releaseDenture = async (draft,positions,status,bema98hLinks,bases=regularBases) => {
+      const path = 'records/' + draft.id;
+      const previous = await team(path);
+      const edited = await team(path,{...previous.data,version:previous.version,items:[...bases,...positions]},200,'PUT');
+      return team('invoices/' + draft.id + '/action',{version:edited.version,action:'Freigeben',
+        partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft',bema98hLinks},status);
     };
-    assert.match((await releaseDenture([{...component,quantity:'2'}],409)).error,/nur einmal je Kiefer/);
-    assert.match((await releaseDenture([component,{...component,code:'99c',partialBasis:'98h/2'}],409)).error,/nur einmal je Kiefer/);
-    assert.match((await releaseDenture([component,otherComponent],409)).error,/nur einmal je Kiefer/);
-    assert.match((await releaseDenture([{...component,tooth:'16'}],409)).error,/Kiefer als OK oder UK/);
-    assert.equal((await releaseDenture([component,{...otherComponent,tooth:'UK'}],200)).data.status,'Freigegeben');
+    const {draft} = await setupDenture();
+    assert.match((await releaseDenture(draft,[{...component,quantity:'2'}],409)).error,/nur einmal je Kiefer/);
+    assert.match((await releaseDenture(draft,[component,{...component,code:'99c',partialBasis:'98h/2'}],409)).error,/nur einmal je Kiefer/);
+    assert.match((await releaseDenture(draft,[component,otherComponent],409)).error,/nur einmal je Kiefer/);
+    assert.match((await releaseDenture(draft,[{...component,tooth:'16'}],409)).error,/Kiefer als OK oder UK/);
+    assert.match((await releaseDenture(draft,[component],409,undefined,[])).error,/geprüften Prothesenbezug/);
+    assert.match((await releaseDenture(draft,[component],409,[{index:2,kind:'position',basisIndex:1}])).error,/desselben Kiefers/);
+    const repairBase = {...dentureBase,code:'100b',partialBasis:'',completion:'Vollständig',tooth:'UK'};
+    const repairPositions = [component,{...otherComponent,tooth:'UK'}];
+    const links = [{index:2,kind:'position',basisIndex:0},{index:3,kind:'position',basisIndex:1,repair:'Erweiterung',reference:'Fiktive neue gegossene Klammer'}];
+    await releaseDenture(draft,repairPositions,400,[links[0],{...links[1],repair:'Wiederbefestigen'}],[dentureBase,repairBase]);
+    const released = await releaseDenture(draft,repairPositions,200,links,[dentureBase,repairBase]);
+    assert.equal(released.data.status,'Freigegeben');
+    assert.deepEqual(released.data.hkpBilling.bema98hLinks.map(link => [link.target.jaw,link.basis.basis,link.repair]),
+      [['OK','96A',undefined],['UK','100B','Erweiterung']]);
+
+    const beforeBite = await setupDenture();
+    const documented = {index:0,kind:'treatment',plannedBasis:'96A',note:beforeBite.note.id,noteVersion:beforeBite.note.version,
+      reference:'Einprobe für die geplante Teilprothese im OK vor Bissnahme',tryInConfirmed:true};
+    await releaseDenture(beforeBite.draft,[component],400,[{...documented,tryInConfirmed:false}],[]);
+    await releaseDenture(beforeBite.draft,[component],409,[{...documented,noteVersion:0}],[]);
+    const releasedBeforeBite = await releaseDenture(beforeBite.draft,[component],200,[documented],[]);
+    assert.deepEqual(releasedBeforeBite.data.hkpBilling.bema98hLinks[0].treatment,
+      {id:beforeBite.note.id,version:beforeBite.note.version,date:end});
+    const archive = unzipSync(await team('patients/' + patient.id + '/archive'));
+    const html = Buffer.from(archive['Akte.html']).toString('utf8');
+    assert.match(html,/Geprüfter Prothesenbezug zu BEMA 98h/);
+    assert.ok(html.includes('href="#eintrag-' + beforeBite.note.id + '-fassung-' + beforeBite.note.version + '">Behandlungseintrag'));
+    const pdfBefore = await team('invoices/' + draft.id + '/pdf');
+    await team('invoices/' + draft.id + '/action',{version:released.version,action:'Stornieren',reason:'Fiktives Storno'});
+    assert.deepEqual(await team('invoices/' + draft.id + '/pdf'),pdfBefore);
+    const backupFile = join(directory,'backup.sqlite');
+    await saveBackup(database,backupFile);
+    const auditDb = new DatabaseSync(backupFile);
+    try {
+      auditDb.exec('DROP TRIGGER revision_no_update');
+      auditDb.prepare(`UPDATE revisions SET data=json_set(data,'$.hkpBilling.bema98hLinks[0].treatment.version',0)
+        WHERE record=? AND version=?`).run(beforeBite.draft.id,releasedBeforeBite.version);
+    } finally { auditDb.close(); }
+    await assert.rejects(inspectDatabase(backupFile),/Prothesenbezug zu BEMA 98h/);
   });
 });

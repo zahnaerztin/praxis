@@ -74,6 +74,7 @@ const labels = {
   payerVersion:'Zugehörige Vorgangsfassung',recordedVersion:'Fassung des Verlaufseintrags',planBasis:'Bezugsfassung des Plans',
   hkpDecision:'Kassenentscheidung zum Zahnersatz',hkpDecisionVersion:'Fassung des aktuell zugeordneten Bescheids',
   treatmentStart:'Nachweis des Behandlungsbeginns',approvalAvailableOn:'Genehmigung in der Praxis verfügbar am',
+  bema98hLinks:'Geprüfter Prothesenbezug zu BEMA 98h',plannedBasis:'Geplante Grundleistung',repair:'Begründeter Wiederherstellungsfall',
   measure:'Dokumentierte Maßnahme beim Behandlungsbeginn',coverageTransition:'Hinweis zum Kostenträgerwechsel',
   availabilityReference:'Nachweis des Genehmigungszugangs',approvalAvailableBeforeStart:'Genehmigung lag vor Behandlungsbeginn vor',
   approvalVersion:'Fassung der ursprünglichen Bewilligung',previousDecisionVersion:'Fassung der vorherigen Entscheidung',
@@ -596,6 +597,19 @@ function overview(archive,files) {
       '<li>' + revisionReference(ref.id,ref.version,title + ' · Fassung ' + ref.version) + '</li>').join('') +
       '</ul>' + valueHtml(details,'plan');
   }
+  function invoiceFields(data) {
+    if (!data.hkpBilling?.bema98hLinks?.length) return valueHtml(data,'invoice');
+    const {bema98hLinks,...billing} = data.hkpBilling;
+    return valueHtml({...data,hkpBilling:billing},'invoice') + '<h4>Geprüfter Prothesenbezug zu BEMA 98h</h4><ol>' +
+      bema98hLinks.map(({target,basis,plannedBasis,treatment,repair,reference}) => '<li>' + valueHtml({
+        'Abgerechnete Leistung':'BEMA ' + target.code + (target.code === target.basis ? '' : ' zu ' + target.basis),
+        'Kiefer':target.jaw,'Leistungsdatum':target.date,
+        'Grundleistung':basis ? 'Position ' + (basis.index + 1) + ' · BEMA ' + basis.code + (basis.code === basis.basis ? '' : ' zu ' + basis.basis) :
+          'Geplante BEMA ' + plannedBasis,
+        'Wiederherstellungsfall':repair,'Prüfvermerk':reference,
+      }) + (treatment ? '<p>' + revisionReference(treatment.id,treatment.version,'Behandlungseintrag · Fassung ' + treatment.version) + '</p>' : '') +
+      '</li>').join('') + '</ol>';
+  }
   function fileReferences(file) {
     const references = file.references || (file.record ? [file] : []);
     return references.map(({record,version}) => {
@@ -713,6 +727,7 @@ function overview(archive,files) {
     return {...row(event),'Zugehörige Originalzeilen':event.jawRecords.map(row)};
   });
   const fieldRenderers = new Map([
+    ['invoice',invoiceFields],
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['radiograph',data => scanFields(data,'radiograph')],
     ['instrumentuse',instrumentUseFields],['consent',consentFields],['tooth',toothFields],

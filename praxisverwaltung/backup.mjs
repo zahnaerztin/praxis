@@ -21,6 +21,7 @@ import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
 import {verifySwsMigrationArchive} from './sws-migration-review.mjs';
 import {day} from './domain.mjs';
 import {addCalendarMonths} from './berlin-time.mjs';
+import {bema98hInvoiceLinks,bema98hPlannedBases} from './public/hkp-bema-98h.mjs';
 
 const execute = promisify(execFile);
 const databaseOptions = {readOnly:true,enableForeignKeyConstraints:true};
@@ -1623,6 +1624,36 @@ function summary(db) {
   for (const {content,digest} of invoice3eFiles.iterate()) {
     assert(Buffer.from(content.subarray(0,5)).toString() === '%PDF-' && createHash('sha256').update(content).digest('hex') === digest,
       'Ein geprüfter Vordruck 3e ist beschädigt.');
+  }
+  const bema98hInvoices = db.prepare(`SELECT r.patient,v.data FROM revisions v JOIN records r ON r.id=v.record
+    WHERE r.kind='invoice' AND json_type(v.data,'$.hkpBilling.bema98hLinks') IS NOT NULL`);
+  const bema98hSource = db.prepare(`SELECT v.data FROM revisions v JOIN records r ON r.id=v.record
+    WHERE v.record=? AND v.version=? AND r.patient=? AND r.kind=?`);
+  const bema98hError = 'Eine HKP-Rechnung hat einen widersprüchlichen Prothesenbezug zu BEMA 98h.';
+  const sameBema98hLink = (expected,stored) => stored && Object.entries(expected).every(([key,value]) => stored[key] === value);
+  for (const {patient,data} of bema98hInvoices.iterate()) {
+    const invoice = JSON.parse(data);
+    const billing = invoice.hkpBilling;
+    const targets = bema98hInvoiceLinks(invoice.items);
+    assert(Array.isArray(billing.bema98hLinks) && targets.length > 0 && targets.length === billing.bema98hLinks.length,bema98hError);
+    for (const {candidates,...target} of targets) {
+      const saved = billing.bema98hLinks.find(link => link?.target?.index === target.index);
+      assert(sameBema98hLink(target,saved?.target),bema98hError);
+      if (saved.basis) {
+        const basis = candidates.find(candidate => sameBema98hLink(candidate,saved.basis));
+        assert(basis && (basis.kind !== 'wiederherstellung' ||
+          ['Erweiterung','Ersatz mit Neuplanung'].includes(saved.repair) && typeof saved.reference === 'string' && saved.reference.trim()),bema98hError);
+      } else {
+        assert(target.code === '99B' && typeof saved.treatment?.id === 'string' && Number.isInteger(saved.treatment.version),bema98hError);
+        const note = bema98hSource.get(saved.treatment.id,saved.treatment.version,patient,'note');
+        const plan = bema98hSource.get(billing.plan,billing.planVersion,patient,'plan');
+        assert(note && plan,bema98hError);
+        const noteData = JSON.parse(note.data), planData = JSON.parse(plan.data);
+        assert(noteData.treatmentPlan?.id === billing.plan && noteData.treatmentPlan.version === billing.planVersion &&
+          noteData.date === saved.treatment.date && noteData.date <= target.date && bema98hPlannedBases(planData.hkp).includes(saved.plannedBasis) &&
+          typeof saved.reference === 'string' && saved.reference.trim(),bema98hError);
+      }
+    }
   }
   const hkpInformationOriginals = db.prepare(`WITH originals AS (
       SELECT DISTINCT r.patient,json_extract(v.data,'$.copy') AS copy,json_extract(v.data,'$.hkpCopyEvidence.id') AS file,

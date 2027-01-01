@@ -39,6 +39,7 @@ import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './pay
 import { estimateHkpSubsidy,hkpManualSubsidyRate,hkpSubsidyRateEditions } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
 import { bemaBridgeSpan,bemaPartialPercentNote,bemaPartialPercentOptions,isHkpProstheticTreatmentPosition,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
+import { bema98hCode,bema98hInvoiceLinks,bema98hPlannedBases } from './public/hkp-bema-98h.mjs';
 import { hkpPatientFormLayoutIssues,hkpPatientFormPlanIssues,renderHkpPatientForm } from './hkp-patient-form.mjs';
 import { renderHkpPatientSupplement } from './hkp-patient-supplement.mjs';
 import { calculatePartialSubsidy } from './hkp-partial-subsidy.mjs';
@@ -117,6 +118,7 @@ const staticFiles = new Map([
   ['/', ['index.html','text/html; charset=utf-8']],
   ['/app.js',['app.js','text/javascript; charset=utf-8']],
   ['/hkp-draft-merge.mjs',['hkp-draft-merge.mjs','text/javascript; charset=utf-8']],
+  ['/hkp-bema-98h.mjs',['hkp-bema-98h.mjs','text/javascript; charset=utf-8']],
   ['/sws-preview.mjs',['sws-preview.mjs','text/javascript; charset=utf-8']],
   ['/sws-prosthetic.mjs',['sws-prosthetic.mjs','text/javascript; charset=utf-8']],
   ['/sws-kfo.mjs',['sws-kfo.mjs','text/javascript; charset=utf-8']],
@@ -7361,7 +7363,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           ' darf einschließlich zugehöriger Teilleistungen nur einmal angesetzt werden.',409);
         bemaIndividualPositions.add(key);
       }
-      if (code === '98H/1' || code === '98H/2') {
+      if (bema98hCode(item)) {
         const jaw = (item.tooth || '').toUpperCase();
         check(jaw === 'OK' || jaw === 'UK','Geben Sie für jede Position zu BEMA 98h den Kiefer als OK oder UK an.',409);
         check(item.quantity === 100 && !bema98hJaws.has(jaw),
@@ -7399,6 +7401,39 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     check(source.gross > 0 && invoice.data.amount === source.gross - source.credit && source.credit <= source.gross,
       'Die tatsächlichen Gesamtkosten und der abgerechnete Eigenanteil müssen vor der Freigabe stimmen.',409);
+  }
+  function prepareHkp98hLinks(invoice,input,account) {
+    const targets = bema98hInvoiceLinks(invoice.data.items);
+    if (!targets.length) return [];
+    check(Array.isArray(input) && input.length === targets.length,
+      'Ordnen Sie jeder BEMA-98h-Position den geprüften Prothesenbezug zu.',409);
+    const {plan:planId,planVersion} = invoice.data.hkpBilling;
+    const plan = readRecord(planId);
+    return targets.map(({candidates,...target}) => {
+      const {jaw,index} = target;
+      const link = input.find(entry => entry?.index === index);
+      check(link,'Der geprüfte Prothesenbezug für BEMA 98h im Kiefer ' + jaw + ' fehlt.',409);
+      if (link.kind === 'position') {
+        const basis = candidates.find(item => item.index === link.basisIndex);
+        check(basis,'Wählen Sie für BEMA 98h im Kiefer ' + jaw + ' die zugehörige Prothesenposition desselben Kiefers.',409);
+        if (basis.kind === 'prothese') return {target,basis};
+        check(clinicalRoles.includes(account.role),'Nur das Behandlungsteam darf den Wiederherstellungsfall prüfen.',403);
+        const repair = one(link.repair,['Erweiterung','Ersatz mit Neuplanung'],'Begründeter Wiederherstellungsfall');
+        const reference = field(link.reference,'Nachweis der Erweiterung oder des Ersatzes mit Neuplanung',2000,true);
+        return {target,basis,repair,reference};
+      }
+      check(link.kind === 'treatment' && target.code === '99B',
+        'Für BEMA 98h im Kiefer ' + jaw + ' ist der Bezug zur Grundleistung gesondert zu klären.',409);
+      check(clinicalRoles.includes(account.role),'Nur das Behandlungsteam darf diesen 98h-Nachweis prüfen.',403);
+      const code = one(link.plannedBasis,bema98hPlannedBases(plan.data.hkp),'Geplante 96-Grundleistung');
+      check(link.tryInConfirmed === true,'Bestätigen Sie den geprüften 96-Prothesenbezug und die dokumentierte Einprobe der Metallbasis.');
+      const note = recordAccess(account,field(link.note,'Behandlungseintrag zur Metallbasis-Einprobe',36,true));
+      check(note.kind === 'note' && note.patient === invoice.patient && note.version === link.noteVersion &&
+        note.data.treatmentPlan?.id === plan.id && note.data.treatmentPlan.version === planVersion && note.data.date <= target.date,
+      'Wählen Sie einen aktuellen Behandlungseintrag zur Planfassung und zum Zeitpunkt der 98h-Leistung.',409);
+      const reference = field(link.reference,'Prüfvermerk zur konkreten 96-Prothese und zur Einprobe',2000,true);
+      return {target,plannedBasis:code,treatment:{id:note.id,version:note.version,date:note.data.date},reference};
+    });
   }
   function hkpPartialInvoiceBasis(plan,review) {
     if (plan.data.hkp.continuation) {
@@ -8364,6 +8399,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           delete data.kva.laborReview;
         }
         validateHkpInvoice(previous);
+        if (data.hkpBilling) {
+          const bema98hLinks = prepareHkp98hLinks(previous,input.bema98hLinks,account);
+          if (bema98hLinks.length) data.hkpBilling = {...data.hkpBilling,bema98hLinks};
+        }
         validateInvoiceLab(previous);
         const sender = profile();
         const patient = readPatient(previous.patient);
@@ -8653,6 +8692,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (data.hkpBilling) {
         check(!hkpCurrentInvoice(data.hkpBilling.plan),'Zu diesem HKP besteht bereits eine aktive Rechnung.',409);
         validateHkpInvoice({patient:row.patient,data});
+        delete data.hkpBilling.bema98hLinks;
       }
       if (data.privateCharges?.length) verifyPrivateCharges(row.patient,data.privateCharges);
       const draft = saveRecord('invoice',row.patient,{title:data.title,date:localDay(),due:'',body:data.body,items:data.items,amount:data.amount,

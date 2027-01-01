@@ -16,6 +16,7 @@ import { conversationFields } from './conversation-fields.js';
 import { bemaCodeKey,bemaEditionForDay,bemaEntryForDay,bemaEntrySource,bemaWithdrawal,isFuGroup } from './bema-reference.js';
 import { ipContacts,ipHalfYear,ipInquiryRequired,ipInquiryStart,ipResults } from './ip-inquiry.js';
 import { hkpDraftSections,hkpDraftComparison,mergeHkpDraft } from './hkp-draft-merge.mjs';
+import { bema98hInvoiceLinks,bema98hPlannedBases } from './hkp-bema-98h.mjs';
 import { swsProstheticFields,swsProstheticStatus } from './sws-prosthetic.mjs';
 import { swsKfoFields } from './sws-kfo.mjs';
 import { swsJawFields } from './sws-jaw.mjs';
@@ -8512,7 +8513,14 @@ async function invoiceView(id) {
       ['Nachweis zum Behandlungsabschluss',d.hkpBilling.reference],
     ]) + '<div class="panel-copy actions">' + link('Heil- und Kostenplan öffnen','record/' + d.hkpBilling.plan,'plan') +
       (d.hkpBilling.payer ? link('Kostenträgervorgang öffnen','record/' + d.hkpBilling.payer,'file') : '') + '</div>') : '') +
-    (staff && !d.legacyInvoice ? invoicePrivateChargesPanel(row) : '') +
+      (staff && d.hkpBilling?.bema98hLinks?.length ? panel('Prothesenbezug zu BEMA 98h',
+        d.hkpBilling.bema98hLinks.map(({target,basis,plannedBasis,treatment,repair,reference}) =>
+          '<section class="panel-copy"><h3>BEMA ' + esc(target.basis) + ' · ' + esc(target.jaw) + '</h3>' + detailList([
+            ['Grundleistung',basis ? bema98hBasisLabel(basis) : 'Geplante BEMA ' + plannedBasis],
+            ['Wiederherstellungsfall',repair],['Prüfvermerk',reference],
+          ]) + (treatment && clinical() ? button('Behandlungseintrag · Fassung ' + treatment.version + ' ansehen',
+            'letter-source:' + treatment.id + ':' + treatment.version,'file','quiet') : '') + '</section>').join('')) : '') +
+      (staff && !d.legacyInvoice ? invoicePrivateChargesPanel(row) : '') +
     labSupport + corrections + ledger + (d.legacyInvoice ? '' : paymentNoticePanel(row,followups,followupBlock)) + portalDelivery + deliveryHistory +
     (accounting.length ? panel('Buchhaltungsexporte','<div class="panel-copy actions">' +
       accounting.map(item => link(accountingLabel(item),'accounting-export/' + item.id,'file')).join('') + '</div>') : '') +
@@ -13276,7 +13284,9 @@ async function qmDocumentAction(id,operation,visibleVersion) {
     });
 }
 async function invoiceAction(id,action) {
+  const view = clinicalRecordFormContext();
   const {row,kvaLabor} = await api('/invoices/' + id);
+  if (!view.canOpen()) return;
   const explanations = {
     'Freigeben':'Die Rechnung erhält eine Rechnungsnummer. Inhalt und Anschriften werden für diese Fassung festgeschrieben.',
     'Bereitstellen':'Die Rechnung wird für das zugehörige aktive Patientenkonto im Portal sichtbar.',
@@ -13303,14 +13313,75 @@ async function invoiceAction(id,action) {
     boolField('partialConfirmed','Die Teilrechnung einschließlich Abrechnungsweg und Beträgen ist fachlich geprüft.') : '';
   const directReview = action === 'Freigeben' && row.data.hkpBilling?.mode === 'direct' ?
     '<p>Gleichen Sie den ausgefüllten Vordruck 3e abschließend mit den tatsächlichen Rechnungsbeträgen, der genehmigten Planfassung, dem Bescheid und dem Behandlungsabschluss beziehungsweise der Teilleistung ab. Die technische PDF-Prüfung ersetzt diesen fachlichen Abgleich nicht.</p>' : '';
-  modal(action,'<p>' + explanations[action] + '</p>' + laborFields + partialFields + directReview + (['Stornieren','Verwerfen'].includes(action) ?
+  const bema98h = action === 'Freigeben' && row.data.hkpBilling ? await hkp98hReleaseForm(row) : null;
+  if (!view.canOpen()) return;
+  if (bema98h?.problem) return modal('Prothesenbezug zu BEMA 98h fehlt','<p>' + esc(bema98h.problem) + '</p>');
+  modal(action,'<p>' + explanations[action] + '</p>' + laborFields + partialFields + directReview + (bema98h?.markup || '') + (['Stornieren','Verwerfen'].includes(action) ?
     area('reason',action === 'Stornieren' ? 'Stornogrund für den Rechnungsempfang' : 'Grund für das Verwerfen','') : ''),action,async form => {
+    view.checkView();
+    const bema98hLinks = [...form.querySelectorAll('[data-bema98h-link]')].map(entry => {
+      const {basis,repair,reference,note,tryInConfirmed} = positionValues(entry);
+      const index = Number(entry.dataset.bema98hLink);
+      const [kind,value] = basis.split(':');
+      if (kind === 'position') return {index,kind,basisIndex:Number(value),repair,reference};
+      const [noteId,noteVersion] = note.split(':');
+      return {index,kind,plannedBasis:value,note:noteId,noteVersion:Number(noteVersion),reference,tryInConfirmed};
+    });
     await api('/invoices/' + id + '/action','POST',{ ...serialize(form),version:row.version,action,
-      partialConfirmed:form.elements.partialConfirmed?.checked === true,partialInsurerNotified:form.elements.partialInsurerNotified?.checked === true });
+      partialConfirmed:form.elements.partialConfirmed?.checked === true,partialInsurerNotified:form.elements.partialInsurerNotified?.checked === true,
+      ...(bema98hLinks.length ? {bema98hLinks} : {}) });
+    if (!view.onOriginalView(form)) return;
     success('Rechnungsstatus aktualisiert.');
-    await render();
-  });
+    return () => render();
+  },{focusErrors:true});
   if (review) dialog.querySelector('[name=kvaLaborReview]').maxLength = 1500;
+  for (const entry of dialog.querySelectorAll('[data-bema98h-link]')) {
+    const basis = entry.querySelector('[name="basis"]');
+    const confirmation = entry.querySelector('[name="tryInConfirmed"]');
+    confirmation.required = true;
+    const sync = () => {
+      setFormGroup(entry.querySelector('[data-bema98h-repair]'),basis.selectedOptions[0]?.dataset.repair === 'true');
+      setFormGroup(entry.querySelector('[data-bema98h-treatment]'),basis.value.startsWith('treatment:'));
+    };
+    basis.addEventListener('change',() => { confirmation.checked = false; sync(); });
+    entry.querySelector('[name="note"]').addEventListener('change',() => { confirmation.checked = false; });
+    sync();
+  }
+}
+function bema98hBasisLabel({code,basis,date,index}) {
+  return 'Position ' + (index + 1) + ' · BEMA ' + code + (code === basis ? '' : ' zu ' + basis) + ' · ' + displayDate(date);
+}
+async function hkp98hReleaseForm(row) {
+  const positions = bema98hInvoiceLinks(row.data.items);
+  if (!positions.length) return null;
+  const {plan:planId,planVersion} = row.data.hkpBilling;
+  const canDocumentTryIn = clinical() && positions.some(position => position.code === '99B');
+  const [plan,notes] = canDocumentTryIn ? await Promise.all([api('/records/' + planId),list('note',row.patient)]) : [null,[]];
+  const planned = plan ? bema98hPlannedBases(plan.data.hkp) : [];
+  const markup = [];
+  for (const position of positions) {
+    const availableNotes = notes.filter(note => note.data.treatmentPlan?.id === planId &&
+      note.data.treatmentPlan.version === planVersion && note.data.date <= position.date);
+    const invoiceBases = position.candidates.filter(base => base.kind === 'prothese' || clinical());
+    const plannedBases = position.code === '99B' && availableNotes.length ? planned : [];
+    if (!invoiceBases.length && !plannedBases.length) return {problem:
+      'Für BEMA ' + position.basis + ' im Kiefer ' + position.jaw + ' fehlt ein belegbarer Prothesenbezug. ' +
+      'Prüfen Sie im Entwurf die Grundleistung und die Kieferangabe. Klären Sie eine gesondert erfolgte Abrechnung fachlich.'};
+    markup.push('<fieldset class="line-item" data-bema98h-link="' + position.index + '"><legend>BEMA ' + esc(position.basis) +
+      ' · ' + esc(position.jaw) + '</legend><label>Geprüfter Bezug<select name="basis" required><option value="">Bitte auswählen</option>' +
+      invoiceBases.map(base => '<option value="position:' + base.index + '" data-repair="' + (base.kind === 'wiederherstellung') + '">' +
+        esc(bema98hBasisLabel(base)) + '</option>').join('') + plannedBases.map(code => '<option value="treatment:' + code + '">' +
+        esc('Vor Bissnahme · geprüfter Behandlungseintrag zur geplanten BEMA ' + code) + '</option>').join('') + '</select></label>' +
+      '<div data-bema98h-repair hidden>' + select('repair','Geprüfter Wiederherstellungsfall',[['','Bitte auswählen'],
+        ['Erweiterung','Erweiterung um eine gegossene Halte- oder Stützvorrichtung'],['Ersatz mit Neuplanung','Ersatz mit erforderlicher Neuplanung']]) +
+      area('reference','Nachweis der Erweiterung oder des Ersatzes mit Neuplanung') + '</div>' +
+      '<div data-bema98h-treatment hidden>' + select('note','Behandlungseintrag zur Metallbasis-Einprobe',[['','Bitte auswählen'],
+        ...availableNotes.map(note => [note.id + ':' + note.version,displayDate(note.data.date) + ' · ' + note.data.title + ' · Fassung ' + note.version])]) +
+      area('reference','Prüfvermerk zur konkreten 96-Prothese und zur Einprobe') +
+      boolField('tryInConfirmed','Der Bezug zur geplanten 96-Prothese und die Metallbasis-Einprobe vor der Bissnahme sind geprüft. Die 96-Grundleistung wurde noch nicht gesondert abgerechnet.') +
+      '</div></fieldset>');
+  }
+  return {markup:markup.join('')};
 }
 async function invoiceMovementForm(id,kind,sourceId) {
   const {row,movements} = await api('/invoices/' + id);

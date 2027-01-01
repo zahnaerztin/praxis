@@ -179,6 +179,16 @@ function summary(db) {
       GROUP BY e.submission HAVING min(e.version)<>1 OR max(e.version)<>count(*)
         OR sum(e.snapshot<>root.snapshot)>0 LIMIT 1`).get();
     assert(!incomplete,'Ein Abrechnungsverlauf hat fehlende Fassungen oder widersprüchliche Prüffassungen.');
+    const invalidCorrection = db.prepare(`SELECT c.id FROM gkv_submission_events c
+      LEFT JOIN gkv_submission_events t ON t.id=json_extract(c.data,'$.correctedEvent')
+      WHERE json_extract(c.data,'$.action')='correct' AND (t.id IS NULL OR t.submission<>c.submission OR
+        t.snapshot<>c.snapshot OR t.version>=c.version OR json_extract(t.data,'$.action') NOT IN ('receipt','query','reply','statement')
+        OR json_extract(c.data,'$.date')<json_extract(t.data,'$.date')) LIMIT 1`).get();
+    assert(!invalidCorrection,'Eine KZV-Berichtigung verweist auf einen unpassenden Eintrag.');
+    const duplicateCorrection = db.prepare(`SELECT 1 FROM gkv_submission_events
+      WHERE json_extract(data,'$.action')='correct'
+      GROUP BY json_extract(data,'$.correctedEvent') HAVING count(*)>1 LIMIT 1`).get();
+    assert(!duplicateCorrection,'Ein KZV-Verlauf enthält mehrere Berichtigungen zum selben Eintrag.');
     const invalidReply = db.prepare(`SELECT e.id FROM gkv_submission_events e
       LEFT JOIN gkv_submission_events q ON q.id=json_extract(e.data,'$.query')
       WHERE json_extract(e.data,'$.query') IS NOT NULL AND (
@@ -187,9 +197,11 @@ function summary(db) {
         json_extract(e.data,'$.date')<json_extract(q.data,'$.date'))
       LIMIT 1`).get();
     assert(!invalidReply,'Eine KZV-Antwort verweist auf eine unpassende Rückfrage.');
-    const duplicateReply = db.prepare(`SELECT json_extract(data,'$.query') FROM gkv_submission_events
-      WHERE json_extract(data,'$.action')='reply' AND json_extract(data,'$.query') IS NOT NULL
-      GROUP BY json_extract(data,'$.query') HAVING count(*)>1 LIMIT 1`).get();
+    const duplicateReply = db.prepare(`SELECT json_extract(e.data,'$.query') FROM gkv_submission_events e
+      WHERE json_extract(e.data,'$.action')='reply' AND json_extract(e.data,'$.query') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM gkv_submission_events c WHERE c.submission=e.submission
+          AND json_extract(c.data,'$.action')='correct' AND json_extract(c.data,'$.correctedEvent')=e.id)
+      GROUP BY json_extract(e.data,'$.query') HAVING count(*)>1 LIMIT 1`).get();
     assert(!duplicateReply,'Eine KZV-Rückfrage enthält mehrere zugeordnete Antworten.');
     for (const {data,pdf} of db.prepare('SELECT data,pdf FROM gkv_submission_events').iterate()) {
       const {document} = JSON.parse(data);

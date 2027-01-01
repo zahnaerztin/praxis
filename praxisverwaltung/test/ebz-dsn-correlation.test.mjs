@@ -57,3 +57,15 @@ test('DSN date must represent a real calendar date and matching weekday', () => 
   assert.equal(readEbzTestDsn(Buffer.from(report.replace(date,'Thu, 29 Feb 2024 12:00:00 +0100'))).reportedAt,
     '2024-02-29T11:00:00.000Z');
 });
+
+test('DSN preserves the original and final recipient separately after forwarding', () => {
+  const report = dsn({reply:'original@example.invalid'}).toString('utf8');
+  const finalRecipient = 'Final-Recipient: rfc822; recipient@example.invalid';
+  const withOriginal = report.replace(finalRecipient,
+    'Original-Recipient: rfc822; Kasse@example.invalid\r\n' + finalRecipient);
+  const [recipient] = readEbzTestDsn(Buffer.from(withOriginal)).recipients;
+  assert.equal(recipient.originalRecipient,'rfc822; Kasse@example.invalid');
+  assert.equal(recipient.recipient,'rfc822; recipient@example.invalid');
+  const duplicate = withOriginal.replace(finalRecipient,'Original-Recipient: rfc822; other@example.invalid\r\n' + finalRecipient);
+  assert.throws(() => readEbzTestDsn(Buffer.from(duplicate)), /eindeutiges Feld/);
+});

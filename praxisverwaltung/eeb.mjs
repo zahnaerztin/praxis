@@ -37,6 +37,8 @@ function parseBundle(bytes) {
   parser.on('processinginstruction',() => check(false,'XML-Verarbeitungsanweisungen sind im eEB-XML unzulässig.'));
   parser.on('opentag',tag => {
     check(++elements <= 2400 && stack.length < 24,'Das eEB-XML überschreitet die zulässige Strukturgröße.');
+    check(tag.uri !== fhir || tag.local !== 'modifierExtension',
+      'Die eEB enthält eine nicht unterstützte FHIR-Angabe, die ihre Bedeutung verändern kann. Bitte klären Sie die Bescheinigung mit der Krankenkasse.',422);
     const attribute = name => tag.attributes[name]?.uri === '' ? tag.attributes[name].value : undefined;
     const node = {name:tag.local,ns:tag.uri,value:attribute('value'),url:attribute('url'),children:[]};
     if (stack.length) stack.at(-1).children.push(node);
@@ -139,7 +141,8 @@ export function readEebBundle(bytes) {
   check(memberIds.length <= 1,'Die Krankenversichertennummer ist im eEB-Bundle mehrdeutig.');
   const member = memberIds[0] ? value(memberIds[0],'value') : '';
   check(!member || /^[A-Z]\d{9}$/.test(member),'Die Krankenversichertennummer hat ein ungültiges Format.');
-  const clearing = day(extension(header,'KVNRinClearing','valueDate')?.value,'Datum der KVNR-Klärung',false);
+  const clearingDate = extension(header,'KVNRinClearing','valueDate');
+  const clearing = clearingDate ? day(clearingDate.value,'Datum der KVNR-Klärung') : '';
   check(!clearing || identifiers.length === 0,'Die eEB-Bescheinigung enthält trotz dokumentierter KVNR-Klärung einen Patientenidentifikator.');
   const insurer = all(coverage.resource,'payor').map(payor => {
     const identifier = one(payor,'identifier');

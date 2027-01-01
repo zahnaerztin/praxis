@@ -4856,15 +4856,31 @@ test('external KZV evidence preserves the reviewed scope, original PDF and chron
     reference:'TEST-A2',note:'Weitere fiktive Antwort'});
   assert.deepEqual((await office('gkv/' + quarter)).submissionQueries,[]);
   assert.deepEqual((await office('dashboard')).gkvDueQueries,[]);
-  const lastQuery = await action(secondReply.version,'query',{reference:'TEST-Q3',note:'Rückfrage vor Aufhebung',due:'2027-01-03'});
+  const reason = {date:'2027-01-03',note:'Fiktiver Fehler bei der Erfassung'};
+  await action(secondReply.version,'correct',{...reason,correctedEvent:sent.id},409);
+  await action(secondReply.version,'correct',{...reason,correctedEvent:secondQuery.id},409);
+  await action(secondReply.version,'correct',{correctedEvent:secondReply.id},400);
+  const correctedReply = await action(secondReply.version,'correct',{...reason,correctedEvent:secondReply.id});
+  assert.deepEqual(await openIds(),[secondQuery.id]);
+  assert.deepEqual((await office('dashboard')).gkvDueQueries.map(row => row.id),[secondQuery.id]);
+  await action(correctedReply.version,'correct',{...reason,correctedEvent:secondReply.id},409);
+  const replacementReply = await action(correctedReply.version,'reply',{date:'2027-01-03',query:secondQuery.id,
+    reference:'TEST-A2-NEU',note:'Richtig zugeordnete Antwort'});
+  assert.deepEqual(await openIds(),[]);
+  const correctedReceipt = await action(replacementReply.version,'correct',{...reason,correctedEvent:receipt.id});
+  assert.deepEqual(await office(proofPath),evidence.stdout);
+  const replacementReceipt = await action(correctedReceipt.version,'receipt',{date:'2026-12-20',reference:'TEST-E-NEU'});
+  const lastQuery = await action(replacementReceipt.version,'query',{reference:'TEST-Q3',note:'Rückfrage vor Aufhebung',due:'2027-01-03'});
   await action(lastQuery.version,'void',{note:'Fiktive Zuordnung berichtigt'},400);
   await action(lastQuery.version,'void',{date:'2027-01-03',note:'Fiktive Zuordnung berichtigt'});
   assert.deepEqual(await openIds(),[]);
   const trail = (await office(path)).submissions[0];
   assert.deepEqual(trail.options,[]);
   assert.deepEqual(trail.openQueries,[]);
-  assert.deepEqual(trail.events.filter(row => row.data.action === 'reply').map(row => row.data.query),[query.id,secondQuery.id]);
-  assert.deepEqual(trail.events.map(row=>row.data.action),['send','query','statement','receipt','query','reply','reply','query','void']);
+  assert.deepEqual(trail.events.filter(row => row.data.action === 'reply').map(row => row.data.query),[query.id,secondQuery.id,secondQuery.id]);
+  assert.deepEqual(trail.events.filter(row => row.data.action === 'correct').map(row => row.data.correctedEvent),[secondReply.id,receipt.id]);
+  assert.deepEqual(trail.events.map(row=>row.data.action),
+    ['send','query','statement','receipt','query','reply','reply','correct','reply','correct','receipt','query','void']);
   assert.deepEqual(await office(proofPath),evidence.stdout);
   const legacy = await office(path,send);
   const legacyQuery = await office(path,{submission:legacy.id,version:1,action:'query',

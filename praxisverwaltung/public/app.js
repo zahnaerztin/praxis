@@ -2108,25 +2108,26 @@ async function gkvSnapshotReview(id,focusedSubmission,focusedQuery) {
 }
 const gkvSubmissionLabels = {
   send:'Externe Einreichung dokumentieren',receipt:'Eingangsbestätigung erfassen',query:'Rückfrage erfassen',
-  reply:'Antwort dokumentieren',statement:'Abrechnungsbeleg erfassen',void:'Zuordnung aufheben',
+  reply:'Antwort dokumentieren',statement:'Abrechnungsbeleg erfassen',correct:'Eintrag berichtigen',void:'Zuordnung aufheben',
 };
 const gkvSubmissionStatus = {
   send:'Extern eingereicht',receipt:'Eingang bestätigt',query:'Rückfrage erfasst',
-  reply:'Antwort dokumentiert',statement:'Abrechnungsbeleg erfasst',void:'Zuordnung aufgehoben',
+  reply:'Antwort dokumentiert',statement:'Abrechnungsbeleg erfasst',correct:'Berichtigung erfasst',void:'Zuordnung aufgehoben',
 };
 function gkvSubmissionPanel(id,submissions,focusedSubmission,focusedQuery) {
   const action = (name,submission='',query='') => button(gkvSubmissionLabels[name],
     ['gkv-submission',id,name,submission,query].join(':'),'file');
   return panel('Externe KZV-Einreichungen',
     '<p class="panel-copy">Dokumentieren Sie Übermittlungen aus dem KZV-Serviceportal und ordnen Sie Rückmeldungen der verwendeten Prüffassung zu.</p>' +
-    (submissions.length ? submissions.map(({scope,events,options,openQueries,id:submission}) => {
-      const head = events.at(-1);
+    (submissions.length ? submissions.map(({scope,events,options,openQueries,correctable,latestEffective,id:submission}) => {
       const queries = [...openQueries].sort((a,b) => Number(b.id === focusedQuery) - Number(a.id === focusedQuery) ||
         (a.data.due || '9999').localeCompare(b.data.due || '9999') || a.data.date.localeCompare(b.data.date));
       const questions = new Map(events.filter(event => event.data.action === 'query').map(event => [event.id,event]));
+      const byId = new Map(events.map(event => [event.id,event]));
+      const corrections = new Map(events.filter(event => event.data.action === 'correct').map(event => [event.data.correctedEvent,event]));
       return '<details class="qm-review"' + (submission === focusedSubmission ? ' open' : '') + '><summary>' +
         esc(scope.department + ' · ' + displayDate(scope.from) + ' bis ' + displayDate(scope.until)) +
-        ' · ' + esc(gkvSubmissionStatus[head.data.action]) +
+        ' · ' + esc(gkvSubmissionStatus[latestEffective.data.action]) +
         (queries.length ? ' · ' + esc(queries.length === 1 ? '1 offene Rückfrage' : queries.length + ' offene Rückfragen') : '') + '</summary>' +
         detailList([['Externe Abrechnungsdatei',scope.file],['Positionen der Prüffassung',String(scope.positions)],
           ['Fälle der Prüffassung',String(scope.cases)],['BEMA-Punkte der Prüffassung',gkvPoints(scope.pointsTimesTwo)]]) +
@@ -2137,39 +2138,51 @@ function gkvSubmissionPanel(id,submissions,focusedSubmission,focusedQuery) {
           '<p class="long-text">' + esc(data.note) + '</p>' +
           (state.recovery ? '' : '<div class="actions">' + action('reply',submission,query) + '</div>') + '</section>').join('') +
         table(['Vorgangsdatum','Vorgang','Referenz und Vermerk','Nachweis','Erfassung'],events.map(({id:event,author,data,recorded}) => [
-          esc(displayDate(data.date)),esc(gkvSubmissionStatus[data.action]),
+          esc(displayDate(data.date)),esc(gkvSubmissionStatus[data.action]) +
+            '<small>Eintrag ' + esc(byId.get(event).version) + '</small>' +
+            (corrections.has(event) ? '<small>Berichtigt durch Eintrag ' + esc(corrections.get(event).version) + '</small>' : ''),
           [data.reference,data.note,data.due && 'Wiedervorlage ' + displayDate(data.due),
             questions.has(data.query) && 'Antwort auf Rückfrage ' +
-              (questions.get(data.query).data.reference || 'vom ' + displayDate(questions.get(data.query).data.date))]
+              (questions.get(data.query).data.reference || 'vom ' + displayDate(questions.get(data.query).data.date)),
+            byId.has(data.correctedEvent) && 'Berichtigung zu Eintrag ' + byId.get(data.correctedEvent).version]
             .filter(Boolean).map(esc).join('<br>'),
           data.document ? '<a class="text-link" href="/api/gkv/snapshots/' + id + '/submissions/' + event +
-            '/evidence">' + esc(data.document.filename) + '</a>' : '—',esc(author) + '<small>' + esc(timestamp(recorded)) + '</small>',
+            '/evidence">' + esc(data.document.filename) + '</a>' : '—',esc(author) + '<small>' + esc(timestamp(recorded)) + '</small>' +
+            (!state.recovery && correctable.includes(event) ? '<div class="actions">' + action('correct',submission,event) + '</div>' : ''),
         ])) + (!state.recovery && options.length ? '<div class="panel-copy actions">' +
-          options.filter(name => name !== 'reply').map(name => action(name,submission)).join('') + '</div>' : '') + '</details>';
+          options.filter(name => !['reply','correct'].includes(name)).map(name => action(name,submission)).join('') + '</div>' : '') + '</details>';
     }).join('') : empty('Für diese Prüffassung ist noch keine externe Einreichung dokumentiert.')),
   state.recovery ? '' : action('send'));
 }
-async function gkvSubmissionForm(id,action,submission,query) {
+async function gkvSubmissionForm(id,action,submission,eventId) {
   const path = '/gkv/snapshots/' + id + '/submissions';
   const {departments,submissions} = await api(path);
   const entry = submissions.find(row => row.id === submission);
   const send = action === 'send';
   if (!send && !entry?.options.includes(action)) throw new Error('Diese Aktion ist inzwischen nicht verfügbar.');
-  const question = entry?.openQueries.find(event => event.id === query);
+  const question = action === 'reply' ? entry.openQueries.find(event => event.id === eventId) : null;
   if (action === 'reply' && !question) throw new Error('Diese Rückfrage ist inzwischen nicht mehr offen.');
+  const correctionTarget = action === 'correct' && entry.correctable.includes(eventId) ?
+    entry.events.find(event => event.id === eventId) : null;
+  if (action === 'correct' && !correctionTarget) throw new Error('Dieser Eintrag ist inzwischen nicht mehr berichtigbar.');
   const details = send ? select('department','Leistungsbereich',[['','Bitte auswählen'],...gkvDepartments.filter(([key]) => departments.includes(key))]) +
     input('from','Leistungen ab','','date',true) + input('until','Leistungen bis','','date',true) +
     input('filename','Name der externen Abrechnungsdatei','','text',true) : '';
-  const dateLabel = action === 'receipt' ? 'Datum der Eingangsbestätigung' :
-    action === 'statement' ? 'Datum des Abrechnungsbelegs' : action === 'void' ? 'Datum der Aufhebung' : 'Datum des externen Vorgangs';
+  const dateLabel = {receipt:'Datum der Eingangsbestätigung',statement:'Datum des Abrechnungsbelegs',
+    correct:'Datum der Berichtigung',void:'Datum der Aufhebung'}[action] || 'Datum des externen Vorgangs';
   modal(gkvSubmissionLabels[action],(question ? detailList([
     ['Rückfrage vom',displayDate(question.data.date)],['Referenz der Rückfrage',question.data.reference],['Rückfrage',question.data.note],
-  ]) : '') + (action === 'receipt' ?
+  ]) : '') + (correctionTarget ? detailList([
+    ['Berichtigter Eintrag',gkvSubmissionStatus[correctionTarget.data.action] + ' · ' + displayDate(correctionTarget.data.date)],
+    ['Referenz',correctionTarget.data.reference],['Vermerk',correctionTarget.data.note],
+  ]) + '<p>Der Originaleintrag und seine Nachweise bleiben im Verlauf erhalten.' +
+    (correctionTarget.data.action === 'reply' ? ' Die zugehörige Rückfrage wird wieder offen.' : '') + '</p>' : '') + (action === 'receipt' ?
     '<p>Übernehmen Sie das Datum aus der Eingangsbestätigung der KZV. Offene Rückfragen und ihre Wiedervorlagen bleiben erhalten.</p>' : '') + grid(details +
     input('date',dateLabel,state.today,'date',true) +
     input('reference','Externe Referenz','','text',send) +
     (action === 'query' ? input('due','Wiedervorlage','','date') : '') +
-    area('note',action === 'void' ? 'Grund für die Berichtigung' : 'Vermerk','',['query','reply','statement','void'].includes(action)) +
+    area('note',['correct','void'].includes(action) ? 'Grund für die Berichtigung' : 'Vermerk','',
+      ['query','reply','statement','correct','void'].includes(action)) +
     input('evidence','PDF-Nachweis (optional)','','file')) +
     '<label class="check-field"><input type="checkbox" name="confirmed" required>' +
     (send ? 'Die externe Übermittlung, den Leistungszeitraum und den Inhalt habe ich mit dieser Prüffassung abgeglichen.' :
@@ -2178,7 +2191,8 @@ async function gkvSubmissionForm(id,action,submission,query) {
       const {evidence,...values} = serialize(form);
       const file = form.elements.evidence.files[0];
       const document = file ? {...await encodePdfFile(file),title:gkvSubmissionLabels[action]} : undefined;
-      await api(path,'POST',{...values,action,submission,query:question?.id,version:entry?.events.at(-1).version,document,
+      await api(path,'POST',{...values,action,submission,query:question?.id,correctedEvent:correctionTarget?.id,
+        version:entry?.events.at(-1).version,document,
         confirmed:form.elements.confirmed.checked});
       success('Abrechnungsverlauf aktualisiert.');
       await render();
@@ -2186,7 +2200,8 @@ async function gkvSubmissionForm(id,action,submission,query) {
   dialog.querySelector('[name=evidence]').accept = 'application/pdf,.pdf';
   const dateInput = dialog.querySelector('[name=date]');
   dateInput.max = state.today;
-  if (entry) dateInput.min = action === 'void' ? entry.events.map(event => event.data.date).sort().at(-1) : (question || entry.events[0]).data.date;
+  if (entry) dateInput.min = action === 'void' ? entry.events.map(event => event.data.date).sort().at(-1) :
+    (correctionTarget || question || entry.events[0]).data.date;
 }
 async function gkvCaseView(id) {
   const record = await api('/records/' + id);
@@ -3029,6 +3044,7 @@ async function payers(filter = '') {
 async function payerView(id) {
   const {row,patientName,events,options} = await api('/payers/' + id);
   const d = row.data;
+  const correctedVersions = new Set(events.map(event => event.corrects).filter(Boolean));
   const basis = (label,record,details,route) => details ?
     '<div class="panel-copy">' + link(label + ' · ' + details.title,route + record,'file') +
       ' ' + button('Bezugsfassung ' + details.version + ' ansehen','letter-source:' + record + ':' + details.version,'clock','quiet') + '</div>' : '';
@@ -3044,19 +3060,20 @@ async function payerView(id) {
     '<div class="panel-copy">' + link('Patientenakte öffnen','patient/' + row.patient,'people') + '</div>' +
     basis('Behandlungsplan',d.plan,d.planBasis,'record/') + basis('Kassenfall',d.caseId,d.caseBasis,'gkvcase/'),
     button('Alle Fassungen','history:' + id,'clock')) +
-    panel('Dokumentierter Verlauf',table(['Datum und Aktion','Dokumentation','Nachweis','Stand nach Eintrag'],events.map(event => [
-      '<strong>' + esc(displayDate(event.date)) + '</strong><small>' + esc(payerActions[event.action]) +
-        '</small><small>' + esc(event.author + ' · Fassung ' + event.version) + '</small>',
-      '<span class="long-text">' + esc(event.note) + '</span>' +
+    panel('Dokumentierter Verlauf',events.length ? '<p class="panel-copy">Neueste Einträge stehen oben. Berichtigte Einträge bleiben im Verlauf erhalten.</p><ol class="payer-timeline">' +
+      events.map(event => '<li><div class="payer-timeline-heading"><div><strong>' + esc(payerActions[event.action] || event.action) + '</strong>' +
+        '<small>' + esc(displayDate(event.date) + ' · ' + event.author + ' · Fassung ' + event.version) + '</small></div>' +
+        (correctedVersions.has(event.version) ? '<span class="status amber">Berichtigt</span>' : '') +
+        '<span class="payer-timeline-state">Stand danach ' + status(event.status) + '</span></div><p class="long-text">' + esc(event.note) + '</p>' +
         (event.hkpDecision ? '<small>Bescheid vom ' + esc(displayDate(event.hkpDecision.noticeDate)) +
           (event.hkpDecision.subsidy != null ? ' · Festzuschuss ' + esc(money(event.hkpDecision.subsidy)) : '') + '</small>' +
           (event.hkpDecision.conditions ? '<small class="long-text">' + esc(event.hkpDecision.conditions) + '</small>' : '') : '') +
-        (event.corrects ? '<small>Berichtigung zu Fassung ' + esc(event.corrects) + '</small>' : ''),
-      esc([event.channel,event.reference].filter(Boolean).join(' · ')) +
+        (event.corrects ? '<small>Berichtigung zu Fassung ' + esc(event.corrects) + '</small>' : '') +
+      ([event.channel,event.reference].some(Boolean) ? '<small>' + esc([event.channel,event.reference].filter(Boolean).join(' · ')) + '</small>' : '') +
         (event.validUntil ? '<small>Gültig bis ' + esc(displayDate(event.validUntil)) + '</small>' : '') +
-        (event.document ? '<br><a class="text-link" href="/api/payers/' + id + '/evidence/' + event.version + '">PDF-Nachweis herunterladen</a>' : ''),
-      status(event.status) + (event.due ? '<small>Wiedervorlage ' + esc(displayDate(event.due)) + '</small>' : ''),
-    ]),'Noch keine Kommunikation, Entscheidung oder Wiedervorlage dokumentiert.'));
+        (event.due ? '<small>Wiedervorlage ' + esc(displayDate(event.due)) + '</small>' : '') +
+        (event.document ? '<a class="text-link" href="/api/payers/' + id + '/evidence/' + event.version + '">PDF-Nachweis herunterladen</a>' : '') +
+      '</li>').join('') + '</ol>' : empty('Noch keine Kommunikation, Entscheidung oder Wiedervorlage dokumentiert.'));
 }
 async function eebPage() {
   const {address,practice} = await api('/eeb/qr');
@@ -3095,8 +3112,11 @@ function ebzDeliveryPanel(id,dispatches,reports) {
       '<a class="text-link" href="/api/ebz/test-delivery-reports/' + row.id + '/download">Original-EML herunterladen</a></div>' +
       detailList([['KIM-Message-ID des Ausgangs',report.inReplyTo],['Meldender Server',report.reportingMta],
         ['Importiert',timestamp(row.imported_at) + ' · ' + row.imported_by]]) +
-      table(['Empfängerangabe','Zustellaktion','Statuscode','Diagnose'],report.recipients.map(recipient => [
-        esc(recipient.recipient),status(dsnActions[recipient.action]),esc(recipient.status),esc(recipient.diagnostic),
+      table(['Endempfänger','Zustellaktion','Statuscode','Diagnose'],report.recipients.map(recipient => [
+        esc(recipient.recipient) + (recipient.originalRecipient && recipient.originalRecipient !== recipient.recipient ?
+          '<small>Ursprünglicher Empfänger: ' + esc(recipient.originalRecipient) + '</small>' : ''),
+        '<span class="status ' + (recipient.action === 'failed' ? 'rose' : recipient.action === 'delayed' ? 'amber' : 'mint') + '">' +
+          esc(dsnActions[recipient.action] || recipient.action) + '</span>',esc(recipient.status),esc(recipient.diagnostic),
       ])) + '</section>';
   }).join('') : empty('Noch keine technischen Test-Zustellberichte importiert.');
   return panel('Technische Test-Zustellberichte',
@@ -3114,6 +3134,12 @@ async function ebzDetail(id) {
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
     pageHead(entry.title,(hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
       extensionAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
+    '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
+      [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
+        ['Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
+        ['Technische XML-Fehler',replies.filter(item => item.message.type === 'FEH').length]]
+        .map(([label,count]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(count) + '</dd></div>').join('') +
+      '</dl><p>Die Angaben beschreiben den Testverlauf. Details und Originaldateien stehen in den jeweiligen Abschnitten.</p></section>' +
     panel(hkpExtension ? 'Testmitteilung MIT 7' : 'Testantrag',detailList([
       [hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
       ['Logische Version',entry.schema_version],['Testdatum',displayDate(entry.simulated_date)],
@@ -3228,6 +3254,7 @@ function ebzDeliveryReportForm(id) {
     success(result.existing ? 'Der Test-Zustellbericht ist bereits erfasst.' : 'Test-Zustellbericht zugeordnet.');
     await render();
   });
+  dialog.querySelector('[name="synthetic"]').required = true;
 }
 async function ebzDispatchForm(id) {
   const {entry} = await api('/ebz/' + id);
@@ -3242,6 +3269,7 @@ async function ebzDispatchForm(id) {
     success('Testübergabe dokumentiert.');
     await render();
   });
+  dialog.querySelector('[name="synthetic"]').required = true;
 }
 function revokeEbzDispatchForm(id,dispatch) {
   modal('Zuordnung der Testübergabe aufheben',
@@ -3266,6 +3294,7 @@ function ebzImportForm() {
     if (location.hash === '#ebz/' + result.entry) await render();
     else go('ebz/' + result.entry);
   });
+  dialog.querySelector('[name="synthetic"]').required = true;
 }
 const messageStages = {open:'Offen',waiting:'Wartet',done:'Erledigt'};
 const messageDue = thread => Boolean(thread.work?.stage !== 'done' && thread.work?.due && thread.work.due <= state.today);

@@ -18,6 +18,7 @@ import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzTestExportHeader,r
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { bemaCatalog,gkvCase,gkvService,coverageIssues,duplicateKey,quarterId,quarterOf,
   isPsiService,psiQuarterConflict,nextPsiQuarter } from './bema.mjs';
+import { gkvSubmissionActions,gkvSubmissionState } from './gkv-submission-history.mjs';
 import { eebCasePeriod,eebCheckInUrl,eebOriginalFilename,eebUploadLimit,readEebBundle } from './eeb.mjs';
 import { invoiceBalance,invoiceDeliveryChannels,normalizeInvoiceMovement } from './invoice-finance.mjs';
 import { feeFactor,goaeCatalog,goaeFactors,goaeTypes,gozMinimum } from './goae.mjs';
@@ -6623,36 +6624,19 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     res.setHeader('Content-Disposition','attachment; filename="GKV-Interner-Pruefstand-' + snapshot.quarter + '-V' + snapshot.revision + '.json"');
     json(res,JSON.parse(snapshot.payload));
   });
-  const gkvSubmissionActions = ['send','receipt','query','reply','statement','void'];
   function gkvSubmissionQueries({quarter = null,dueBy = null}) {
-    return all(`SELECT e.id,e.snapshot,e.submission,e.data,s.quarter,s.revision,json_extract(root.data,'$.scope.department') AS department
+    const rows = all(`SELECT e.id,e.snapshot,e.submission,e.recorded,e.data,s.quarter,s.revision
       FROM gkv_submission_events e JOIN gkv_quarter_snapshots s ON s.id=e.snapshot
-      JOIN gkv_submission_events root ON root.id=e.submission
-      WHERE json_extract(e.data,'$.action')='query' AND (? IS NULL OR s.quarter=?)
-        AND (? IS NULL OR nullif(json_extract(e.data,'$.due'),'') <= ?)
-        AND NOT EXISTS (SELECT 1 FROM gkv_submission_events n
-          WHERE n.snapshot=e.snapshot AND n.submission=e.submission AND n.version>e.version
-          AND (json_extract(n.data,'$.action')='void' OR
-            (json_extract(n.data,'$.action')='reply' AND e.id=coalesce(json_extract(n.data,'$.query'),
-              (SELECT q.id FROM gkv_submission_events q WHERE q.snapshot=n.snapshot AND q.submission=n.submission
-                AND q.version<n.version AND json_extract(q.data,'$.action')='query' ORDER BY q.version DESC LIMIT 1)))))
-      ORDER BY nullif(json_extract(e.data,'$.due'),'') IS NULL,json_extract(e.data,'$.due'),e.recorded,e.id`,
-    quarter,quarter,dueBy,dueBy).map(({data,...row}) => ({...row,...JSON.parse(data)}));
-  }
-  function gkvSubmissionState(events) {
-    if (events.at(-1).data.action === 'void') return {openQueries:[],options:[]};
-    const pending = new Map();
-    let lastQuery;
-    for (const event of events) {
-      if (event.data.action === 'query') {
-        lastQuery = event.id;
-        pending.set(event.id,event);
-      }
-      if (event.data.action === 'reply') pending.delete(event.data.query ?? lastQuery);
-    }
-    const hasReceipt = events.some(event => event.data.action === 'receipt');
-    return {openQueries:[...pending.values()],
-      options:[...(hasReceipt ? [] : ['receipt']),'query',...(pending.size ? ['reply'] : []),'statement','void']};
+      WHERE (? IS NULL OR s.quarter=?) AND EXISTS (SELECT 1 FROM gkv_submission_events q
+        WHERE q.snapshot=e.snapshot AND q.submission=e.submission AND json_extract(q.data,'$.action')='query'
+          AND (? IS NULL OR nullif(json_extract(q.data,'$.due'),'') <= ?))
+      ORDER BY e.submission,e.version`,quarter,quarter,dueBy,dueBy).map(parseRecord);
+    return [...Map.groupBy(rows,event => event.submission).values()]
+      .flatMap(events => gkvSubmissionState(events).openQueries
+        .filter(event => !dueBy || event.data.due && event.data.due <= dueBy)
+        .map(({data,...event}) => ({...event,department:events[0].data.scope.department,...data})))
+      .sort((a,b) => (a.due || '9999').localeCompare(b.due || '9999') ||
+        a.recorded.localeCompare(b.recorded) || a.id.localeCompare(b.id));
   }
   function gkvSubmissionSnapshot(id) {
     const snapshot = get('SELECT id,quarter,created,payload FROM gkv_quarter_snapshots WHERE id=?',id);
@@ -6690,11 +6674,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const submission = field(input.submission,'Externe Einreichung',36,action !== 'send');
     const query = action === 'reply' ? field(input.query,'Zugehörige Rückfrage',36,true) : '';
     const reference = field(input.reference,'Externe Referenz',600,action === 'send');
-    const note = field(input.note,action === 'void' ? 'Grund für die Berichtigung' : 'Vermerk',2000,
-      ['query','reply','statement','void'].includes(action));
+    const correction = ['correct','void'].includes(action);
+    const correctedEvent = action === 'correct' ? field(input.correctedEvent,'Zu berichtigender Eintrag',36,true) : '';
+    const note = field(input.note,correction ? 'Grund für die Berichtigung' : 'Vermerk',2000,
+      correction || ['query','reply','statement'].includes(action));
     const due = input.due ? day(input.due,'Wiedervorlagedatum') : '';
     check(!due || action === 'query' && due >= date,'Wählen Sie für die Rückfrage einen Termin ab dem Eingangsdatum.');
-    check(reference || input.document || action === 'void','Erfassen Sie eine externe Referenz oder einen PDF-Nachweis.');
+    check(reference || input.document || correction,'Erfassen Sie eine externe Referenz oder einen PDF-Nachweis.');
     let scope;
     if (action === 'send') {
       const {cases} = JSON.parse(snapshot.payload);
@@ -6740,16 +6726,20 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const events = gkvSubmissionEvents(snapshot.id,submission);
         const latest = events.at(-1);
         check(latest,'Externe Einreichung nicht gefunden.',404);
-        const {openQueries,options} = gkvSubmissionState(events);
+        const {openQueries,correctable,options} = gkvSubmissionState(events);
         check(input.version === latest.version && options.includes(action),
           'Der Verlauf wurde geändert oder diese Aktion ist für den aktuellen Stand nicht verfügbar.',409);
         const parentQuery = action === 'reply' ? openQueries.find(event => event.id === query) : null;
         check(action !== 'reply' || parentQuery,'Die ausgewählte Rückfrage ist für diese Einreichung nicht mehr offen.',409);
-        const earliest = action === 'void' ? events.map(event => event.data.date).sort().at(-1) : (parentQuery || events[0]).data.date;
+        const target = action === 'correct' ? events.find(event => event.id === correctedEvent && correctable.includes(event.id)) : null;
+        check(action !== 'correct' || target,'Der ausgewählte Eintrag ist für diese Einreichung nicht berichtigbar.',409);
+        const earliest = action === 'void' ? events.map(event => event.data.date).sort().at(-1) :
+          (target || parentQuery || events[0]).data.date;
         check(date >= earliest,'Das Datum liegt vor dem zugehörigen Vorgang.');
         version = latest.version + 1;
       }
       const data = {action,date,reference,note,due,...(query ? {query} : {}),...(scope ? {scope} : {}),
+        ...(correctedEvent ? {correctedEvent} : {}),
         ...(pdf ? {document:pdf.data} : {})};
       run('INSERT INTO gkv_submission_events VALUES (?,?,?,?,?,?,?,?)',id,scope ? id : submission,snapshot.id,
         version,account.id,now(),JSON.stringify(data),pdf?.content ?? null);

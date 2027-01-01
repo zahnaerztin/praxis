@@ -322,6 +322,19 @@ scan-viewer { display:block; }
 .payer-filter span { font-size: 13px; font-weight: 600; }
 .payer-filter strong { color: #163f38; font-size: 26px; line-height: 1; }
 .payer-status { padding: 16px 18px 0; }
+.payer-timeline { list-style: none; margin: 0; padding: 0; }
+.payer-timeline li { padding: 16px 18px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.payer-timeline-heading { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 7px 10px; }
+.payer-timeline-heading > div { flex: 1 1 260px; min-width: 0; }
+.payer-timeline small { display: block; margin-top: 5px; }
+.payer-timeline p { margin-top: 10px; }
+.payer-timeline .text-link { margin-top: 9px; }
+.payer-timeline-state { color: var(--muted); font-size: 12px; }
+.ebz-overview dl { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; margin: 0; padding: 16px 18px 10px; }
+.ebz-overview dl > div { padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: #f9fcfb; }
+.ebz-overview dt { color: var(--muted); font-size: 12px; }
+.ebz-overview dd { margin: 5px 0 0; font-size: 22px; font-weight: 650; }
+.ebz-overview > p { padding: 0 18px 16px; color: var(--muted); font-size: 13px; }
 .payer-connections > div { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: #f9fcfb; }
 .payer-connections strong { display: block; margin: 0 0 7px; }
 .payer-connections p { margin: 8px 0; }
@@ -330,6 +343,7 @@ scan-viewer { display:block; }
 .payer-query strong, .payer-query span { display: block; }
 .payer-query p { margin-top: 6px; }
 @media (max-width: 700px) { .payer-filters { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (max-width: 700px) { .ebz-overview dl { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (max-width: 700px) {
   .payer-list table, .payer-list tbody, .payer-list tr, .payer-list td { display: block; }
   .payer-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

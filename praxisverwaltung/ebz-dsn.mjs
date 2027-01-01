@@ -144,10 +144,11 @@ export function readEbzTestDsn(bytes) {
   const recipients = blocks.map(block => {
     const fields = headerFields(block);
     const recipient = typedField(fields,'final-recipient');
+    const originalRecipient = typedField(fields,'original-recipient',false);
     const action = single(fields,'action').toLowerCase();
     const status = /^([245]\.\d{1,3}\.\d{1,3})(?:[ \t]*\([^()]*\))*$/.exec(single(fields,'status'))?.[1];
     check(actions.includes(action) && status,'Ein Empfängerstatus enthält einen ungültigen Statuscode oder Aktionstyp.');
-    return {recipient,action,status,diagnostic:typedField(fields,'diagnostic-code',false)};
+    return {recipient,...(originalRecipient ? {originalRecipient} : {}),action,status,diagnostic:typedField(fields,'diagnostic-code',false)};
   });
   return {inReplyTo,messageId:noticeId ? ebzMessageId(noticeId) : null,reportedAt,
     reportingMta,recipients};

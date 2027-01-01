@@ -49,4 +49,25 @@ test('tooth corrections respect patient dates and periodontal references retain 
     baselineId:baseline.id,baselineVersion:baseline.version,version:followup.version,correction:'Fiktiv'},200,'PUT');
   assert.equal(corrected.data.baselineVersion,1);
   await req('records/parstatus',{...par,type:'Befundevaluation',date:'2026-12-20',baselineId:baseline.id,baselineVersion:1},409);
+
+  const replacement = await req('records/parstatus',{...par,date:'2026-12-15',title:'Fiktiver zweiter Ausgangsbefund'});
+  const current = await req('records/' + followup.id,{...par,type:'Befundevaluation',date:'2026-12-20',baselineId:replacement.id,
+    baselineVersion:replacement.version,version:corrected.version,correction:'Fiktiver geänderter Vergleich'},200,'PUT');
+  await req('records/' + baseline.id,{...par,date:'2026-12-22',version:2,correction:'Fiktives berichtigtes Datum'},200,'PUT');
+
+  const comparisonPath = 'periodontal/' + followup.id + '/comparison';
+  const historical = await req(comparisonPath + '?version=' + followup.version);
+  assert.equal(historical.id,baseline.id);
+  assert.equal(historical.version,baseline.version);
+  assert.equal(historical.data.date,'2026-12-10');
+  assert.deepEqual(historical.observation.data,followup.data);
+  assert.equal(historical.observation.patient,patient.id);
+  assert.equal(historical.observation.version,followup.version);
+  const updated = await req(comparisonPath + '?version=' + current.version);
+  assert.equal(updated.id,replacement.id);
+  assert.equal(updated.observation.version,current.version);
+  assert.equal((await req(comparisonPath)).id,replacement.id);
+  await req(comparisonPath + '?version=999',undefined,404);
+  await req(comparisonPath + '?version=1e0',undefined,400);
+  await req('periodontal/' + replacement.id + '/comparison?version=1',undefined,404);
 });

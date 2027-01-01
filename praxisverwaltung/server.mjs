@@ -4180,15 +4180,24 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       return visibleRecord(account,saved);
     });
   });
-  route('GET', /^\/api\/periodontal\/([0-9a-f-]+)\/comparison$/, clinicalRoles, ({ account,match }) => {
+  route('GET', /^\/api\/periodontal\/([0-9a-f-]+)\/comparison$/, clinicalRoles, ({ account,match,url }) => {
     const row = recordAccess(account,match[1]);
-    check(row.kind === 'parstatus' && row.data.baselineId,'Es ist kein Vergleichsbefund zugeordnet.',404);
-    const baseline = recordAccess(account,row.data.baselineId);
+    check(row.kind === 'parstatus','Parodontalstatus nicht gefunden.',404);
+    const requested = url.searchParams.get('version');
+    check(requested === null || /^[1-9]\d*$/.test(requested) && Number.isSafeInteger(Number(requested)),
+      'Die Befundfassung ist ungültig.');
+    const observation = requested === null || Number(requested) === row.version ? row :
+      parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',row.id,Number(requested)));
+    check(observation,'Befundfassung nicht gefunden.',404);
+    const {baselineId,baselineVersion} = observation.data;
+    check(baselineId,'Dieser Befundfassung ist kein Vergleichsbefund zugeordnet.',404);
+    const baseline = recordAccess(account,baselineId);
     check(baseline.kind === 'parstatus' && baseline.patient === row.patient,'Vergleichsbefund nicht gefunden.',404);
-    const snapshot = parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',baseline.id,row.data.baselineVersion));
+    const snapshot = parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',baseline.id,baselineVersion));
     check(snapshot,'Vergleichsfassung nicht gefunden.',404);
-    audit(account.id,'parstatus.comparison.read',row.id + ':' + snapshot.version);
-    return {...snapshot,id:baseline.id};
+    audit(account.id,'parstatus.comparison.read',[row.id,observation.version,baseline.id,snapshot.version].join(':'));
+    const {version,timestamp,data} = observation;
+    return {...snapshot,id:baseline.id,...(requested === null ? {} : {observation:{id:row.id,patient:row.patient,version,timestamp,data}})};
   });
   route('POST', /^\/api\/publications\/([0-9a-f-]+)$/, clinicalRoles, async ({ req,account,match }) => {
     const input = await requestBody(req);

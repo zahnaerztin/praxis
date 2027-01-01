@@ -9033,12 +9033,21 @@ function parToothEditor(tooth,entry,previous) {
     '</div></div>' + button('Zahneintrag entfernen','par-tooth-clear','close');
 }
 async function parForm(id,patient,caseId,sourceId) {
+  const context = clinicalRecordFormContext();
   const recordId = id || sourceId;
-  const selectedRecord = recordId ? await api('/records/' + recordId) : null;
+  let selectedRecord;
+  try { selectedRecord = recordId ? await api('/records/' + recordId) : null; }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const row = id ? selectedRecord : null;
   const patientId = selectedRecord?.patient || patient;
-  const [results,cases,pinned] = await Promise.all([list('parstatus',patientId),list('gkvcase',patientId),
-    row?.data.baselineId ? api('/periodontal/' + row.id + '/comparison') : null]);
+  let results,cases,pinned,person;
+  try {
+    [results,cases,pinned,person] = await Promise.all([list('parstatus',patientId),list('gkvcase',patientId),
+      row?.data.baselineId ? api('/periodontal/' + row.id + '/comparison?version=' + encodeURIComponent(row.version)) : null,
+      api('/patients/' + patientId)]);
+  } catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
   const d = row?.data || {};
   const entries = new Map((d.teeth || []).map(tooth => [tooth.tooth,{...tooth,sites:Object.fromEntries(
     Object.entries(tooth.sites || {}).map(([site,value]) => [site,{
@@ -9047,23 +9056,31 @@ async function parForm(id,patient,caseId,sourceId) {
   )}]));
   const drafts = new Map(entries);
   const baseline = sourceId ? sourceId + ':' + selectedRecord.version : d.baselineId ? d.baselineId + ':' + d.baselineVersion : '';
+  const currentSource = sourceId ? results.find(result => result.id === sourceId) : null;
   const choices = results.filter(result => result.id !== id).map(result => [
     result.id + ':' + result.version,
     displayDate(result.data.date) + ' · ' + result.data.type + ' · Fassung ' + result.version,
   ]);
-  if (baseline && !choices.some(([key]) => key === baseline)) choices.push([baseline,'Bisher zugeordnete Fassung ' + d.baselineVersion]);
+  if (baseline && !choices.some(([key]) => key === baseline)) choices.push([baseline,sourceId ?
+    displayDate(selectedRecord.data.date) + ' · ' + selectedRecord.data.type + ' · Fassung ' + selectedRecord.version + ' · beim Öffnen ausgewählt' :
+    displayDate(pinned.data.date) + ' · ' + pinned.data.type + ' · Fassung ' + pinned.version + ' · zugeordnet']);
   const baselineEntries = new Map(results.map(result => [result.id + ':' + result.version,
     new Map(result.data.teeth.map(entry => [entry.tooth,entry]))]));
+  if (sourceId) baselineEntries.set(baseline,new Map(selectedRecord.data.teeth.map(entry => [entry.tooth,entry])));
   if (pinned) baselineEntries.set(pinned.id + ':' + pinned.version,new Map(pinned.data.teeth.map(entry => [entry.tooth,entry])));
   let selected = d.teeth?.[0]?.tooth || '18';
   let selectedSite = '';
   modal(row ? 'Parodontalstatus berichtigen' : 'Parodontalstatus erfassen',
-    '<div data-par-main>' + grid(input('title','Bezeichnung',d.title || 'Parodontalstatus','text',true) +
+    patientFormIdentity(person) + '<div data-par-main>' + grid(input('title','Bezeichnung',d.title || 'Parodontalstatus','text',true) +
       select('type','Art der Erhebung',['Erstbefund','Befundevaluation','UPT','Verlaufskontrolle'],d.type || (sourceId ? 'Verlaufskontrolle' : 'Erstbefund')) +
       input('date','Untersuchungsdatum',d.date || state.today,'date',true) +
       input('examinationTime','Untersuchungsuhrzeit',d.examinationTime,'time') +
       input('clinician','Untersuchende Person',d.clinician || state.account.name,'text',true) +
       select('baseline','Vergleichsbefund',[['','Kein Vergleichsbefund'],...choices],baseline,false) +
+      (sourceId && (!currentSource || currentSource.version !== selectedRecord.version) ?
+        '<p class="wide">Der beim Öffnen ausgewählte Ausgangsbefund ist Fassung ' + esc(selectedRecord.version) +
+        (currentSource ? '. Inzwischen ist Fassung ' + esc(currentSource.version) + ' aktuell. Für eine neue Zuordnung wählen Sie die aktuelle Fassung.' :
+          '. Laden Sie die Ansicht erneut, um die aktuelle Fassung auszuwählen.') + '</p>' : '') +
       select('caseId','PAR-Abrechnungsfall',[['','Kein PAR-Abrechnungsfall'],...cases.filter(c => c.data.department === 'PAR')
         .map(c => [c.id,c.data.title + ' · ' + c.data.quarter])],d.caseId || caseId || (sourceId ? selectedRecord.data.caseId : ''),false) +
       select('tobacco','Tabakkonsum',[['','Nicht erfasst'],'Kein Konsum','Unter 10 Zigaretten täglich oder äquivalent',
@@ -9081,6 +9098,7 @@ async function parForm(id,patient,caseId,sourceId) {
       (row ? area('correction','Grund der Berichtigung') : '')) + '</div>' +
     '<dental-chart class="par-teeth" periodontal></dental-chart><p data-par-count aria-live="polite"></p>' +
     '<section data-par-editor></section>','Parodontalstatus speichern',async form => {
+      context.checkView();
       saveTooth();
       const {baseline:choice,...values} = positionValues(form.querySelector('[data-par-main]'));
       const [baselineId,baselineVersion] = (choice || '').split(':');
@@ -9089,8 +9107,7 @@ async function parForm(id,patient,caseId,sourceId) {
         teeth:[...entries.values()],
       });
       success('Parodontalstatus gespeichert.');
-      if (id) await render();
-      else go('record/' + saved.id);
+      if (context.onOriginalView(form)) return () => id ? render() : go('record/' + saved.id);
     });
   const editor = dialog.querySelector('[data-par-editor]');
   const picker = dialog.querySelector('.par-teeth');

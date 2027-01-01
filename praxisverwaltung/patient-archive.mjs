@@ -5,6 +5,7 @@ import { check } from './domain.mjs';
 import { diagnosisSourceDate } from './diagnosis.mjs';
 import { swsServiceDetails } from './sws-patient-import.mjs';
 import { swsParMeasurement } from './sws-par.mjs';
+import { swsInvoiceDetails } from './sws-invoices.mjs';
 import { anamnesisQuestions } from './public/anamnesis-fields.js';
 import { periodontalSites } from './public/periodontal-sites.js';
 import { kfo120Assessment } from './public/kfo-assessment.mjs';
@@ -584,6 +585,15 @@ function overview(archive,files) {
         'Quellzeile':event.line,'Planreferenz im Altsystem':event.planReference,'Anlagedatum':event.date,
         'Originalfelder des Planstamms':event.fields,'Zugehörige Originalzeilen':event.parRecords.map(swsArchiveParRecord),
       })),
+      'Rechnungszeilen aus Altsystem':data.events.filter(event => event.recordType === 'R001').map(event => {
+        const detail = swsInvoiceDetails(event.fields);
+        const amount = value => value && detail.currency ? value + (detail.currency === 'EUR' ? ' Cent' : ' Pfennig') : value;
+        return {'Quellzeile':event.line,'Rechnungsnummer':event.invoiceNumber,'Rechnungsdatum':event.date,
+          'Rechnungstext':detail.description,'Rechnungsbetrag im Export':amount(detail.amount),
+          'Restbetrag im Export':amount(detail.openAmount),'Letzte Zahlung laut Export':detail.lastPayment,
+          'Originalfelder':event.fields,...(event.invoicePlan ? {'Planbezug · Quellzeile':event.invoicePlan.line,
+            'Originalfelder des Planbezugs':event.invoicePlan.fields} : {})};
+      }),
       'Zeichensatz der Originalzeilen in Akte.json':data.format?.encoding,
       'Abschlusszählung':data.hasClosingCounts ? 'Vorhanden' : 'Im Export fehlt die Abschlusszählung',
     })],

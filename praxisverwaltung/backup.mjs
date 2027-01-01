@@ -1,5 +1,5 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord,readSwsParRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
+import {readSwsHistoryRecord,readSwsInvoicePlan,readSwsParRecord,readSwsServiceSupplement,swsHistoryFingerprintInput,
   swsParPerPlanLimit,swsParRecordLimit,swsServiceSupplementLimit,swsServiceSupplementTotalLimit} from './sws-patient-import.mjs';
 import {existsSync} from 'node:fs';
 import {chmod,link,lstat,mkdir,mkdtemp,open,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
@@ -13,6 +13,7 @@ import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
 import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader,readSwsParEbz} from './ebz-reply.mjs';
 import {swsParEbzReference} from './sws-par.mjs';
+import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
 import {day} from './domain.mjs';
 import {addCalendarMonths} from './berlin-time.mjs';
 
@@ -174,8 +175,12 @@ function summary(db) {
           projected.parRecords = event.parRecords.map((extra,index) =>
             verifySourceRow(extra,event.line + index + 1,sourceLines,data.format,readSwsParRecord));
         } else assert(event.parRecords === undefined,invalid);
+        if (event.invoicePlan !== undefined) {
+          assert(projected.recordType === 'R001',invalid);
+          projected.invoicePlan = verifySourceRow(event.invoicePlan,event.line + 1,sourceLines,data.format,readSwsInvoicePlan);
+        }
         assert(event.date >= priorDate && event.recordType === projected.recordType &&
-          Object.entries(projected).every(([key,value]) => ['supplements','parRecords'].includes(key) ||
+          Object.entries(projected).every(([key,value]) => ['supplements','parRecords','invoicePlan'].includes(key) ||
             JSON.stringify(event[key]) === JSON.stringify(value)) &&
           bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&
@@ -311,6 +316,19 @@ function summary(db) {
       typeof legacy.token === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(legacy.token) &&
       !legacyInvoiceTokens.has(legacy.token),problem);
     legacyInvoiceTokens.add(legacy.token);
+    if (legacy.swsSource !== undefined) {
+      const {batch,line,fingerprint} = legacy.swsSource || {};
+      const archived = db.prepare(`SELECT v.data FROM records r JOIN revisions v ON v.record=r.id AND v.version=1
+        WHERE r.id=? AND r.patient=? AND r.kind='swshistory'`).get(batch ?? '',patient);
+      assert(archived && Number.isSafeInteger(line) && typeof fingerprint === 'string',problem);
+      const history = JSON.parse(archived.data);
+      const source = history.events.find(event => event.recordType === 'R001' && event.line === line);
+      const amounts = source && swsReceivableAmounts(source.invoiceNumber,swsInvoiceDetails(source.fields));
+      assert(amounts && source.fingerprint === fingerprint && source.invoiceNumber === invoice.number && source.date === invoice.date &&
+        amounts.amount === invoice.amount && history.sourceLabel === legacy.sourceSystem &&
+        typeof history.exportDate === 'string' && history.exportDate >= source.date && legacy.cutover >= history.exportDate &&
+        (legacy.cutover !== history.exportDate || legacy.opening === amounts.opening),problem);
+    }
     assert(tables.has('invoice_documents') && tables.has('invoice_movements') &&
       db.prepare("SELECT 1 FROM invoice_documents WHERE invoice=? AND target='invoice' AND version=1 AND digest=?").get(id,legacy.digest) &&
       !db.prepare('SELECT 1 FROM invoice_movements WHERE invoice=? AND booking_date<=?').get(id,legacy.cutover),problem);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -15,7 +16,7 @@ const header = ['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
   'X005 030000001^Testpraxis','X015 n^1^1000'];
 const bytes = lines => Buffer.from([...header,...lines,
   'X006 ' + [0,0,0,0,1,0,lines.filter(line => line.startsWith('L001 ')).length,
-    lines.filter(line => line.startsWith('L002 ')).length,0,0,0,0,
+    lines.filter(line => line.startsWith('L002 ')).length,0,lines.filter(line => line.startsWith('R001 ')).length,0,0,
     lines.filter(line => line.startsWith('P001 ')).length,0].join('^'),''].join('\n'),'latin1');
 const patientFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980']);
 const service = i => {
@@ -591,6 +592,103 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(Buffer.from(storedPar.raw,'base64').toString('latin1'),parHeader);
   assert.deepEqual(storedPar.parRecords.map(item => Buffer.from(item.raw,'base64').toString('latin1')),parChildren);
   assert.ok(storedPar.parRecords.every(item => /^[a-f0-9]{64}$/.test(item.rawDigest)));
+  const invoiceRows = [
+    'R001 RE-101^06012020^1^n^Fiktive offene Rechnung^0^12500^20012020^10012020^0^5000^15012020^1^250^ZA^2^101',
+    'R001 RE-102^07012020^1^n^Bezahlt^0^8000^20012020^10012020^-^0^^^^ZA^2^102',
+    'R001 RE-103^08012020^1^n^Gutschrift^-^3000^^^-^3000^^^^ZA^2^103',
+    'R001 RE-104^09012020^1^n^DM-Rechnung^0^2000^^^0^1500^^^^ZA^1^104',
+    'R001 RE-105^10012020^1^n^Mehrfach geliefert^0^1000^^^0^400^^^^ZA^2^105',
+    'R001 RE-105^10012020^1^n^Mehrfach geliefert^0^1000^^^0^400^^^^ZA^2^105',
+    'R001 RE-106^11012020^7^n^Eigenanteil^0^45000^^^0^10000^^^^ZA^2^106',
+    'R002 PLAN-ZE^12020^n^n',
+  ];
+  const invoiceFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
+    'R000 2','R001 FREMD^06012020^1^n^Andere Person^0^1000^^^0^1000^^^^ZA^2^201',
+    'R000 1',...invoiceRows]);
+  const invoicePreview = (await preview(invoiceFile)).result;
+  assert.equal(invoicePreview.total,7);
+  const importedInvoices = invoicePreview.events;
+  assert.ok(importedInvoices.every(item => item.recordType === 'R001'));
+  assert.deepEqual(importedInvoices.map(item => item.invoiceNumber),['RE-101','RE-102','RE-103','RE-104','RE-105','RE-105','RE-106']);
+  assert.deepEqual(importedInvoices[0].invoice,{id:'101',type:'1',settlement:'n',description:'Fiktive offene Rechnung',currency:'EUR',
+    amount:'12500',openAmount:'5000',dueDate:'2020-01-20',lastPayment:'2020-01-10',lastReminder:'2020-01-15',
+    reminderLevel:'1',reminderFee:'250',provider:'ZA',canImport:true});
+  assert.equal(importedInvoices[1].invoice.openAmount,'0');
+  assert.equal(importedInvoices[2].invoice.amount,'-3000');
+  assert.equal(importedInvoices[2].invoice.openAmount,'-3000');
+  assert.equal(importedInvoices[3].invoice.currency,'DM');
+  assert.equal(importedInvoices[3].invoice.amount,'2000');
+  assert.equal(importedInvoices[3].invoice.openAmount,'1500');
+  assert.notEqual(importedInvoices[4].line,importedInvoices[5].line);
+  assert.deepEqual(importedInvoices[6].invoicePlan,{recordType:'R002',line:importedInvoices[6].line + 1,
+    fields:['PLAN-ZE','12020','n','n']});
+  const invoiceBatch = (await request(base,{cookie:admin,body:{draft:invoicePreview.id,token:invoicePreview.token,confirmed:true}})).result;
+  assert.equal(invoiceBatch.created,7);
+  assert.deepEqual((await request(`${base}/${invoiceBatch.id}`,{cookie:clinical})).result.events,importedInvoices);
+  const planLine = importedInvoices[6].invoicePlan.line;
+  assert.equal((await request(`${base}/${invoiceBatch.id}?line=${planLine}`,{cookie:clinical})).result.events[6].line,importedInvoices[6].line);
+  const invoicePath = `patients/${patient}/sws-invoices?page=1`;
+  const invoiceList = (await request(invoicePath,{cookie:clinical})).result;
+  assert.equal(invoiceList.total,7);
+  assert.equal(invoiceList.page,1);
+  assert.equal(invoiceList.pages,1);
+  assert.deepEqual(invoiceList.events.find(item => item.line === importedInvoices[0].line),{
+    id:invoiceBatch.id,line:importedInvoices[0].line,date:'2020-01-06',invoiceNumber:'RE-101',invoice:importedInvoices[0].invoice});
+  assert.equal(invoiceList.events.filter(item => item.invoiceNumber === 'RE-105').length,2);
+  for (const cookie of [office,portal]) await request(invoicePath,{cookie,status:403});
+  assert.equal((await request(`patients/${otherPatient}/sws-invoices?page=1`,{cookie:clinical})).result.total,0);
+  await request(`patients/${patient}/sws-invoices?page=0`,{cookie:clinical,status:400});
+  const prefillPath = `${base}/${invoiceBatch.id}/invoice`;
+  const prefill = (await request(`${prefillPath}/${importedInvoices[0].line}`,{cookie:admin})).result;
+  assert.equal(prefill.number,'RE-101');
+  assert.equal(prefill.issued,'2020-01-06');
+  assert.equal(prefill.total,'125,00');
+  assert.equal(prefill.opening,'50,00');
+  assert.deepEqual(prefill.source,{batch:invoiceBatch.id,line:importedInvoices[0].line});
+  for (const item of importedInvoices.slice(1,6)) await request(`${prefillPath}/${item.line}`,{cookie:admin,status:409});
+  for (const cookie of [clinical,office,portal]) await request(`${prefillPath}/${importedInvoices[0].line}`,{cookie,status:403});
+  await request(`${prefillPath}/99999`,{cookie:admin,status:404});
+  await request(`patients/${otherPatient}/sws-history/${invoiceBatch.id}/invoice/${importedInvoices[0].line}`,{cookie:admin,status:404});
+  const duplicateInvoices = (await preview(invoiceFile)).result;
+  assert.equal(duplicateInvoices.total,0);
+  assert.equal(duplicateInvoices.duplicates,7);
+  const afterInvoiceImport = new DatabaseSync(database,{readOnly:true});
+  try { assert.deepEqual(afterInvoiceImport.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
+  finally { afterInvoiceImport.close(); }
+  const invoiceZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
+  assert.equal(invoiceZip.status,200);
+  const invoiceFiles = unzipSync(new Uint8Array(await invoiceZip.arrayBuffer()));
+  const invoiceArchive = JSON.parse(new TextDecoder().decode(invoiceFiles['Akte.json']));
+  const storedInvoices = invoiceArchive.entries.find(entry => entry.id === invoiceBatch.id).versions[0].data.events;
+  assert.equal(Buffer.from(storedInvoices[0].raw,'base64').toString('latin1'),invoiceRows[0]);
+  assert.equal(Buffer.from(storedInvoices[6].invoicePlan.raw,'base64').toString('latin1'),invoiceRows[7]);
+  const {today} = (await request('session',{cookie:admin})).result;
+  const patientInfo = (await request('records/patientinfo',{cookie:admin,body:{patient,date:today,
+    title:'Fiktiver Originalbeleg',body:'Fiktive Rechnung für den Übernahmetest.'}})).result;
+  await request(`education/${patientInfo.id}/handouts`,{cookie:admin,body:{version:patientInfo.version,confirmed:true}});
+  const originalPdf = await fetch(origin + `/api/education/${patientInfo.id}/handouts/${patientInfo.version}/pdf`,{headers:{cookie:admin}});
+  assert.equal(originalPdf.status,200);
+  const patientVersion = (await request('patients',{cookie:admin})).result.find(item => item.id === patient).version;
+  const legacyInput = {patientVersion,token:randomUUID(),number:prefill.number,date:prefill.issued,cutover:prefill.cutover,
+    amount:prefill.total,opening:prefill.opening,sourceSystem:prefill.sourceSystem,balanceReference:prefill.reference,
+    file:{filename:'originalrechnung.pdf',content:Buffer.from(await originalPdf.arrayBuffer()).toString('base64')},
+    swsSource:prefill.source,confirmed:true};
+  const legacyPath = `patients/${patient}/legacy-invoice`;
+  await request(legacyPath,{cookie:admin,body:{...legacyInput,confirmed:false},status:400});
+  await request(legacyPath,{cookie:admin,body:{...legacyInput,number:'ANDERE'},status:409});
+  await request(legacyPath,{cookie:admin,body:{...legacyInput,opening:'49,99'},status:409});
+  const legacyImported = (await request(legacyPath,{cookie:admin,body:legacyInput})).result;
+  assert.deepEqual((await request(legacyPath,{cookie:admin,body:legacyInput})).result,legacyImported);
+  await request(`${prefillPath}/${importedInvoices[0].line}`,{cookie:admin,status:409});
+  const afterReceivable = (await request(`${base}/${invoiceBatch.id}?line=${importedInvoices[0].line}`,{cookie:admin})).result;
+  assert.equal(afterReceivable.events.find(item => item.line === importedInvoices[0].line).invoice.canImport,false);
+  const legacyInvoice = (await request(`invoices/${legacyImported.id}`,{cookie:admin})).result;
+  assert.equal(legacyInvoice.row.data.number,'RE-101');
+  assert.equal(legacyInvoice.row.data.amount,12500);
+  assert.equal(legacyInvoice.row.data.financial.open,5000);
+  assert.equal(legacyInvoice.row.data.legacyInvoice.swsSource.batch,prefill.source.batch);
+  assert.equal(legacyInvoice.row.data.legacyInvoice.swsSource.line,prefill.source.line);
+  assert.match(legacyInvoice.row.data.legacyInvoice.swsSource.fingerprint,/^[a-f0-9]{64}$/);
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});
@@ -604,7 +702,18 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     assert.equal(Buffer.from(saved.events.find(event => event.recordType === 'L002').raw,'base64').toString('latin1'),finding);
     const savedPsi = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(psiImported.id).data);
     assert.equal(Buffer.from(savedPsi.events[0].raw,'base64').toString('latin1'),psi);
+    const savedInvoices = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(invoiceBatch.id).data);
+    assert.equal(Buffer.from(savedInvoices.events[0].raw,'base64').toString('latin1'),invoiceRows[0]);
+    assert.equal(Buffer.from(savedInvoices.events[6].invoicePlan.raw,'base64').toString('latin1'),invoiceRows[7]);
   } finally { backup.close(); }
+  const damagedInvoice = join(directory,'invoice-damaged.sqlite');
+  await saveBackup(database,damagedInvoice);
+  const alteredInvoice = new DatabaseSync(damagedInvoice);
+  try {
+    alteredInvoice.exec('DROP TRIGGER revision_no_update');
+    alteredInvoice.prepare("UPDATE revisions SET data=json_set(data,'$.events[6].invoicePlan.fields[0]','ANDERER-PLAN') WHERE record=?").run(invoiceBatch.id);
+  } finally { alteredInvoice.close(); }
+  await assert.rejects(saveBackup(damagedInvoice,join(directory,'invalid-invoice.sqlite')),/Importnachweis/);
   const damagedEbz = join(directory,'ebz-damaged.sqlite');
   await saveBackup(database,damagedEbz);
   const alteredEbz = new DatabaseSync(damagedEbz);

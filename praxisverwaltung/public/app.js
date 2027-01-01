@@ -514,22 +514,25 @@ async function swsHistoryPage(id,patient,selected) {
   const psiFilter = selected === 'psi';
   const parFilter = selected === 'par';
   const serviceFilter = selected === 'services';
-  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter ? ['',''] : (selected || '').split('~',2);
+  const invoiceFilter = selected === 'invoices';
+  const [selectedBatch,selectedLine] = toothFilter || psiFilter || parFilter || serviceFilter || invoiceFilter ? ['',''] : (selected || '').split('~',2);
   const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryCounts(batch) || '–'),esc(swsHistoryPeriod(batch.from,batch.to)),
     '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
   return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selectedBatch) +
-    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
+    '" data-selected-line="' + esc(selectedLine || '') + '" data-psi-filter="' + (psiFilter ? '1' : '') + '" data-par-filter="' + (parFilter ? '1' : '') + '" data-service-filter="' + (serviceFilter ? '1' : '') + '" data-invoice-filter="' + (invoiceFilter ? '1' : '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
     panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
       esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
       (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
       table(['Übernommen am','Einträge','Satzarten','Zeitraum',''],rows,'Noch kein historischer Verlauf übernommen.','Übernommene Verläufe') +
       '<div class="panel-copy actions">' + link('Historische Leistungen suchen','patient/' + id + '/sws-history/services','file') +
       link('Historische PSI-Befunde ansehen','patient/' + id + '/sws-history/psi','file') +
-      link('Historische PAR-Pläne ansehen','patient/' + id + '/sws-history/par','file') + '</div>' +
+      link('Historische PAR-Pläne ansehen','patient/' + id + '/sws-history/par','file') +
+      link('Historische Rechnungen ansehen','patient/' + id + '/sws-history/invoices','file') + '</div>' +
       '<div class="panel-copy" data-history-batch-result></div>') +
     (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (psiFilter ? panel('Historische PSI-Befunde','<div class="panel-copy" data-history-psi-result aria-live="polite"></div>') : '') +
     (parFilter ? panel('Historische PAR-Pläne','<div class="panel-copy" data-history-par-result aria-live="polite"></div>') : '') +
+    (invoiceFilter ? panel('Historische Rechnungen','<div class="panel-copy" data-history-invoice-result aria-live="polite"></div>') : '') +
     (serviceFilter ? panel('Historische Leistungen suchen','<div class="panel-copy"><p>Filtern Sie nach vollständigem Leistungscode, Planidentifikation oder Rechnungsnummer aus dem Altsystem. Leere Felder zeigen alle Leistungen.</p>' +
       '<form data-history-service-form>' + grid(input('code','Leistungscode') + input('plan','Planidentifikation') + input('invoice','Rechnungsnummer im Altsystem')) +
       '<div class="actions"><button class="btn" type="submit">Leistungen suchen</button></div></form>' +
@@ -549,6 +552,7 @@ function swsHistoryCounts(data) {
   if (data.findingsCount != null) parts.push(data.findingsCount === 1 ? '1 01-Befund' : data.findingsCount + ' 01-Befunde');
   if (data.psiCount != null) parts.push(data.psiCount === 1 ? '1 PSI-Befund' : data.psiCount + ' PSI-Befunde');
   if (data.parCount != null) parts.push(data.parCount === 1 ? '1 PAR-Plan' : data.parCount + ' PAR-Pläne');
+  if (data.invoiceCount != null) parts.push(data.invoiceCount === 1 ? '1 Rechnungssatz' : data.invoiceCount + ' Rechnungssätze');
   return parts.join(' · ');
 }
 // SWS 2.0, Abschnitt 0.2.1. Die Bedeutung gilt jeweils für das vollständige Symbol.
@@ -644,6 +648,35 @@ function swsHistoryParEvent(event,archive) {
     detailList([['Planidentifikation im Altsystem',event.planReference],['Plandatum',displayDate(event.date)]]) +
     '<details><summary>Originalfelder des Plans</summary>' + originalFields(event.planFields,planLabels) + '</details>' + records + '</details>';
 }
+function swsInvoiceAmount(value,currency) {
+  if (!/^-?\d+$/.test(value || '')) return 'Ohne Angabe';
+  const negative = value.startsWith('-');
+  const digits = (negative ? value.slice(1) : value).padStart(3,'0');
+  const whole = digits.slice(0,-2).replace(/^0+(?=\d)/,'');
+  const unit = currency === 'EUR' ? '€' : currency === 'DM' ? 'DM' : 'Pfennig/Cent (Währung offen)';
+  return (negative ? '−' : '') + whole + ',' + digits.slice(-2) + ' ' + unit;
+}
+function swsHistoryInvoiceEvent(event,archive) {
+  const invoice = event.invoice || {};
+  const shownDate = date => date ? displayDate(date) : 'Ohne Angabe';
+  const fields = (values = []) => table(['Feld','Originalwert'],values.map((field,index) => [
+    esc(String(index + 1).padStart(2,'0')),'<span class="long-text">' + esc(field || '–') + '</span>',
+  ]),'Keine Feldangaben vorhanden.','Originalfelder');
+  const plan = event.invoicePlan ? '<details data-history-entry="' + esc(event.invoicePlan.line) + '"><summary>' +
+    esc(event.invoicePlan.recordType + ' · Planbezug · Zeile ' + event.invoicePlan.line) + '</summary>' + fields(event.invoicePlan.fields) + '</details>' : '';
+  const importAction = invoice.canImport && archive?.editable ? '<div class="actions">' +
+    button('Altforderung aus dieser Rechnung übernehmen','legacy-invoice-sws:' + archive.patient + ':' + archive.batch + ':' + event.line,'file') + '</div>' : '';
+  return '<details class="qm-review" data-history-entry="' + esc(event.line) + '"><summary>' +
+    esc(displayDate(event.date) + ' · Archivierte Rechnung ' + event.invoiceNumber + ' · Zeile ' + event.line) + '</summary>' +
+    detailList([['Rechnungsnummer',event.invoiceNumber],['Rechnungs-ID im Altsystem',invoice.id],['Rechnungstyp im Export',invoice.type],
+      ['Verrechnungstyp im Export',invoice.settlement],['Rechnungstext',invoice.description],['Währung im Export',invoice.currency || 'Ohne Angabe'],
+      ['Rechnungsbetrag im Export',swsInvoiceAmount(invoice.amount,invoice.currency)],['Offener Betrag im Export',swsInvoiceAmount(invoice.openAmount,invoice.currency)],
+      ['Fälligkeitsdatum',shownDate(invoice.dueDate)],['Letzte Zahlung am',shownDate(invoice.lastPayment)],
+      ['Letzte Mahnung am',shownDate(invoice.lastReminder)],['Mahnstufe',invoice.reminderLevel],
+      ['Aufgelaufene Mahngebühr',swsInvoiceAmount(invoice.reminderFee,invoice.currency)],['Behandlerkennung',invoice.provider]]) +
+    '<p>Die Angaben stammen aus dem Rechnungssatz des Altsystems.</p>' + importAction +
+    '<details><summary>Originalfelder der Rechnung</summary>' + fields(event.invoiceFields) + '</details>' + plan + '</details>';
+}
 function swsHistoryEvents(events,archive) {
   if (!events?.length) return empty('Keine Einträge vorhanden.');
   const value = item => Array.isArray(item) ? item.join(', ') : item;
@@ -661,6 +694,7 @@ function swsHistoryEvents(events,archive) {
   const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
     '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
+    if (event.recordType === 'R001') return swsHistoryInvoiceEvent(event,archive);
     if (event.recordType === 'P001') return swsHistoryParEvent(event,archive);
     if (event.recordType === 'L006') return swsHistoryPsiEvent(event);
     if (event.recordType === 'L002') {
@@ -805,6 +839,20 @@ function setupSwsHistory(screen) {
       '<button class="btn" type="button" data-history-par-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
       '<button class="btn" type="button" data-history-par-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
+  async function loadInvoices(page) {
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-invoices?' + new URLSearchParams({page:String(page)}));
+    if (!screen.isConnected) return;
+    const target = screen.querySelector('[data-history-invoice-result]');
+    target.innerHTML = '<p>' + esc(data.total) + ' historische Rechnungssätze aus der Systemwechseldatei.</p>' +
+      table(['Rechnungsdatum','Rechnungsnummer','Rechnungsbetrag','Offener Betrag',''],data.events.map(item => [
+        esc(displayDate(item.date)),esc(item.invoiceNumber),esc(swsInvoiceAmount(item.invoice.amount,item.invoice.currency)),
+        esc(swsInvoiceAmount(item.invoice.openAmount,item.invoice.currency)),
+        link('Rechnung öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file'),
+      ]),'Keine historischen Rechnungssätze vorhanden.','Historische Rechnungen') +
+      '<nav aria-label="Seiten der historischen Rechnungen"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
+      '<button class="btn" type="button" data-history-invoice-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-history-invoice-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
+  }
   async function loadServices(page) {
     const query = new URLSearchParams({...serviceFilters,page:String(page)});
     const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-services?' + query);
@@ -857,6 +905,8 @@ function setupSwsHistory(screen) {
     if (event.target.closest('[data-history-ebz-form]')) clearEbzPreview();
   });
   screen.addEventListener('click',event => {
+    const invoicePage = event.target.closest('[data-history-invoice-page]');
+    if (invoicePage) return run(() => loadInvoices(Number(invoicePage.dataset.historyInvoicePage)));
     const ebzConfirm = event.target.closest('[data-history-ebz-confirm]');
     if (ebzConfirm) {
       if (!ebzPreview || ebzPreview.form !== ebzConfirm.closest('[data-history-ebz-form]')) return;
@@ -926,6 +976,7 @@ function setupSwsHistory(screen) {
   if (screen.dataset.toothFilter) run(() => loadTooth(1));
   else if (screen.dataset.psiFilter) run(() => loadPsi(1));
   else if (screen.dataset.parFilter) run(() => loadPar(1));
+  else if (screen.dataset.invoiceFilter) run(() => loadInvoices(1));
   else if (screen.dataset.serviceFilter) run(() => loadServices(1));
   else if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1,screen.dataset.selectedLine));
 }
@@ -7229,7 +7280,9 @@ async function invoiceView(id) {
       ['Nachweis des Restbetrags',d.legacyInvoice.balanceReference],['Übernommen am',timestamp(d.legacyInvoice.importedAt)],
       ['Originaldatei',d.legacyInvoice.filename],
     ]) + '<p class="panel-copy">Zahlungen und Rückzahlungen nach dem Stichtag erscheinen im Zahlungsverlauf.' +
-      (canBookLegacy ? '' : ' Neue Buchungen sind ab dem folgenden Tag möglich.') + '</p>') : renderInvoice(d)) +
+      (canBookLegacy ? '' : ' Neue Buchungen sind ab dem folgenden Tag möglich.') + '</p>' +
+      (clinical() && d.legacyInvoice.swsSource ? '<div class="panel-copy actions">' +
+        link('Originalzeile im Altsystem öffnen','patient/' + row.patient + '/sws-history/' + d.legacyInvoice.swsSource.batch + '~' + d.legacyInvoice.swsSource.line,'file') + '</div>' : '')) : renderInvoice(d)) +
     (staff && d.mkv ? panel('Mehrkostenvereinbarung','<div class="panel-copy">' + link('Vereinbarung öffnen','record/' + d.mkv.agreement,'plan') + '</div>') : '') +
     (staff && d.kva ? panel('Kostenvoranschlag',
       detailList([['Dokumentnummer',d.kva.reference],['Übernommene Fassung',d.kva.version],
@@ -7784,24 +7837,31 @@ async function encodePdfFile(file) {
   for (let i=0;i<bytes.length;i+=8192) binary += String.fromCharCode(...bytes.slice(i,i+8192));
   return {filename:file.name,content:btoa(binary)};
 }
-async function legacyInvoiceForm() {
+async function legacyInvoiceForm(sourcePatient = '',sourceBatch = '',sourceLine = '') {
   const importRoute = location.hash;
-  const people = await patients();
+  const [people,prefill,sourcePatientData] = await Promise.all([
+    patients(),
+    sourcePatient ? api('/patients/' + encodeURIComponent(sourcePatient) + '/sws-history/' + encodeURIComponent(sourceBatch) + '/invoice/' + encodeURIComponent(sourceLine)) : null,
+    sourcePatient ? api('/patients/' + encodeURIComponent(sourcePatient)) : null,
+  ]);
   if (location.hash !== importRoute) return;
   let token = crypto.randomUUID();
-  let patient = null;
+  let patient = sourcePatientData;
   let patientSelection = 0;
   modal('Altforderung übernehmen',
     '<p class="panel-copy">Gleichen Sie die ausgestellte Rechnung und den offenen Restbetrag mit den Unterlagen des Altsystems ab.</p>' +
     select('patient','Patientenakte',[['','Bitte auswählen'],...people.map(p =>
-      [p.id,p.name + ' · #' + p.number + ' · ' + displayDate(p.details.birth)])],'') +
-    '<div data-legacy-patient></div>' + grid(
-      input('number','Ursprüngliche Rechnungsnummer','','text',true) +
-      input('date','Datum der ursprünglichen Rechnung','','date',true) +
-      input('cutover','Restbetrag zum Stichtag','','date',true) +
-      input('amount','Ursprünglicher Rechnungsbetrag in Euro','','text',true) +
-      input('opening','Offener Restbetrag zum Stichtag in Euro','','text',true) +
-      input('sourceSystem','Herkunftssystem','','text',true) +
+      [p.id,p.name + ' · #' + p.number + ' · ' + displayDate(p.details.birth)])],sourcePatient) +
+    '<div data-legacy-patient>' + (patient ? detailList([['Patientenakte',patient.name],['Aktennummer','#' + patient.number],
+      ['Geburtsdatum',displayDate(patient.details.birth)]]) : '') + '</div>' +
+    (prefill ? '<p class="panel-copy">Die Rechnung und der zum Export dokumentierte Restbetrag stammen aus dem archivierten Altsystem. ' +
+      'Prüfen Sie den Restbetrag für den gewählten Stichtag anhand eines Nachweises. Quelle: ' + esc(prefill.reference) + '</p>' : '') + grid(
+      input('number','Ursprüngliche Rechnungsnummer',prefill?.number || '','text',true) +
+      input('date','Datum der ursprünglichen Rechnung',prefill?.issued || '','date',true) +
+      input('cutover','Restbetrag zum Stichtag',prefill?.cutover || '','date',true) +
+      input('amount','Ursprünglicher Rechnungsbetrag in Euro',prefill?.total || '','text',true) +
+      input('opening','Offener Restbetrag zum Stichtag in Euro',prefill?.opening || '','text',true) +
+      input('sourceSystem','Herkunftssystem',prefill?.sourceSystem || '','text',true) +
       area('balanceReference','Nachweis des offenen Restbetrags','') +
       input('file','Ursprüngliche Rechnung als PDF','','file',true)) +
     '<p class="panel-copy">Der Restbetrag umfasst Zahlungen bis einschließlich des Stichtags. Weitere Buchungen werden ab dem folgenden Tag erfasst.</p>' +
@@ -7815,6 +7875,7 @@ async function legacyInvoiceForm() {
       const confirmed = form.elements.confirmed.checked;
       const requestToken = token;
       const controls = Array.from(form.querySelectorAll('input,select,textarea,button'));
+      const disabledBefore = controls.map(control => control.disabled);
       const close = dialog.querySelector('.dialog-heading button');
       const preventCancel = event => event.preventDefault();
       controls.forEach(control => { control.disabled = true; });
@@ -7825,17 +7886,22 @@ async function legacyInvoiceForm() {
         const saved = await api('/patients/' + patientId + '/legacy-invoice','POST',{
           patientVersion:patient.version,token:requestToken,number:values.number,date:values.date,cutover:values.cutover,
           amount:values.amount,opening:values.opening,sourceSystem:values.sourceSystem,
-          balanceReference:values.balanceReference,file:encoded,confirmed,
+          balanceReference:values.balanceReference,file:encoded,confirmed,...(prefill ? {swsSource:prefill.source} : {}),
         });
         if (location.hash !== importRoute || !dialog.open || dialog.querySelector('form') !== form || !form.isConnected) return;
         return () => go('record/' + saved.id);
       } finally {
         dialog.removeEventListener('cancel',preventCancel);
-        controls.forEach(control => { control.disabled = false; });
+        controls.forEach((control,index) => { control.disabled = disabledBefore[index]; });
         close.disabled = false;
       }
     });
   const form = dialog.querySelector('form');
+  if (prefill) {
+    form.elements.patient.disabled = true;
+    form.elements.cutover.min = prefill.cutover;
+    for (const name of ['number','date','amount','sourceSystem']) form.elements[name].readOnly = true;
+  }
   form.elements.number.maxLength = 60;
   form.elements.sourceSystem.maxLength = 120;
   form.elements.confirmed.required = true;
@@ -12517,6 +12583,7 @@ async function runAction(action, target) {
     }
     case 'legacy-documents': await legacyDocumentsForm(a); break;
     case 'legacy-invoice': await legacyInvoiceForm(); break;
+    case 'legacy-invoice-sws': await legacyInvoiceForm(a,b,c); break;
     case 'visit-refresh': await render(); break;
     case 'visit-action': await visitAction(a,b,c,target); break;
     case 'visit-note': {

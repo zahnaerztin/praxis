@@ -56,10 +56,16 @@ function swsFields(payload,separator,escape,encoding,trim = true) {
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
-  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001'].includes(recordType) &&
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002','L006','P001','R001'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'R001') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    const invoiceDate = date(fields[1] || '');
+    check(fields[0]?.trim() && invoiceDate,'Ein Rechnungssatz enthält keine gültige Rechnungsnummer oder kein gültiges Rechnungsdatum.');
+    return {recordType,date:invoiceDate,invoiceNumber:fields[0],fields};
+  }
   if (recordType === 'P001') {
     const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
     const planDate = date(fields[1] || '');
@@ -95,6 +101,19 @@ export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
 }
+export function readSwsInvoicePlan(raw,{encoding,separator,escape}) {
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && recordType === 'R002' &&
+    ['ANSI','ASCII','C850','C437'].includes(encoding) &&
+    typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
+    separator !== escape,'Der historische Rechnungszusatz ist ungültig.');
+  const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+  check(fields[0]?.trim() && fields.slice(4).every(field => field === '') &&
+    (!fields[1] || /^[1-4](?!0000)\d{4}$/.test(fields[1])) &&
+    [2,3].every(index => !fields[index] || ['j','n'].includes(fields[index])),
+  'Die Planangaben zur historischen Rechnung sind ungültig.');
+  return {recordType,fields};
+}
 export function readSwsParRecord(raw,{encoding,separator,escape}) {
   const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
   check(raw instanceof Uint8Array && raw.length <= 1024 && /^P\d{3}$/.test(recordType) &&
@@ -128,6 +147,14 @@ export function readSwsServiceSupplement(raw,{encoding,separator,escape}) {
   return {recordType,fields};
 }
 export function swsHistoryFingerprintInput(event,occurrence) {
+  if (event.recordType === 'R001') {
+    const canonicalFields = fields => {
+      const result = fields.slice();
+      while (result.at(-1) === '') result.pop();
+      return result;
+    };
+    return ['R001',canonicalFields(event.fields),event.invoicePlan ? canonicalFields(event.invoicePlan.fields) : null,occurrence];
+  }
   if (event.recordType === 'P001') {
     const canonicalFields = fields => {
       const result = fields.slice();
@@ -188,6 +215,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let serviceGroup=null, supplementCount=0;
   let parScope=false, parSelected=false, parGroup=null, parRecordCount=0;
   let parPlanCount=0, declaredParPlanCount=null;
+  let invoiceScope=false, invoiceSelected=false, invoiceGroup=null;
+  let invoiceCount=0, declaredInvoiceCount=null, exportDate='';
   let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
@@ -217,9 +246,15 @@ function createSwsParser(name, billingNumber, historyMatch) {
       parSelected=false;
       parGroup=null;
     }
+    if (code[0]!=='R') {
+      invoiceScope=false;
+      invoiceSelected=false;
+      invoiceGroup=null;
+    }
+    if (!['R001','R002'].includes(code)) invoiceGroup=null;
     if (code[0]!=='S' && code[0]!=='X') current=null;
     if (!['L001','L003','L004','L005','L007'].includes(code)) serviceGroup=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code[0] === 'P' || ['L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code[0] === 'P' || ['R000','R001','R002','L000','L001','L002','L003','L004','L005','L006','L007'].includes(code)))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -235,6 +270,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
     } else if (code==='X003') {
       const f=fields();
       check(f.length===4 && f[0] && date(f[1]) && /^([01]\d|2[0-3])[0-5]\d$/.test(f[2]) && f[3]==='2.0', 'Die SWS-Version oder Exportangaben sind ungültig.');
+      exportDate=date(f[1]);
     } else if (code==='X004') {
       const f=fields();
       check(f.length===1 && /^\d{1,15}$/.test(f[0]) && Number.isSafeInteger(Number(f[0])), 'Die SWS-Stempelnummer ist ungültig.'); stamp=Number(f[0]);
@@ -254,8 +290,37 @@ function createSwsParser(name, billingNumber, historyMatch) {
         declaredFindingCount=Number(f[7]);
         check(/^\d{1,15}$/.test(f[12] || '') && Number.isSafeInteger(Number(f[12])), 'Der PAR-Planzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
         declaredParPlanCount=Number(f[12]);
+        check(/^\d{1,15}$/.test(f[9] || '') && Number.isSafeInteger(Number(f[9])), 'Der Rechnungszähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+        declaredInvoiceCount=Number(f[9]);
       }
       ended=true; current=null;
+    } else if (code==='R000') {
+      invoiceScope=false; invoiceSelected=false; invoiceGroup=null;
+      check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den Rechnungsdaten.');
+      const f=fields();
+      check(f.length===1 && f[0], 'Eine Patientenidentifikation für Rechnungsdaten fehlt oder ist mehrdeutig.');
+      const sourceId=sourcePatientKey(f[0],keyFormat);
+      invoiceScope=true;
+      const matches=historyMatch(stamp,sourceId);
+      check(typeof matches === 'boolean', 'Die Auswahl für den Behandlungsverlauf ist ungültig.');
+      if (matches) {
+        check(matchedSourceId === null || matchedSourceId === sourceId, 'Der Behandlungsverlauf darf nur für eine Patientenidentifikation ausgewählt werden.');
+        matchedSourceId=sourceId;
+        invoiceSelected=true;
+      }
+    } else if (code==='R001') {
+      check(invoiceScope,'Ein Rechnungssatz steht außerhalb eines zugeordneten Patientenblocks.');
+      invoiceCount++;
+      invoiceGroup={event:null,hasPlan:false};
+      if (invoiceSelected) {
+        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.',413);
+        invoiceGroup.event={line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')};
+        history.push(invoiceGroup.event);
+      }
+    } else if (code==='R002') {
+      check(invoiceScope && invoiceGroup && !invoiceGroup.hasPlan,'Ein Rechnungszusatz steht ohne unmittelbar zugeordnete Rechnung oder ist mehrfach vorhanden.');
+      invoiceGroup.hasPlan=true;
+      if (invoiceSelected) invoiceGroup.event.invoicePlan={...readSwsInvoicePlan(raw,{encoding,separator,escape}),line,raw:Buffer.from(raw).toString('base64')};
     } else if (code==='P000') {
       parScope=false; parSelected=false; parGroup=null;
       check(keyFormat && ['X003','X004','X005'].every(x=>seen.has(x)), 'Erforderliche SWS-Parameter fehlen vor den PAR-Plandaten.');
@@ -372,6 +437,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       'Der Befundzähler im SWS-Abschlusssatz stimmt nicht mit den Befundsätzen überein.');
     check(declaredParPlanCount === null || declaredParPlanCount === parPlanCount,
       'Der PAR-Planzähler im SWS-Abschlusssatz stimmt nicht mit den PAR-Plänen überein.');
+    check(declaredInvoiceCount === null || declaredInvoiceCount === invoiceCount,
+      'Der Rechnungszähler im SWS-Abschlusssatz stimmt nicht mit den Rechnungssätzen überein.');
     const filename = typeof name === 'string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
     check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
     check(Number(filename[1]) === stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');
@@ -381,7 +448,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
       }
       delete row._seen;
     }
-    return historyMatch ? {stamp,format:{encoding,separator,escape},hasClosingCounts:ended,rows,history} : {stamp,rows};
+    return historyMatch ? {stamp,format:{encoding,separator,escape},exportDate,hasClosingCounts:ended,rows,history} : {stamp,rows};
   }
   return {record, finish};
 }

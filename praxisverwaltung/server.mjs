@@ -65,6 +65,7 @@ import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
 import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsSourceLimit } from './sws-patient-import.mjs';
 import { swsParEbzReference,swsParMeasurement } from './sws-par.mjs';
+import { swsInvoiceDetails,swsReceivableAmounts } from './sws-invoices.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -2651,7 +2652,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Die Einstellungen wurden während des Einlesens geändert. Prüfen Sie die Datei erneut.',409);
       check(get('SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?',session,account.id,Date.now()),
         'Die Anmeldung ist abgelaufen. Melden Sie sich erneut an.',401);
-      return {...staged,id:randomUUID(),owner:account.id,session,billingNumber};
+      return {...staged,id:randomUUID(),owner:account.id,session,billingNumber,sourceLabel};
     } finally { swsUploadActive = false; }
   }
   function saveSwsDraft(draft) {
@@ -2718,21 +2719,35 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   const swsHistoryPageSize = 50;
   const swsParEbzSummary = 'SELECT line,digest,length(xml) AS size,type,mode,uploaded FROM sws_par_ebz_files WHERE batch=?';
+  const swsInvoiceKey = id => /^\d+$/.test(id || '') ? id.replace(/^0+(?=\d)/,'') : '';
+  function swsInvoiceOccurrences(events,event,fields) {
+    const key = swsInvoiceKey(fields[16]);
+    return events.filter(item => item.recordType === 'R001' &&
+      (item.invoiceNumber === event.invoiceNumber || (key && swsInvoiceKey(item.fields[16]) === key))).length;
+  }
+  const swsInvoiceView = (event,fields,occurrences = 1) => {
+    const invoice = swsInvoiceDetails(fields);
+    return {...invoice,canImport:occurrences === 1 && Boolean(swsReceivableAmounts(event.invoiceNumber,invoice)) &&
+      !invoiceNumberInUse(event.invoiceNumber)};
+  };
   const swsHistoryPage = (events,page,ebzFiles = new Map()) => {
     const total = events.length;
     const findingsCount = events.filter(event => event.recordType === 'L002').length;
     const psiCount = events.filter(event => event.recordType === 'L006').length;
     const parCount = events.filter(event => event.recordType === 'P001').length;
+    const invoiceCount = events.filter(event => event.recordType === 'R001').length;
     const pages = Math.max(1,Math.ceil(total / swsHistoryPageSize));
     check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
     const offset = (page - 1) * swsHistoryPageSize;
-    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,supplements,parRecords,...event}) => {
+    return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,supplements,parRecords,invoicePlan,...event}) => {
       if (event.recordType === 'P001') return {...event,planFields:fields,parRecords:parRecords.map(({recordType,fields,line}) =>
         ({recordType,fields,line,measurement:swsParMeasurement(recordType,fields),
           ebzReference:swsParEbzReference({recordType,fields}),ebzFile:ebzFiles.get(line)}))};
+      if (event.recordType === 'R001') return {...event,invoice:swsInvoiceView(event,fields,swsInvoiceOccurrences(events,event,fields)),invoiceFields:fields,
+        ...(invoicePlan ? {invoicePlan:{recordType:invoicePlan.recordType,line:invoicePlan.line,fields:invoicePlan.fields}} : {})};
       return event.recordType ? event : {...event,serviceDetails:swsServiceDetails(event.code,fields),
         ...(supplements ? {supplements:supplements.map(({recordType,fields,line}) => ({recordType,fields,line}))} : {})};
-    }),page,pages,total,findingsCount,psiCount,parCount,servicesCount:total-findingsCount-psiCount-parCount,
+    }),page,pages,total,findingsCount,psiCount,parCount,invoiceCount,servicesCount:total-findingsCount-psiCount-parCount-invoiceCount,
       from:events[0]?.date || '',to:events.at(-1)?.date || ''};
   };
   function checkSwsHistory(draft,page) {
@@ -2752,9 +2767,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       json_extract(c.data,'$.from') AS "from",json_extract(c.data,'$.to') AS "to",
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='L002') AS findingsCount,
       (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='L006') AS psiCount,
-      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='P001') AS parCount
+      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='P001') AS parCount,
+      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='R001') AS invoiceCount
       FROM current_records c WHERE c.patient=? AND c.kind='swshistory' ORDER BY c.timestamp DESC,c.id`,patient.id)
-      .map(batch => ({...batch,servicesCount:batch.count-batch.findingsCount-batch.psiCount-batch.parCount}));
+      .map(batch => ({...batch,servicesCount:batch.count-batch.findingsCount-batch.psiCount-batch.parCount-batch.invoiceCount}));
     return {linked:Boolean(swsHistoryLink(patient.id)),batches};
   });
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/preview$/, ['admin'], async ({req,account,url,token,match}) => {
@@ -2763,7 +2779,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(source,'Für diese Akte fehlt die Zuordnung aus einer SWS-Stammdatenübernahme.',409);
     const draft = await stageSwsUpload(req,account,token,async (chunks,billingNumber) => {
       const historyMatch = (stamp,sourceId) => source.source === sha(JSON.stringify([billingNumber,stamp,sourceId]));
-      const {fileDigest,stamp,format,hasClosingCounts,rows,history} =
+      const {fileDigest,stamp,format,hasClosingCounts,rows,history,exportDate} =
         await parseSwsPatientStream(chunks,url.searchParams.get('name'),billingNumber,{historyMatch});
       const identity = rows.find(row => historyMatch(stamp,row.sourceId));
       const current = readPatient(patient.id);
@@ -2782,9 +2798,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         return {...event,occurrence,fingerprint:sha(JSON.stringify(swsHistoryFingerprintInput(event,occurrence))),
           rawDigest:sha(Buffer.from(event.raw,'base64')),
           ...(event.supplements ? {supplements:withSourceDigests(event.supplements)} : {}),
-          ...(event.parRecords ? {parRecords:withSourceDigests(event.parRecords)} : {})};
+          ...(event.parRecords ? {parRecords:withSourceDigests(event.parRecords)} : {}),
+          ...(event.invoicePlan ? {invoicePlan:withSourceDigests([event.invoicePlan])[0]} : {})};
       }).sort((a,b) => a.date.localeCompare(b.date) || a.line - b.line);
-      return {purpose:'history',patient:patient.id,events,fileDigest,stamp,format,hasClosingCounts,patientVersion:current.version};
+      return {purpose:'history',patient:patient.id,events,fileDigest,stamp,format,hasClosingCounts,exportDate,patientVersion:current.version};
     });
     const {preview} = checkSwsHistory(draft,1);
     audit(account.id,'sws.history.preview',patient.id);
@@ -2814,6 +2831,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const row = saveRecord('swshistory',draft.patient,{title:'Verlauf aus Altsystem',
         date:current.preview.to,from:current.preview.from,to:current.preview.to,count:current.events.length,
         fileDigest:draft.fileDigest,stamp:draft.stamp,format:draft.format,hasClosingCounts:draft.hasClosingCounts,
+        exportDate:draft.exportDate,sourceLabel:draft.sourceLabel,
         events:current.events},account.id);
       for (const event of current.events) run('INSERT INTO sws_history_items(patient,fingerprint,record) VALUES (?,?,?)',
         draft.patient,event.fingerprint,row.id);
@@ -2831,7 +2849,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(/^\d+$/.test(requestedLine),'Die Zeilennummer ist ungültig.');
       const line = Number(requestedLine);
       const index = row.data.events.findIndex(event => event.line === line ||
-        (event.supplements || event.parRecords)?.some(extra => extra.line === line));
+        event.invoicePlan?.line === line || (event.supplements || event.parRecords)?.some(extra => extra.line === line));
       check(index >= 0,'Die Zeile gehört nicht zu diesem Verlauf.',404);
       pageNumber = Math.floor(index / swsHistoryPageSize) + 1;
     }
@@ -2839,6 +2857,29 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const page = swsHistoryPage(row.data.events,pageNumber,ebzFiles);
     audit(account.id,'sws.history.read',row.id);
     return {id:row.id,recorded:row.timestamp,hasClosingCounts:row.data.hasClosingCounts,...page};
+  });
+  function swsInvoiceSource(patient,batch,line) {
+    check(typeof batch === 'string' && /^[0-9a-f-]{36}$/.test(batch) && Number.isSafeInteger(line) && line > 0,
+      'Die historische Rechnungszeile wurde nicht gefunden.',404);
+    const row = readRecord(batch);
+    check(row?.patient === patient && row.kind === 'swshistory','Die historische Rechnungszeile wurde nicht gefunden.',404);
+    const event = row.data.events.find(item => item.recordType === 'R001' && item.line === line);
+    check(event,'Die historische Rechnungszeile wurde nicht gefunden.',404);
+    const invoice = swsInvoiceDetails(event.fields);
+    const amounts = swsReceivableAmounts(event.invoiceNumber,invoice);
+    const {exportDate,sourceLabel} = row.data;
+    check(amounts && swsInvoiceOccurrences(row.data.events,event,event.fields) === 1 && sourceLabel &&
+      exportDate >= event.date && exportDate <= localDay() && (!event.fields[8] || invoice.lastPayment && invoice.lastPayment <= exportDate),
+    'Diese Quellzeile liefert keinen eindeutigen offenen Euro-Restbetrag zum Exportstichtag. Prüfen Sie die Altforderung anhand der Originalunterlagen.',409);
+    return {batch,line,event,exportDate,sourceLabel,...amounts};
+  }
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)\/invoice\/(\d+)$/, ['admin'], ({account,match}) => {
+    const {batch,line,event,exportDate,sourceLabel,amount,opening} = swsInvoiceSource(match[1],match[2],Number(match[3]));
+    check(!invoiceNumberInUse(event.invoiceNumber),'Diese Rechnungsnummer ist bereits vorhanden.',409);
+    const euro = value => (value / 100).toFixed(2).replace('.',',');
+    audit(account.id,'sws.invoice.prefill',batch + ':' + line);
+    return {number:event.invoiceNumber,issued:event.date,total:euro(amount),opening:euro(opening),cutover:exportDate,
+      reference:'SWS-Rechnung ' + event.invoiceNumber + ' · Quellzeile ' + line,sourceSystem:sourceLabel,source:{batch,line}};
   });
   function swsEbzSource(account,match) {
     const row = recordAccess(account,match[2]);
@@ -2973,6 +3014,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       json_extract(e.value,'$.planReference') AS planReference,json_array_length(e.value,'$.parRecords') AS recordCount` + from +
       ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',patient.id,pageSize,(page-1)*pageSize);
     audit(account.id,'sws.par.read',patient.id);
+    return {events,total,page,pages};
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-invoices$/, clinicalRoles, ({account,match,url}) => {
+    const patient = readPatient(match[1]);
+    const page = Number(url.searchParams.get('page') ?? 1);
+    const from = ` FROM current_records c, json_each(c.data,'$.events') e
+      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType')='R001'`;
+    const {total} = get('SELECT count(*) AS total' + from,patient.id);
+    const pageSize = 30;
+    const pages = Math.max(1,Math.ceil(total/pageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    const events = all(`SELECT c.id,json_extract(e.value,'$.date') AS date,json_extract(e.value,'$.line') AS line,
+      json_extract(e.value,'$.invoiceNumber') AS invoiceNumber,json_extract(e.value,'$.fields') AS fields` + from +
+      ' ORDER BY date DESC,c.timestamp DESC,c.id,line LIMIT ? OFFSET ?',patient.id,pageSize,(page-1)*pageSize)
+      .map(({fields,...event}) => ({...event,invoice:swsInvoiceView(event,JSON.parse(fields))}));
+    audit(account.id,'sws.invoice.read',patient.id);
     return {events,total,page,pages};
   });
   route('POST', /^\/api\/patients$/, staffRoles, async ({ req,account }) => {
@@ -4708,6 +4765,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const opening = decimal(input.opening,'Offener Betrag zum Stichtag',1,amount);
     const sourceSystem = field(input.sourceSystem,'Herkunftssystem',120,true);
     const balanceReference = field(input.balanceReference,'Nachweis zum offenen Betrag',1000,true);
+    let swsSource;
+    if (input.swsSource !== undefined) {
+      check(account.role === 'admin','Die Übernahme aus einer SWS-Quellzeile ist der Praxisleitung vorbehalten.',403);
+      const source = swsInvoiceSource(match[1],input.swsSource?.batch,input.swsSource?.line);
+      check(number === source.event.invoiceNumber && date === source.event.date && amount === source.amount &&
+        sourceSystem === source.sourceLabel && cutover >= source.exportDate && (cutover !== source.exportDate || opening === source.opening),
+      'Rechnungsdaten oder Restbetrag passen nicht zur ausgewählten SWS-Quellzeile und zum Stichtag.',409);
+      swsSource = {batch:source.batch,line:source.line,fingerprint:source.event.fingerprint};
+    }
     check(input.file && typeof input.file === 'object' && !Array.isArray(input.file),'Wählen Sie die Originalrechnung als PDF.');
     const title = 'Altrechnung ' + number;
     const {content,data:file} = readPdf({...input.file,title});
@@ -4715,7 +4781,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(filename.isWellFormed() && /\.pdf$/i.test(filename) && !/[\\/:\u0000-\u001f\u007f]/.test(filename),
       'Verwenden Sie einen üblichen PDF-Dateinamen.');
     const digest = sha(content);
-    const fingerprint = sha(JSON.stringify({patientVersion,number,date,cutover,amount,opening,sourceSystem,balanceReference,filename,digest}));
+    const fingerprint = sha(JSON.stringify({patientVersion,number,date,cutover,amount,opening,sourceSystem,balanceReference,filename,digest,swsSource}));
     const patient = readPatient(match[1]);
     const retry = () => {
       const saved = get(`SELECT id,patient,json_extract(data,'$.legacyInvoice.fingerprint') AS fingerprint FROM current_records
@@ -4750,6 +4816,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const row = saveRecord('invoice',patient.id,{title,number,date,amount,items:[],due:'',status:'Freigegeben',released:importedAt,
         recipient:{name:patient.name},
         legacyInvoice:{sourceSystem,balanceReference,cutover,opening,importedAt,filename,digest,token,fingerprint,pages,
+          ...(swsSource ? {swsSource} : {}),
           ...(scan ? {fileScan:scan} : {})}},account.id);
       run("INSERT INTO invoice_documents VALUES (?,'invoice',?,?,?)",row.id,row.version,content,digest);
       audit(account.id,'legacy_invoice.import',row.id);

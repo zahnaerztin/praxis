@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../server.mjs';
+import { pdfPython } from '../invoice-pdf.mjs';
+import { saveBackup } from '../backup.mjs';
+
+const date = '2026-12-31';
+const input = {type:'HKP',date,title:'Fiktiver HKP',body:'Krone',standard:'Regelversorgung',care:'Regelversorgung',
+  planType:'06',bonus:'0',labLocation:'Berlin',teeth:[{tooth:'16',finding:'ww',standard:'K',therapy:'K'}],
+  findings:[{number:'1.1',regions:'16',count:'1'}],bema:[{number:'20a',count:'1'}],goz:[],
+  hBema:'500',hGoz:'0',materials:'0',subsidy:'239,03'};
+
+test('continuation binds external settlement, exact historical basis, remaining amount and new approval',async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date(date + 'T09:00:00Z')});
+  const directory = await mkdtemp(join(tmpdir(),'hkp-continuation-'));
+  const database = join(directory,'case.sqlite');
+  const probe = createServer();
+  await new Promise(resolve => probe.listen(0,'127.0.0.1',resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const origin = 'http://127.0.0.1:' + port;
+  const server = createApp({database,origin,demo:true});
+  await new Promise(resolve => server.listen(port,'127.0.0.1',resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(directory,{recursive:true,force:true}); });
+  const call = (cookie = '') => async (path,body,status=200,method=body ? 'POST' : 'GET') => {
+    const response = await fetch(origin + '/api/' + path,{method,headers:{origin,cookie,'content-type':'application/json'},
+      body:body && JSON.stringify(body)});
+    const value = response.headers.get('content-type')?.includes('json') ? await response.json() : Buffer.from(await response.arrayBuffer());
+    assert.equal(response.status,status,Buffer.isBuffer(value) ? path : JSON.stringify({path,value}));
+    return path === 'login' ? call(response.headers.get('set-cookie').split(';')[0]) : value;
+  };
+  const team = await call()('login',{login:'demo',password:'PraxisDemo-2026'});
+  const portal = await call()('login',{login:'mia.demo',password:'PortalDemo-2026'});
+  const patient = (await team('patients')).find(p => p.name === 'Mia Hoffmann');
+  const pdf = spawnSync(pdfPython(),['-I','-B','-c',
+    'import sys; from reportlab.pdfgen import canvas; p=canvas.Canvas(sys.stdout.buffer); p.drawString(72,700,"Fiktiver Nachweis"); p.save()']);
+  assert.equal(pdf.status,0);
+  const document = {title:'Fiktiver Nachweis',filename:'nachweis.pdf',content:pdf.stdout.toString('base64')};
+  const proof = await team('records/attachment',{...document,patient:patient.id});
+  const source = await team('records/plan',{...input,patient:patient.id});
+  const path = 'hkp/' + source.id;
+  const discussed = await team(path + '/action',{version:source.version,action:'discuss',date,confirmed:true});
+  const accepted = await team(path + '/action',{version:discussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'});
+  const payer = await team('records/payer',{patient:patient.id,date,title:'Bescheid',status:'Offen',body:'Test',category:'Zahnersatz und HKP',plan:source.id});
+  const event = {version:payer.version,action:'approve',date,note:'Fiktiv',channel:'Post',reference:'Bescheid',
+    hkpConfirmed:true,noticeDate:date,subsidy:'239,03',document};
+  const approval = await team('payers/' + payer.id + '/events',event);
+  const note = await team('records/note',{patient:patient.id,date,title:'Abbruch',body:'Fiktiver Abbruch',
+    treatmentPlan:{id:source.id,version:accepted.version}});
+  const review = await team(path + '/partial-review',{version:accepted.version,confirmed:true,payer:payer.id,payerVersion:approval.version,
+    note:note.id,noteVersion:note.version,reason:'Abbruch',treatmentState:'Präparation',insurerInformation:'Kasse informiert',
+    rows:[{findingIndex:0,caseNumber:'8.1',quantity:'1',baseAmount:'239,03',confirmedAmount:'119,52'}]});
+  const draftId = (await team(path + '/partial-invoice',{version:accepted.version,reviewVersion:review.version,confirmed:true})).id;
+  const draft = await team('records/' + draftId);
+  const item = {type:'BEMA',code:'22',partialBasis:'20a',completion:'Teilleistung',date,tooth:'16',
+    description:'Teilleistung',quantity:'1',fee:'200',factor:'1'};
+  const updated = await team('records/' + draftId,{...draft.data,version:draft.version,items:[item]},200,'PUT');
+  const issued = await team('invoices/' + draftId + '/action',{version:updated.version,action:'Freigeben',
+    partialConfirmed:true,partialInsurerNotified:true,partialFeeReview:'Fachlich geprüft'});
+  const context = await team(path + '/continuation');
+  assert.equal(context.invoice.id,draftId);
+  const followupPlan = {...input,title:'Folge-HKP',hBema:'200',subsidy:'119,51'};
+  const request = {invoice:draftId,invoiceVersion:context.invoice.version,evidence:proof.id,externalDate:date,externalKind:'KZV',
+    externalReference:'Fiktive KZV-Teilabrechnung',confirmed:true,allocations:['119,51'],plan:followupPlan};
+  const invalidPdf = await team('records/attachment',{patient:patient.id,title:'Kein lesbares PDF',filename:'defekt.pdf',
+    content:Buffer.from('%PDF-1.4\nkein gültiges PDF').toString('base64')});
+  await portal(path + '/continuation',request,403);
+  await team(path + '/continuation',{...request,confirmed:false},400);
+  await team(path + '/continuation',{...request,evidence:invalidPdf.id},422);
+  await team(path + '/continuation',{...request,externalKind:'Krankenkasse'},400);
+  await team(path + '/continuation',{...request,allocations:['119,52'],plan:{...followupPlan,subsidy:'119,52'}},409);
+  await team(path + '/continuation',{...request,plan:{...followupPlan,findings:[{number:'1.1',regions:'17',count:'1'}]}},409);
+  const successor = await team(path + '/continuation',request);
+  assert.equal(successor.data.hkp.continuation.invoice.id,draftId);
+  assert.equal(successor.data.hkp.continuation.evidence.pages,1);
+  await team(path + '/continuation',request,409);
+  await team('records/' + successor.id,{...followupPlan,date:'2026-12-30',version:successor.version},409,'PUT');
+  const revised = await team('records/' + successor.id,{...followupPlan,title:'Folge-HKP geprüft',version:successor.version},200,'PUT');
+  assert.equal(revised.data.hkp.continuation.invoice.version,context.invoice.version);
+  const followPath = 'hkp/' + successor.id;
+  const followDiscussed = await team(followPath + '/action',{version:revised.version,action:'discuss',date,confirmed:true});
+  const followAccepted = await team(followPath + '/action',{version:followDiscussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'});
+  const followPayer = await team('records/payer',{patient:patient.id,date,title:'Neuer Bescheid',status:'Offen',body:'Test',category:'Zahnersatz und HKP',plan:successor.id});
+  const followApproval = await team('payers/' + followPayer.id + '/events',{...event,version:followPayer.version,subsidy:'119,51'});
+  const billing = {version:followAccepted.version,payer:followPayer.id,payerVersion:followApproval.version,completed:date,reference:'Eingliederung',confirmed:true};
+  await team(followPath + '/invoice',billing,409);
+  await team(followPath + '/partial-invoice',{version:followAccepted.version,reviewVersion:1,confirmed:true},409);
+  await team(followPath + '/repair-invoice',{version:followAccepted.version,completed:date,reference:'Test',
+    subsidyReference:'Test',subsidy:'119,51',confirmed:true},409);
+  const backToDraft = await team(followPath + '/action',{version:followAccepted.version,action:'revise',reason:'Fiktive Prüfung'});
+  const rediscussed = await team(followPath + '/action',{version:backToDraft.version,action:'discuss',date,confirmed:true});
+  await team('records/' + note.id,{...note.data,version:note.version,body:'Berichtigter Abbruch',correction:'Fiktive Berichtigung'},200,'PUT');
+  const staleAccept = await team(followPath + '/action',{version:rediscussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'},409);
+  assert.match(staleAccept.error,/Behandlungseintrag/);
+  billing.version = rediscussed.version;
+  const stale = await team(followPath + '/invoice',billing,409);
+  assert.match(stale.error,/Behandlungseintrag/);
+  const cancelledInvoice = await team('invoices/' + draftId + '/action',{version:issued.version,action:'Stornieren',reason:'Fiktive Korrektur'});
+  const cancelledAccept = await team(followPath + '/action',{version:rediscussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'},409);
+  assert.match(cancelledAccept.error,/nicht stornierte Teilrechnung/);
+  const redraft = await team(followPath + '/action',{version:rediscussed.version,action:'revise',reason:'Erneut prüfen'});
+  const cancelledDiscuss = await team(followPath + '/action',{version:redraft.version,action:'discuss',date,confirmed:true},409);
+  assert.match(cancelledDiscuss.error,/nicht stornierte Teilrechnung/);
+  billing.version = redraft.version;
+  const cancelled = await team(followPath + '/invoice',billing,409);
+  assert.match(cancelled.error,/nicht stornierte Teilrechnung/);
+  await team('invoices/' + draftId + '/replacement',{version:cancelledInvoice.version},409);
+  await saveBackup(database,join(directory,'backup.sqlite'));
+});

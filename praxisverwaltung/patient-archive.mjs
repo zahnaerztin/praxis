@@ -63,6 +63,7 @@ const labels = {
   confirmedAmount:'Geprüfter Teilzuschuss in Cent',confirmedTotal:'Summe der geprüften Teilzuschüsse in Cent',quarterCents:'Exakter Rechenwert in Viertelcent',
   caseNumber:'Teilleistungsbefund',baseFinding:'Basisbefund',baseAmount:'Festzuschuss je Basisbefund in Cent',percent:'Teilzuschuss in Prozent',
   findingIndex:'Position des Befunds in der Planfassung',regions:'Zähne oder Kiefer',lines:'Geprüfte Teilzuschüsse',revocation:'Aufhebung',
+  continuation:'Folge-HKP nach Teilabrechnung',allocations:'Geprüfte Restzuschüsse in Cent je Teilbefund',
   noticeDate:'Datum des Kassenbescheids',conditions:'Bewilligter Umfang oder Auflagen',
   caseBasis:'Bezugsfassung des Kassenfalls',document:'PDF-Nachweis',before:'Vorheriger Stand',corrects:'Berichtigte Fassung',
   visit:'Besuchsablauf',visitAppointment:'Terminbezug des Behandlungseintrags',stage:'Besuchsstand',

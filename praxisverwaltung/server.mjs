@@ -3253,6 +3253,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         normalizeUptApproval(input,previous.patient,previous) : validateRecord(previous.kind,values,{
           hkp:Boolean(previous.data.hkpBilling),partial:Boolean(previous.data.hkpBilling?.partialReview)});
       if (data.kva && previous.kind === 'plan' && previous.data.kva?.replaces) data.kva.replaces = previous.data.kva.replaces;
+      if (previous.kind === 'plan' && previous.data.hkp?.continuation) {
+        data.hkp.continuation = previous.data.hkp.continuation;
+        validateHkpContinuation(data,previous.patient);
+      }
       if (previous.data.healthProfile) data.healthProfile = previous.data.healthProfile;
       if (previous.kind === 'note' && previous.data.visitAppointment) {
         check(data.date === previous.data.date,'Der Behandlungstag des verknüpften Besuchs bleibt erhalten.');
@@ -5037,6 +5041,123 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return parseRecord(get(`SELECT * FROM current_records WHERE kind='hkpabort' AND json_extract(data,'$.plan.id')=?
       AND json_extract(data,'$.status')='Aktiv' ORDER BY created DESC LIMIT 1`,id));
   }
+  function hkpContinuationOrigin(invoiceId,patient,invoiceVersion) {
+    const invoice = readRecord(invoiceId);
+    check(invoice?.kind === 'invoice' && invoice.patient === patient && ['Freigegeben','Bereitgestellt'].includes(invoice.data.status) &&
+      invoice.data.hkpBilling?.partialReview,'Wählen Sie eine freigegebene, nicht stornierte Teilrechnung derselben Patientenakte.',409);
+    const snapshot = parseRecord(get('SELECT version,data FROM revisions WHERE record=? AND version=?',invoice.id,invoiceVersion));
+    check(snapshot?.data.status === 'Freigegeben' && snapshot.data.number === invoice.data.number &&
+      snapshot.data.hkpBilling?.partialReview?.id === invoice.data.hkpBilling.partialReview.id,
+      'Die festgeschriebene Teilrechnungsfassung ist nicht mehr gültig.',409);
+    const source = snapshot.data.hkpBilling;
+    check(source.mode === 'direct' || source.credit === source.funding,
+      'Die tatsächlich verrechnete Kassenleistung weicht vom geprüften Teilzuschuss ab. Eine Aufteilung je Befund muss gesondert geklärt werden.',409);
+    const plan = readRecord(source.plan);
+    const review = hkpActiveAbort(source.plan);
+    check(plan?.patient === patient && plan.version === source.planVersion && plan.data.status === 'Angenommen' &&
+      review?.id === source.partialReview.id && review.version === source.partialReview.version && review.patient === patient,
+      'Die Planfassung oder der Abbruch-Prüfstand der Teilrechnung wurde geändert.',409);
+    const note = readRecord(review.data.treatment.id);
+    check(note?.kind === 'note' && note.patient === patient && note.version === review.data.treatment.version,
+      'Der Behandlungseintrag zur Teilrechnung wurde geändert. Prüfen Sie die Fortsetzung erneut.',409);
+    const {approvalEvent} = hkpBillingApproval(plan,source.payer,source.payerVersion);
+    verifyHkpApprovalEvidence(patient,source.payer,approvalEvent);
+    return {invoice,snapshot,plan,review};
+  }
+  function validateHkpContinuation(data,patient) {
+    const c = data.hkp.continuation;
+    check(data.date >= c.evidence.date,'Der Folge-HKP darf nicht vor der nachgewiesenen Teilabrechnung datiert sein.',409);
+    const origin = hkpContinuationOrigin(c.invoice.id,patient,c.invoice.version);
+    check(c.review.id === origin.review.id && c.review.version === origin.review.version &&
+      c.plan.id === origin.plan.id && c.plan.version === origin.plan.version,'Die Ursprungsbezüge stimmen nicht überein.',409);
+    const proof = patientAttachment(patient,c.evidence.id);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',proof.id)?.content;
+    check(proof.version === c.evidence.version && bytes && sha(bytes) === c.evidence.digest,
+      'Der Nachweis der externen Teilabrechnung wurde geändert oder fehlt.',409);
+    check(!data.hkp.approvalWaiver && !data.hkp.subsidyBasis,'Ein Folge-HKP benötigt eine manuelle Prüfung der Restzuschüsse und eine neue Bewilligung.',409);
+    check(Array.isArray(c.allocations) && c.allocations.length === origin.review.data.lines.length,
+      'Prüfen Sie jeden bereits abgerechneten Teilbefund einzeln.',409);
+    const expected = new Map();
+    let total = 0;
+    const key = (number,regions) => number + '|' + [...regions].sort().join(',');
+    for (let i=0;i<c.allocations.length;i++) {
+      const line = origin.review.data.lines[i], amount = c.allocations[i];
+      check(Number.isSafeInteger(amount) && amount >= 0 && amount <= line.baseAmount * line.quantity - line.confirmedAmount,
+        'Ein beantragter Restzuschuss übersteigt den geprüften Basisbetrag abzüglich der Teilabrechnung.',409);
+      total += amount;
+      const k = key(line.baseFinding,line.regions);
+      expected.set(k,(expected.get(k) || 0) + line.quantity);
+    }
+    const actual = new Map();
+    for (const finding of data.hkp.findings) {
+      const k = key(finding.number,finding.regions);
+      actual.set(k,(actual.get(k) || 0) + Number(finding.count));
+    }
+    check(actual.size === expected.size && [...expected].every(([k,count]) => actual.get(k) === count),
+      'Der Folge-HKP muss die geprüften Teilbefunde mit denselben Regionen und Mengen enthalten.',409);
+    check(Number.isSafeInteger(total) && data.subsidy === total,
+      'Der geschätzte Festzuschuss muss der Summe der geprüften Restzuschüsse entsprechen.',409);
+    return origin;
+  }
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/continuation$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpInformationPlan(account,match[1]);
+    const invoice = hkpCurrentInvoice(plan.id);
+    check(invoice && ['Freigegeben','Bereitgestellt'].includes(invoice.data.status) && invoice.data.hkpBilling?.partialReview,
+      'Für einen Folge-HKP muss eine freigegebene Teilrechnung vorliegen.',409);
+    const issued = get(`SELECT version FROM revisions WHERE record=? AND json_extract(data,'$.status')='Freigegeben'
+      AND json_extract(data,'$.number')=? ORDER BY version LIMIT 1`,invoice.id,invoice.data.number);
+    check(issued,'Die festgeschriebene Teilrechnungsfassung fehlt.',409);
+    const origin = hkpContinuationOrigin(invoice.id,plan.patient,issued.version);
+    const existing = get(`SELECT id FROM current_records WHERE kind='plan' AND patient=?
+      AND json_extract(data,'$.hkp.continuation.review.id')=? AND json_extract(data,'$.status')<>'Zurückgezogen' LIMIT 1`,plan.patient,origin.review.id);
+    audit(account.id,'hkp.continuation.read',plan.id);
+    return {invoice:{id:invoice.id,version:issued.version,number:invoice.data.number,date:invoice.data.date,mode:invoice.data.hkpBilling.mode},
+      review:{id:origin.review.id,version:origin.review.version,lines:origin.review.data.lines},existing:existing?.id || null};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/continuation$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const originPlan = hkpInformationPlan(account,match[1]);
+    check(input.confirmed === true,'Bestätigen Sie den externen Abrechnungsnachweis und den fachlichen Abgleich der Restbeträge.');
+    const file = patientAttachment(originPlan.patient,field(input.evidence,'Nachweis der externen Teilabrechnung',36,true));
+    const originalBytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
+    check(originalBytes,'Der Nachweis der externen Teilabrechnung fehlt.',409);
+    check(activeDocumentChecks < 2,'Es laufen bereits zwei PDF-Prüfungen. Versuchen Sie es erneut.',429);
+    let pages;
+    activeDocumentChecks++;
+    try { pages = await inspectPortalPdf(originalBytes); }
+    finally { activeDocumentChecks--; }
+    const digest = sha(originalBytes);
+    return transaction(db,() => {
+      const sourceInvoice = field(input.invoice,'Teilrechnung',36,true);
+      const origin = hkpContinuationOrigin(sourceInvoice,originPlan.patient,input.invoiceVersion);
+      check(origin.plan.id === originPlan.id,'Die Teilrechnung gehört zu einem anderen Heil- und Kostenplan.',409);
+      check(!get(`SELECT 1 FROM current_records WHERE kind='plan' AND patient=? AND json_extract(data,'$.hkp.continuation.review.id')=?
+        AND json_extract(data,'$.status')<>'Zurückgezogen' LIMIT 1`,originPlan.patient,origin.review.id),
+      'Zu dieser Teilrechnung besteht bereits ein Folge-HKP.',409);
+      const evidence = patientAttachment(originPlan.patient,file.id);
+      const bytes = get('SELECT content FROM attachments WHERE record=?',evidence.id)?.content;
+      check(evidence.version === file.version && bytes && sha(bytes) === digest,
+        'Der Nachweis der externen Teilabrechnung wurde zwischenzeitlich geändert.',409);
+      const externalDate = day(input.externalDate,'Datum der externen Teilabrechnung');
+      check(externalDate >= origin.snapshot.data.date && externalDate <= localDay(),'Das Datum der externen Teilabrechnung ist ungültig.');
+      const externalKind = one(input.externalKind,['KZV','Krankenkasse'],'Abrechnungsweg');
+      check(externalKind === (origin.snapshot.data.hkpBilling.mode === 'direct' ? 'Krankenkasse' : 'KZV'),
+        'Der Nachweis muss zum Abrechnungsweg der Teilrechnung passen.');
+      check(Array.isArray(input.allocations) && input.allocations.length === origin.review.data.lines.length,
+        'Erfassen Sie für jeden Teilbefund den geprüften Restzuschuss.');
+      const data = normalizePlan({...input.plan,type:'HKP'},originPlan.patient,account);
+      check(data.date >= externalDate,'Der Folge-HKP darf nicht vor der nachgewiesenen Teilabrechnung datiert sein.');
+      data.hkp.continuation = {plan:{id:origin.plan.id,version:origin.plan.version},review:{id:origin.review.id,version:origin.review.version},
+        invoice:{id:origin.invoice.id,version:input.invoiceVersion,number:origin.snapshot.data.number},
+        evidence:{id:evidence.id,version:evidence.version,digest,pages,date:externalDate,kind:externalKind,
+          reference:field(input.externalReference,'Referenz der externen Teilabrechnung',1200,true)},
+        allocations:input.allocations.map(value => decimal(value,'Geprüfter Restzuschuss',0,9999999999))};
+      validateHkpContinuation(data,originPlan.patient);
+      const saved = saveRecord('plan',originPlan.patient,data,account.id);
+      audit(account.id,'hkp.continuation.create',saved.id + ':' + sourceInvoice);
+      return saved;
+    });
+  });
   function hkpBillingApproval(plan,payerId,version) {
     const payer = readRecord(payerId);
     check(plan?.kind === 'plan' && plan.data.type === 'HKP' && plan.data.status === 'Angenommen' &&
@@ -5047,6 +5168,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const decision = event?.hkpDecision;
     check(decision?.status === 'Genehmigt' && decision.planVersion === plan.version && Number.isSafeInteger(decision.subsidy),
       'Für diesen Rechnungsablauf ist ein zugeordneter vollständiger Bewilligungsbescheid erforderlich.',409);
+    if (plan.data.hkp.continuation) {
+      validateHkpContinuation(plan.data,plan.patient);
+      check(decision.subsidy <= plan.data.subsidy,'Der neue Bescheid überschreitet die geprüften Restzuschüsse. Klären Sie den Bescheid gesondert.',409);
+    }
     const approvalEvent = decision.approvalVersion ? payerHkpDecisionEvent(payer,decision.approvalVersion) : event;
     check(approvalEvent?.action === 'approve' && approvalEvent.hkpDecision?.planVersion === plan.version,
       'Die ursprüngliche Bewilligung ist nicht eindeutig belegt.',409);
@@ -5149,6 +5274,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const plan = readRecord(source.plan);
     check(plan?.version === source.planVersion && plan.patient === invoice.patient,
       'Die HKP-Fassung wurde inzwischen geändert. Prüfen Sie die Abrechnungsgrundlage erneut.',409);
+    if (plan.data.hkp.continuation) {
+      validateHkpContinuation(plan.data,plan.patient);
+      check(false,'Für Folge-HKP nach Teilabrechnung ist die Rechnungsfreigabe noch nicht verfügbar; das Resthonorar je bereits berechneter Leistung muss gesondert geprüft werden.',409);
+    }
     if (source.repairWaiver) hkpRepairBillingBasis(plan,source.completed,source.repairWaiver.payer);
     else {
       const {decision} = hkpBillingApproval(plan,source.payer,source.payerVersion);
@@ -5240,6 +5369,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+      if (plan.data.hkp.continuation) {
+        validateHkpContinuation(plan.data,plan.patient);
+        check(false,'Für Folge-HKP nach Teilabrechnung ist die Rechnungsfreigabe noch nicht verfügbar; das Resthonorar je bereits berechneter Leistung muss gesondert geprüft werden.',409);
+      }
       check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
       const review = hkpActiveAbort(plan.id);
       check(review && review.version === input.reviewVersion && review.data.plan.version === plan.version,
@@ -5276,6 +5409,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+      if (plan.data.hkp.continuation) {
+        validateHkpContinuation(plan.data,plan.patient);
+        check(false,'Für Folge-HKP nach Teilabrechnung ist die Rechnungsfreigabe noch nicht verfügbar; das Resthonorar je bereits berechneter Leistung muss gesondert geprüft werden.',409);
+      }
       check(!plan.data.hkp.approvalWaiver,'Verwenden Sie für die geprüfte Akutreparatur den Abrechnungsweg ohne Kassenbewilligung.',409);
       check(!hkpActiveAbort(plan.id),'Für diesen HKP besteht ein aktiver Abbruch-Prüfstand. Klären Sie ihn vor der Vollabrechnung.',409);
       check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
@@ -5314,6 +5451,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+      check(!plan.data.hkp.continuation,'Ein Folge-HKP nach Teilabrechnung kann nicht als genehmigungsfreie Akutreparatur abgerechnet werden.',409);
       check(!hkpActiveAbort(plan.id),'Für diesen HKP besteht ein aktiver Abbruch-Prüfstand.',409);
       check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
       const payer = hkpRepairBillingBasis(plan,completed);
@@ -5451,6 +5589,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(row.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
       const [from,status] = transitions[action];
       check(from.includes(row.data.status),'Diese Aktion ist für den aktuellen Planstand nicht verfügbar.',409);
+      if (row.data.hkp.continuation && ['discuss','accept'].includes(action)) validateHkpContinuation(row.data,row.patient);
       const data = {...row.data,status};
       const hkp = data.hkp;
       if (['discuss','accept','decline'].includes(action)) {

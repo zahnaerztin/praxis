@@ -5173,7 +5173,7 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
   const entries = overview.items;
   const currentDecisionCount = entries.filter(entry => entry.current && entry.decision).length;
   const waiver = row.data.hkp.approvalWaiver;
-  const canPrepare = !state.recovery && !partialBlocked && clinical() && row.data.status === 'Angenommen';
+  const canPrepare = !state.recovery && !partialBlocked && !row.data.hkp.continuation && clinical() && row.data.status === 'Angenommen';
   return panel(waiver ? 'Abrechnung der Akutreparatur' : 'Kassenbescheide zum Zahnersatz',
     '<p class="panel-copy">Geplanter Festzuschuss <strong>' + esc(money(overview.estimatedSubsidy)) + '</strong></p>' +
     (waiver ? '<p class="panel-copy">Geprüfte genehmigungsfreie Berliner Akutreparatur. ' + esc(waiver.reference) + '</p>' : '') +
@@ -5229,6 +5229,8 @@ async function hkpView(row) {
     if (d.status === 'Angenommen' && !state.recovery && !h.approvalWaiver) {
       actions += button('Teilleistung prüfen','hkp-partial-subsidy:' + row.id,'file');
       if (!partialReview.active) actions += button('Behandlungsabbruch dokumentieren','hkp-partial-review:' + row.id,'file');
+      if (partialReview.active && decisions.invoice && ['Freigegeben','Bereitgestellt'].includes(decisions.invoice.status))
+        actions += button('Folge-HKP vorbereiten','hkp-continuation:' + row.id,'file');
       if (!therapySteps.groups.length && !applications.length) actions += button('Therapieschritte als EBZ-Testgruppe','ebz-therapy-steps:' + row.id,'file');
       if (amendment?.existing) actions += link('EBZ-Änderungstest öffnen','ebz/' + amendment.existing.id,'file');
       else if (amendment?.origin) actions += button('EBZ-Änderungstest erstellen','ebz-hkp-amendment:' + row.id,'file','primary');
@@ -5245,7 +5247,13 @@ async function hkpView(row) {
     if (!state.recovery && information.basisVersion && !information.documents.some(doc => doc.source.version === information.basisVersion)) {
       actions += button('Besprechungsunterlage erstellen','hkp-information:' + row.id,'file');
     }
-    details = (partialReview.history.length ? panel('Behandlungsabbruch und Teilzuschüsse',
+    details = (h.continuation ? panel('Folge-HKP nach Teilabrechnung',
+      '<p>Die Restzuschüsse und der neue Bescheid müssen fachlich geprüft werden. Die Rechnungsfreigabe für Folge-HKP ist noch nicht verfügbar.</p>' +
+      detailList([['Ursprüngliche Teilrechnung',h.continuation.invoice.number],['Externe Abrechnung',h.continuation.evidence.kind],
+        ['Abrechnungsdatum',displayDate(h.continuation.evidence.date)],['Nachweis',h.continuation.evidence.reference]]) +
+      '<div class="actions">' + link('Ursprünglichen HKP öffnen','record/' + h.continuation.plan.id,'plan') +
+        link('Teilrechnung öffnen','record/' + h.continuation.invoice.id,'file') + '</div>') : '') +
+      (partialReview.history.length ? panel('Behandlungsabbruch und Teilzuschüsse',
       table(['Stand','Planfassung','Behandlungsstand','Geprüfte Teilzuschüsse',''],partialReview.history.map(review => [
         status(review.data.status) + '<small>' + esc(displayDate(review.data.date)) + '</small>',
         esc(String(review.data.plan.version)),esc(review.data.treatmentState),esc(money(review.data.confirmedTotal)),
@@ -6517,12 +6525,36 @@ function ebzSection(kind,rows,subsidyBasis) {
 }
 const boolField = (name,label,checked=false) => '<label class="check-field"><input type="checkbox" name="' + name + '"' +
   (checked ? ' checked' : '') + '>' + esc(label) + '</label>';
-async function hkpForm(id,patient) {
+async function hkpContinuationForm(id) {
+  const [plan,context] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/continuation')]);
+  if (context.existing) return go('record/' + context.existing);
+  const files = await list('attachment',plan.patient);
+  modal('Folge-HKP nach Teilabrechnung',
+    '<p>Teilrechnung ' + esc(context.invoice.number) + '. Die externe Teilabrechnung muss bereits erfolgt und nachgewiesen sein. Danach erstellen Sie einen neuen HKP zur erneuten Kassenbewilligung.</p>' + grid(
+      select('evidence','PDF-Nachweis der externen Teilabrechnung',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
+      input('externalDate','Datum der externen Teilabrechnung',state.today,'date',true) +
+      area('externalReference','Referenz und fachlicher Abgleich der externen Teilabrechnung','')) +
+    boolField('confirmed','Die externe Teilabrechnung und der Nachweis sind für diese Teilrechnung geprüft.'),
+    'Folge-HKP erfassen',async form => {
+      const values = serialize(form);
+      if (!form.elements.confirmed.checked) throw new Error('Bestätigen Sie den Abgleich der externen Teilabrechnung.');
+      return () => hkpForm(null,plan.patient,{...context,...values,origin:id,
+        externalKind:context.invoice.mode === 'direct' ? 'Krankenkasse' : 'KZV'});
+    });
+  dialog.querySelector('form').elements.confirmed.required = true;
+}
+
+async function hkpForm(id,patient,continuation = null) {
   const [row,people] = await Promise.all([id ? api('/records/' + id) : null,id || patient ? [] : patients()]);
   const d = row?.data || {};
   const h = d.hkp || {};
   let selectedEstimate;
-  modal(row ? 'Heil- und Kostenplan bearbeiten' : 'Heil- und Kostenplan anlegen',
+  modal(continuation ? 'Folge-HKP nach Teilabrechnung' : row ? 'Heil- und Kostenplan bearbeiten' : 'Heil- und Kostenplan anlegen',
+    (continuation ? '<p>Erfassen Sie nur die zugeordneten Teilbefunde mit denselben Regionen und Mengen. Geben Sie die fachlich geprüften Restzuschüsse je Teilbefund ein; ihre Summe muss dem geschätzten Festzuschuss entsprechen. Eine neue Kassenbewilligung ist erforderlich.</p>' +
+      continuation.review.lines.map((line,index) => '<fieldset class="line-item"><legend>Teilbefund ' + esc(line.baseFinding) + ' · ' +
+        esc(line.regions.join(', ') || 'Gesamtbefund') + '</legend><p>Bisheriger Zuschuss ' + esc(money(line.confirmedAmount)) +
+        ' · geprüfte Obergrenze des Restes ' + esc(money(line.baseAmount * line.quantity - line.confirmedAmount)) + '</p>' +
+        input('continuationAmount' + index,'Geprüfter Restzuschuss (€)','','text',true) + '</fieldset>').join('') : '') +
     '<div data-hkp-main>' + grid((row || patient ? '' : patientSelect(people.filter(p => p.details.insurance === 'Gesetzlich'))) +
       input('title','Bezeichnung',d.title || 'Heil- und Kostenplan für Zahnersatz','text',true) +
       input('date','Plandatum',d.date || state.today,'date',true) +
@@ -6562,7 +6594,8 @@ async function hkpForm(id,patient) {
     if (selectedEstimate && selectedEstimate !== estimateKey()) {
       throw new Error('Die Eingaben zur übernommenen Schätzung haben sich geändert. Berechnen Sie den Festzuschuss erneut oder tragen Sie ihn selbst ein.');
     }
-    const saved = await api('/records/' + (row?.id || 'plan'),row ? 'PUT' : 'POST',{
+    if (continuation && selectedEstimate) throw new Error('Für den Folge-HKP müssen die Restzuschüsse einzeln manuell geprüft werden.');
+    const planValues = {
       ...values,mixedDifferentFee:values.care === 'Mischversorgung' ? values.mixedDifferentFee : '',
       subsidyEstimateDate:selectedEstimate ? form.elements.subsidyApprovalDate.value : '',
       repairWaiver:values.planType === '08' && form.elements.repairWaiver.checked,
@@ -6574,7 +6607,13 @@ async function hkpForm(id,patient) {
         lowerAge:form.elements.hkpDetail09.checked ? form.elements.lowerAge.value : '',
       },
       type:'HKP',patient:row?.patient || patient || chosen,version:row?.version,hardship:form.elements.hardship.checked,
-    });
+    };
+    const saved = continuation ? await api('/hkp/' + continuation.origin + '/continuation','POST',{
+      plan:planValues,invoice:continuation.invoice.id,invoiceVersion:continuation.invoice.version,
+      evidence:continuation.evidence,externalDate:continuation.externalDate,externalKind:continuation.externalKind,
+      externalReference:continuation.externalReference,confirmed:true,
+      allocations:continuation.review.lines.map((_,index) => form.elements['continuationAmount' + index].value),
+    }) : await api('/records/' + (row?.id || 'plan'),row ? 'PUT' : 'POST',planValues);
     success('Heil- und Kostenplan gespeichert.');
     if (row) await render();
     else go('record/' + saved.id);
@@ -9130,6 +9169,7 @@ async function runAction(action, target) {
     case 'hkp-partial-review': await hkpPartialReviewForm(a); break;
     case 'hkp-partial-details': await hkpPartialReviewDetails(a,b); break;
     case 'hkp-partial-invoice': await hkpPartialInvoiceForm(a,b); break;
+    case 'hkp-continuation': await hkpContinuationForm(a); break;
     case 'hkp-partial-revoke': await hkpPartialReviewRevoke(a,b); break;
     case 'kva-new': await kvaForm(null,a); break;
     case 'kva-edit': await kvaForm(a); break;
@@ -9473,7 +9513,21 @@ function historyContent(d) {
         ['Entscheidung am',h.decision && displayDate(h.decision.date)],['Entscheidungsnachweis',h.decision?.reference],
         ['Besprochene Fassung der Entscheidung',h.decision?.discussedVersion == null ? '' : String(h.decision.discussedVersion)],
         ['Grund der Überarbeitung oder Rücknahme',h.revisionReason],
-      ]) + (h.decision?.copy ? '<p>' + link('PDF-Entscheidungsnachweis öffnen','record/' + h.decision.copy,'file') + '</p>' : '');
+        ...(h.continuation ? [
+          ['Ursprünglicher HKP · Fassung',String(h.continuation.plan.version)],
+          ['Abbruch-Prüfstand · Fassung',String(h.continuation.review.version)],
+          ['Teilrechnung · Fassung',h.continuation.invoice.number + ' · ' + h.continuation.invoice.version],
+          ['Externe Teilabrechnung',h.continuation.evidence.kind + ' · ' + displayDate(h.continuation.evidence.date)],
+          ['Referenz der externen Teilabrechnung',h.continuation.evidence.reference],
+          ['Nachweis-PDF · Fassung',String(h.continuation.evidence.version)],
+          ['Prüfsumme des Nachweises',h.continuation.evidence.digest],
+          ['Restzuschüsse in Reihenfolge',h.continuation.allocations.map(money).join(', ')],
+        ] : []),
+      ]) + (h.decision?.copy ? '<p>' + link('PDF-Entscheidungsnachweis öffnen','record/' + h.decision.copy,'file') + '</p>' : '') +
+      (h.continuation ? '<div class="actions">' + link('Ursprünglichen HKP öffnen','record/' + h.continuation.plan.id,'plan') +
+        link('Abbruch-Prüfstand öffnen','record/' + h.continuation.review.id,'file') +
+        link('Teilrechnung öffnen','record/' + h.continuation.invoice.id,'file') +
+        link('Nachweis-PDF öffnen','record/' + h.continuation.evidence.id,'file') + '</div>' : '');
   }
   if (d.kva) return renderKva(d) + detailList([
     ['Stand',d.status],['Zugang',d.kva.delivery && displayDate(d.kva.delivery.date)],['Zugangsnachweis',d.kva.delivery?.reference],

@@ -368,6 +368,37 @@ function summary(db) {
       AND (json_extract(i.data,'$.hkpBilling.partialReview.id') IS NOT a.id OR
         json_extract(i.data,'$.hkpBilling.partialReview.version') IS NOT a.version) LIMIT 1`).get();
   assert(!duplicateHkpAbort && !conflictingHkpInvoice,'Ein aktiver Abbruch-Prüfstand ist doppelt angelegt oder überschneidet sich mit einer Vollrechnung.');
+  const invalidContinuation = db.prepare(`SELECT r.id FROM records r JOIN revisions v ON v.record=r.id
+    LEFT JOIN records p ON p.id=json_extract(v.data,'$.hkp.continuation.plan.id')
+    LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(v.data,'$.hkp.continuation.plan.version')
+    LEFT JOIN records i ON i.id=json_extract(v.data,'$.hkp.continuation.invoice.id')
+    LEFT JOIN revisions iv ON iv.record=i.id AND iv.version=json_extract(v.data,'$.hkp.continuation.invoice.version')
+    LEFT JOIN records a ON a.id=json_extract(v.data,'$.hkp.continuation.review.id')
+    LEFT JOIN revisions av ON av.record=a.id AND av.version=json_extract(v.data,'$.hkp.continuation.review.version')
+    LEFT JOIN records d ON d.id=json_extract(v.data,'$.hkp.continuation.evidence.id')
+    LEFT JOIN revisions dv ON dv.record=d.id AND dv.version=json_extract(v.data,'$.hkp.continuation.evidence.version')
+    WHERE r.kind='plan' AND json_type(v.data,'$.hkp.continuation')='object' AND (
+      p.kind IS NOT 'plan' OR p.patient IS NOT r.patient OR pv.record IS NULL OR
+      i.kind IS NOT 'invoice' OR i.patient IS NOT r.patient OR iv.record IS NULL OR
+      json_extract(iv.data,'$.status') IS NOT 'Freigegeben' OR json_extract(iv.data,'$.hkpBilling.plan') IS NOT p.id OR
+      json_extract(iv.data,'$.hkpBilling.planVersion') IS NOT pv.version OR
+      a.kind IS NOT 'hkpabort' OR a.patient IS NOT r.patient OR av.record IS NULL OR
+      json_extract(iv.data,'$.hkpBilling.partialReview.id') IS NOT a.id OR
+      json_extract(iv.data,'$.hkpBilling.partialReview.version') IS NOT av.version OR
+      d.kind IS NOT 'attachment' OR d.patient IS NOT r.patient OR dv.record IS NULL) LIMIT 1`).get();
+  assert(!invalidContinuation,'Ein Folge-HKP verweist nicht auf gesicherte Teilrechnung, Abbruch, Plan oder Abrechnungsnachweis.');
+  const duplicateContinuation = db.prepare(`SELECT json_extract(data,'$.hkp.continuation.review.id') AS review
+    FROM current_records WHERE kind='plan' AND json_type(data,'$.hkp.continuation')='object'
+      AND json_extract(data,'$.status')<>'Zurückgezogen' GROUP BY review HAVING count(*)>1 LIMIT 1`).get();
+  assert(!duplicateContinuation,'Eine Teilrechnung ist mehreren aktiven Folge-HKP zugeordnet.');
+  const continuationPdf = db.prepare('SELECT content FROM attachments WHERE record=?');
+  for (const reference of db.prepare(`SELECT DISTINCT json_extract(v.data,'$.hkp.continuation.evidence.id') AS id,
+      json_extract(v.data,'$.hkp.continuation.evidence.digest') AS digest FROM revisions v JOIN records r ON r.id=v.record
+      WHERE r.kind='plan' AND json_type(v.data,'$.hkp.continuation')='object'`).iterate()) {
+    const pdf = continuationPdf.get(reference.id)?.content;
+    assert(pdf && createHash('sha256').update(pdf).digest('hex') === reference.digest,
+      'Der Nachweis einer externen Teilabrechnung fehlt oder ist beschädigt.');
+  }
   if (tables.has('patientinfo_handouts')) {
     const invalidHkp = db.prepare(`SELECT n.id FROM current_records n
       LEFT JOIN records p ON p.id=json_extract(n.data,'$.hkpSource.id')

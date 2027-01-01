@@ -111,6 +111,7 @@ async function api(path, method = 'GET', body, headers = {}) {
     const error = new Error(result.error);
     error.status = response.status;
     error.code = result.code;
+    if (error.code === 'visit_anamnesis_choice_required') error.visitRequests = result.visitRequests;
     throw error;
   }
   return result;
@@ -438,7 +439,7 @@ async function patientView(id, tab = 'entries', tooth = '') {
     body = panel('Wiedervorlagen der Akte',followupListing(await api('/followups?filter=all&patient=' + id),false),
       clinical() && !state.recovery ? button('Wiedervorlage anlegen','followup-new:' + id,'plus') : '');
   } else if (tab === 'anamnesis' && clinical()) {
-    body = anamnesisSummary(history) + panel('Anamnesebögen der Akte',recordTable(history,{[id]:patient}),
+    body = anamnesisSummary(history,health?.anamnesis) + panel('Anamnesebögen der Akte',recordTable(history,{[id]:patient}),
       state.recovery || history.some(row => anamnesisOpen(row.data.status)) ? '' :
         button('Anamnese in der Praxis erfassen','anamnesis-new:' + id,'plus'));
   } else if (tab === 'teeth') {
@@ -503,7 +504,7 @@ async function patientView(id, tab = 'entries', tooth = '') {
         (state.recovery ? '' : button('Altunterlagen übernehmen','legacy-documents:' + id,'file')) +
         button('Kostenvoranschlag anlegen','kva-new:' + id,'plus') +
         button('Mehrkostenvereinbarung anlegen','mkv-new:' + id,'plus') + button('HKP anlegen','add:plan:' + id,'plus') : '') + '</div>');
-  } else body = (history.length ? anamnesisSummary(history) : '') +
+  } else body = (history.length || health?.anamnesis ? anamnesisSummary(history,health?.anamnesis) : '') +
     panel('Aktenverlauf','<p class="panel-copy">Nach Dokumentdatum absteigend; ohne Dokumentdatum nach dem Zeitpunkt der letzten Änderung.</p>' +
       recordTable([...rows].sort(patientTimelineOrder),{[id]:patient}),'<div class="actions">' + button('Rechnung anlegen','add:invoice:' + id,'plus') +
     (state.recovery ? '' : button('Nachricht schreiben','add:message:' + id,'message')) +
@@ -1516,20 +1517,19 @@ async function toothExam(patient,single,previous,initialSurface='',context=clini
   if (selectedSurface) focusSurface();
 }
 
-function anamnesisSummary(rows) {
-  const last = rows.find(row => row.data.review);
+function anamnesisSummary(rows,last) {
   const open = rows.find(row => anamnesisOpen(row.data.status));
-  const confirmed = last ? timestamp(last.data.review.at) : '';
   const important = [['allergies','Allergien'],['medication','Medikation'],['anticoagulants','Blutverdünner'],
     ['boneMedication','Knochenmedikation'],['bleeding','Blutungsneigung']].flatMap(([key,label]) => {
-    const answer = last?.data.review.answers[key];
+    const answer = last?.answers[key];
     return answer && answer.state !== 'Nein' ? [[label,answer.state + (answer.details ? ' · ' + answer.details : '')]] : [];
   });
   return panel('Anamnesestand','<div class="panel-copy">' +
-    (last ? '<p>Zuletzt fachlich geprüft am ' + esc(confirmed) + '.</p>' : '<p>Es liegt noch keine fachlich geprüfte Anamnese vor.</p>') +
+    (last ? '<p>Zuletzt fachlich geprüft am ' + esc(timestamp(last.at)) + ' · Fassung ' + esc(last.version) + '.</p>' :
+      '<p>Es liegt noch keine fachlich geprüfte Anamnese vor.</p>') +
     (important.length ? detailList(important) : '') +
     (open ? '<p>' + status(open.data.status) + ' <a class="text-link" href="#record/' + open.id + '">Offenen Bogen ansehen</a></p>' : '') +
-    '</div>',last ? link('Geprüften Bogen öffnen','record/' + last.id,'file') : '');
+    '</div>',last ? healthAnamnesisButton(last.id,last.version) : '');
 }
 
 function anamnesisAnswersView(entry) {
@@ -1540,12 +1540,15 @@ function anamnesisAnswersView(entry) {
     (entry.remarks ? '<div class="panel-copy"><h3>Weitere Angaben</h3><p class="long-text">' + esc(entry.remarks) + '</p></div>' : '');
 }
 
-function anamnesisRecordContent(data) {
-  return (data.question ? panel('Letzte Rückfrage','<p class="panel-copy long-text">' + esc(data.question.text) + '</p>') : '') +
+function anamnesisRecordContent(data,record) {
+  const submission = version => record && version ? button('Einreichungsfassung ' + version + ' ansehen',
+    'anamnesis-submission:' + record + ':' + version,'clock','quiet') : '';
+  return (data.question ? panel('Letzte Rückfrage','<p class="panel-copy long-text">' + esc(data.question.text) + '</p>',
+    submission(data.question.sourceVersion)) : '') +
     (data.review ? panel('Fachlich geprüfte Angaben',detailList([
       ['Geprüft am',timestamp(data.review.at)],['Geprüfte Einreichungsfassung',data.review.sourceVersion],
       ['Klinischer Prüfvermerk',data.review.note],...(data.correction ? [['Berichtigungsgrund',data.correction]] : []),
-    ]) + anamnesisAnswersView(data.review)) : '') +
+    ]) + anamnesisAnswersView(data.review),submission(data.review.sourceVersion)) : '') +
     (data.submission ? panel('Angaben aus dem Patientenportal','<p class="panel-copy">Eingereicht am ' +
       esc(timestamp(data.submission.at)) + '</p>' + anamnesisAnswersView(data.submission)) : '');
 }
@@ -1553,16 +1556,16 @@ function anamnesisRecordContent(data) {
 async function anamnesisRecord(row) {
   const {data,id,patient} = row;
   const actions = [];
-  if (!state.recovery && data.status === 'Eingereicht') actions.push(button('Rückfrage stellen','anamnesis-action:' + id + ':question','message'));
-  if (!state.recovery && anamnesisOpen(data.status)) actions.push(button('Fachlich prüfen','anamnesis-action:' + id + ':review','file','primary'));
+  if (!state.recovery && data.status === 'Eingereicht') actions.push(button('Rückfrage stellen','anamnesis-action:' + id + ':question:' + row.version,'message'));
+  if (!state.recovery && anamnesisOpen(data.status)) actions.push(button('Fachlich prüfen','anamnesis-action:' + id + ':review:' + row.version,'file','primary'));
   if (!state.recovery && data.status === 'Geprüft') {
     actions.push(link('Medikation und Allergien öffnen','patient/' + patient + '/health','file'));
-    const records = (await list('anamnesis',patient)).filter(entry => entry.data.status === 'Geprüft').sort((a,b) => b.created.localeCompare(a.created));
-    if (records[0]?.id === id) actions.push(button('Berichtigen','anamnesis-action:' + id + ':correct','edit'));
+    const current = await api('/patients/' + patient + '/anamnesis/current');
+    if (current?.id === id && current.version === row.version) actions.push(button('Berichtigen','anamnesis-action:' + id + ':correct:' + row.version,'edit'));
   }
   actions.push(button('Versionen anzeigen','history:' + id,'clock'));
   return '<a class="text-link back" href="#patient/' + patient + '/anamnesis">‹ Anamnese der Patientenakte</a>' +
-    pageHead('Anamnesebogen',data.source + ' · ' + displayDate(data.date) + ' · ' + data.status,actions.join('')) + anamnesisRecordContent(data);
+    pageHead('Anamnesebogen',data.source + ' · ' + displayDate(data.date) + ' · ' + data.status + ' · Fassung ' + row.version,actions.join('')) + anamnesisRecordContent(data,id);
 }
 const healthLabels = {medication:'Medikation',sensitivity:'Allergien und Unverträglichkeiten'};
 function healthReviewLabel(review,anamnesis) {
@@ -1709,8 +1712,9 @@ async function anamnesisPage() {
   }
   const [rows,preparations] = await Promise.all([api('/anamnesis'),api('/anamnesis/visit-preparation')]);
   const open = rows.find(row => anamnesisOpen(row.status));
-  return pageHead('Meine Anamnese','Geben Sie Ihrem Behandlungsteam vor dem Termin Auskunft über Ihre Gesundheit und Beschwerden.',
-    open || preparations.length || state.recovery ? '' : button('Anamnesebogen ausfüllen','anamnesis-send','plus','primary')) +
+  return pageHead('Meine Anamnese','Geben Sie Ihrem Behandlungsteam Auskunft über Ihre Gesundheit und Beschwerden.',
+    open || state.recovery ? '' : button(preparations.length ? 'Allgemeinen Bogen ausfüllen' : 'Anamnesebogen ausfüllen',
+      'anamnesis-send','plus',preparations.length ? '' : 'primary')) +
     (preparations.length ? panel('Für Ihren Termin angefordert',table(['Termin','Datum',''],preparations.map(row => [
       esc(row.title),esc(displayDate(row.date) + ' · ' + row.start),
       open || state.recovery ? 'Ein Bogen ist bereits in Bearbeitung.' :
@@ -1718,7 +1722,7 @@ async function anamnesisPage() {
     ]))) : '') +
     (rows.length ? rows.map(row => panel('Bogen vom ' + displayDate(row.date),
       (row.question ? '<div class="panel-copy"><h3>Rückfrage Ihrer Praxis</h3><p class="long-text">' + esc(row.question.text) + '</p>' : '<div class="panel-copy">') +
-      (row.question && !state.recovery ? button('Angaben ergänzen','anamnesis-send:' + row.id,'edit','primary') : '') +
+      (row.question && !state.recovery ? button('Angaben ergänzen','anamnesis-send:' + row.id + '::' + row.version,'edit','primary') : '') +
       (row.visit ? '<p>Termin vom ' + esc(displayDate(row.visit.date) + ' · ' + row.visit.start) + '</p>' : '') +
       '<details><summary>Meine Angaben vom ' + esc(timestamp(row.submission.at)) + ' ansehen</summary>' + anamnesisAnswersView(row.submission) +
       '</details></div>',status(row.status))).join('') : panel('Eingereichte Bögen',empty('Sie haben noch keinen Anamnesebogen eingereicht.')));
@@ -1794,47 +1798,189 @@ function setupAnamnesisVisit(form,context,loadVisit,initial) {
     setSubmitting(value) { refresh.disabled = value; },
   };
 }
-async function portalAnamnesisForm(id,visitRequest) {
-  const context = clinicalRecordFormContext();
-  const loadVisit = async () => {
-    const preparation = (await api('/anamnesis/visit-preparation')).find(item => item.id === visitRequest);
-    if (!preparation || !Number.isSafeInteger(preparation.appointmentVersion) || preparation.appointmentVersion < 1)
-      throw new Error('Diese Terminanfrage ist nicht mehr verfügbar. Bitte wenden Sie sich an Ihre Praxis.');
-    return preparation;
+function setupPortalAnamnesisChoice(form,context,initialRequests,initialRequest) {
+  const details = form.querySelector('[data-portal-anamnesis-choice]');
+  const notice = form.querySelector('[data-portal-anamnesis-notice]');
+  const refresh = form.querySelector('[data-portal-anamnesis-refresh]');
+  const submit = form.querySelector('button[type="submit"]');
+  let requests = initialRequests;
+  let selected = requests.some(visit => visit.id === initialRequest) ? initialRequest : '';
+  let offeredChoice = !selected && (requests.length > 0 || Boolean(initialRequest));
+  let needsRefresh = false;
+  const appointment = () => requests.find(visit => visit.id === selected);
+  const choice = () => {
+    if (!requests.length && !offeredChoice) return '<p>Dieser Bogen wird ohne Termin eingereicht.</p>';
+    if (!offeredChoice) return anamnesisVisitMarkup(appointment()) +
+      boolField('portalVisitConfirmed','Ich habe den angezeigten Termin geprüft.');
+    return select('portalVisitChoice','Wohin soll der Bogen zugeordnet werden?',[
+      ['','Bitte auswählen'],...requests.map(visit => [visit.id,visit.title + ' · ' + displayDate(visit.date) + ' · ' + visit.start]),
+      ['general','Ohne Termin einreichen'],
+    ],selected) + (selected === 'general' ? '<p>Die Praxis erhält den Bogen als allgemeine Anamnese.</p>' :
+      appointment() ? anamnesisVisitMarkup(appointment()) + boolField('portalVisitConfirmed','Ich habe den angezeigten Termin geprüft.') : '');
   };
-  let rows,visit;
-  try { [rows,visit] = await Promise.all([api('/anamnesis'),visitRequest ? loadVisit() : null]); }
+  const draw = (focusChoice = false) => {
+    details.innerHTML = choice();
+    refresh.hidden = !offeredChoice && !requests.length;
+    const picker = form.elements.portalVisitChoice;
+    if (picker) {
+      picker.addEventListener('change',() => {
+        selected = picker.value;
+        draw(true);
+      });
+      if (focusChoice) picker.focus();
+    }
+  };
+  const invalidate = message => {
+    needsRefresh = true;
+    if (form.elements.portalVisitConfirmed) form.elements.portalVisitConfirmed.checked = false;
+    notice.textContent = message;
+    refresh.hidden = false;
+  };
+  refresh.addEventListener('click',async () => {
+    refresh.disabled = true;
+    submit.disabled = true;
+    invalidate('Terminangaben werden geladen …');
+    try {
+      context.checkView();
+      const current = await api('/anamnesis/visit-preparation');
+      if (!context.onOriginalView(form)) return;
+      const kept = current.some(visit => visit.id === selected);
+      requests = current;
+      if (!kept) selected = '';
+      offeredChoice = offeredChoice || !kept;
+      needsRefresh = false;
+      draw();
+      notice.textContent = requests.length ? 'Prüfen Sie die aktuellen Terminangaben.' : 'Zurzeit liegt keine offene Terminanfrage vor.';
+      form.querySelector('.dialog-content > .form-error[role="alert"]').hidden = true;
+    } catch (error) {
+      if (context.onOriginalView(form)) notice.textContent = error.message;
+    } finally { refresh.disabled = false; submit.disabled = false; }
+  });
+  draw();
+  return {
+    payload() {
+      if (needsRefresh) throw new Error('Aktualisieren Sie zuerst die Terminangaben.');
+      if (selected === 'general') {
+        return {generalVisitChoice:requests.map(({id,appointmentVersion}) => ({id,appointmentVersion}))};
+      }
+      if (!requests.length && !offeredChoice) return {};
+      const visit = appointment();
+      if (!visit) throw new Error('Wählen Sie einen Termin oder die allgemeine Einreichung.');
+      if (!form.elements.portalVisitConfirmed?.checked) throw new Error('Bestätigen Sie den angezeigten Termin.');
+      return {visitRequest:visit.id,visitAppointmentVersion:visit.appointmentVersion};
+    },
+    conflict(error) {
+      if (error.code === 'visit_anamnesis_choice_required' && error.visitRequests?.length) {
+        requests = error.visitRequests;
+        selected = '';
+        offeredChoice = true;
+        needsRefresh = false;
+        draw(true);
+        notice.textContent = 'Eine Terminanfrage liegt vor. Wählen Sie, wie der Bogen eingereicht werden soll. Ihre Antworten bleiben erhalten.';
+      } else if (['visit_appointment_changed','visit_anamnesis_unavailable'].includes(error.code)) {
+        invalidate('Die Terminanfrage hat sich geändert. Aktualisieren Sie die Terminangaben. Ihre Antworten bleiben erhalten.');
+      }
+    },
+    setSubmitting(value) {
+      refresh.disabled = value;
+      if (form.elements.portalVisitChoice) form.elements.portalVisitChoice.disabled = value;
+      if (form.elements.portalVisitConfirmed) form.elements.portalVisitConfirmed.disabled = value;
+    },
+  };
+}
+function setupPortalAnamnesisReply(form,context,initial,visibleVersion) {
+  const question = form.querySelector('[data-portal-anamnesis-question]');
+  const notice = form.querySelector('[data-portal-anamnesis-question-notice]');
+  const refresh = form.querySelector('[data-portal-anamnesis-question-refresh]');
+  const submit = form.querySelector('button[type="submit"]');
+  let row = initial;
+  let changed = Number(visibleVersion) !== initial.version;
+  let needsRefresh = false;
+  const draw = () => {
+    question.innerHTML = row?.question ? '<p><strong>Rückfrage · Fassung ' + esc(row.version) + '</strong></p><p class="long-text">' +
+      esc(row.question.text) + '</p>' + (changed ?
+        '<p>Die aktuelle Rückfrage muss vor dem Absenden erneut geprüft werden.</p>' +
+        '<details><summary>Zuletzt eingereichte Antworten ansehen</summary>' + anamnesisAnswersView(row.submission) + '</details>' +
+        boolField('portalQuestionConfirmed','Ich habe die aktuelle Rückfrage und meine Antworten geprüft.') : '') :
+      '<p>Für diesen Bogen liegt keine offene Rückfrage vor.</p>';
+  };
+  const invalidate = () => {
+    needsRefresh = true;
+    if (form.elements.portalQuestionConfirmed) form.elements.portalQuestionConfirmed.checked = false;
+    notice.textContent = 'Die Rückfrage hat sich geändert. Laden Sie sie erneut. Ihre Antworten bleiben erhalten.';
+  };
+  refresh.addEventListener('click',async () => {
+    refresh.disabled = true;
+    submit.disabled = true;
+    invalidate();
+    try {
+      context.checkView();
+      const rows = await api('/anamnesis');
+      if (!context.onOriginalView(form)) return;
+      row = rows.find(item => item.id === initial.id);
+      changed = true;
+      needsRefresh = false;
+      draw();
+      notice.textContent = row?.question ? 'Prüfen Sie die aktuelle Rückfrage und Ihre eingegebenen Antworten.' : '';
+      form.querySelector('.dialog-content > .form-error[role="alert"]').hidden = true;
+    } catch (error) {
+      if (context.onOriginalView(form)) notice.textContent = error.message;
+    } finally { refresh.disabled = false; submit.disabled = false; }
+  });
+  draw();
+  return {
+    payload() {
+      if (needsRefresh) throw new Error('Laden Sie zuerst die aktuelle Rückfrage.');
+      if (!row?.question) throw new Error('Für diesen Bogen liegt keine offene Rückfrage vor.');
+      if (changed && !form.elements.portalQuestionConfirmed?.checked) throw new Error('Bestätigen Sie die aktuelle Rückfrage.');
+      return {version:row.version};
+    },
+    conflict(error) { if (error.code === 'anamnesis_record_changed') invalidate(); },
+    setSubmitting(value) { refresh.disabled = value; },
+  };
+}
+async function portalAnamnesisForm(id,visitRequest,visibleVersion) {
+  const context = clinicalRecordFormContext();
+  let rows,requests;
+  try { [rows,requests] = await Promise.all([api('/anamnesis'),id ? [] : api('/anamnesis/visit-preparation')]); }
   catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
   const row = rows.find(item => item.id === id);
   if (id && !row?.question) throw new Error('Für diesen Bogen liegt keine offene Rückfrage vor.');
   const previous = row?.submission || rows[0]?.submission;
-  const intro = (row?.question ? '<p class="long-text">' + esc(row.question.text) + '</p>' : '') +
-    (row?.visit ? '<p>Zugeordneter Termin: ' + esc(displayDate(row.visit.date) + ' · ' + row.visit.start) + '</p>' : '') +
-    (visit ? anamnesisVisitControls(visit) : !id ? '<p>Wenn die Praxis bereits eine Anamnese für einen Termin angefordert hat, kann der Bogen diesem Termin zugeordnet werden.</p>' : '') +
+  const intro = (row?.visit ? '<p>Zugeordneter Termin · ' + esc(displayDate(row.visit.date) + ' · ' + row.visit.start) + '</p>' : '') +
+    (visitRequest && !requests.some(visit => visit.id === visitRequest) ?
+      '<p>Die gewählte Terminanfrage ist nicht mehr verfügbar. Wählen Sie, wie der Bogen eingereicht werden soll.</p>' : '') +
+    (row ? '<div data-portal-anamnesis-question></div><p data-portal-anamnesis-question-notice role="status"></p>' +
+      '<button type="button" class="btn quiet" data-portal-anamnesis-question-refresh>Rückfrage erneut laden</button>' :
+      '<div data-portal-anamnesis-choice></div><p data-portal-anamnesis-notice role="status"></p>' +
+      '<button type="button" class="btn quiet" data-portal-anamnesis-refresh>Terminangaben aktualisieren</button>') +
     (previous ? '<p>Ihre bisherigen Angaben sind vorausgefüllt. Bitte prüfen Sie alle Antworten erneut.</p>' : '');
-  let visitControl;
+  let control;
   modal(id ? 'Anamnesebogen ergänzen' : 'Anamnesebogen ausfüllen',intro + anamnesisFields(previous) +
     boolField('confirmed','Ich habe die Angaben nach bestem Wissen geprüft.'),
   'An die Praxis senden',async form => {
     context.checkView();
-    const payload = readAnamnesisForm(form);
-    const visitAppointmentVersion = visitControl?.version();
-    visitControl?.setSubmitting(true);
+    const payload = {...readAnamnesisForm(form),...control.payload()};
+    control.setSubmitting(true);
     try {
-      if (row) await api('/anamnesis/' + row.id + '/answer','PUT',{...payload,version:row.version});
-      else await api('/anamnesis','POST',{...payload,visitRequest,...(visitControl ? {visitAppointmentVersion} : {})});
+      if (row) await api('/anamnesis/' + row.id + '/answer','PUT',payload);
+      else await api('/anamnesis','POST',payload);
     } catch (error) {
-      if (error.code === 'visit_appointment_changed') visitControl?.invalidate();
+      if (context.onOriginalView(form)) control.conflict(error);
       throw error;
-    } finally { visitControl?.setSubmitting(false); }
-    success('Anamnesebogen eingereicht.');
-    if (context.onOriginalView(form)) await render();
+    } finally { control.setSubmitting(false); }
+    if (context.onOriginalView(form)) {
+      success('Anamnesebogen eingereicht.');
+      return () => render();
+    }
   });
-  if (visit) visitControl = setupAnamnesisVisit(dialog.querySelector('form'),context,loadVisit,visit);
+  const form = dialog.querySelector('form');
+  control = row ? setupPortalAnamnesisReply(form,context,row,visibleVersion) :
+    setupPortalAnamnesisChoice(form,context,requests,visitRequest);
 }
 
-async function staffAnamnesisForm(patient,id,action,visitRequest,visitAppointment) {
+async function staffAnamnesisForm(patient,id,action,visitRequest,visitAppointment,visibleVersion) {
   const context = clinicalRecordFormContext();
   let row;
   try { row = id ? await api('/records/' + id) : null; }
@@ -1849,41 +1995,103 @@ async function staffAnamnesisForm(patient,id,action,visitRequest,visitAppointmen
     return {title:appointment.data.title,date:appointment.data.date,start:appointment.data.start,end:appointment.data.end,
       appointmentVersion:preparation.appointmentVersion};
   };
-  let person,visit;
-  try { [person,visit] = await Promise.all([api('/patients/' + patientId),visitRequest ? loadVisit() : null]); }
+  let person,visit,currentAnamnesis;
+  try { [person,visit,currentAnamnesis] = await Promise.all([api('/patients/' + patientId),visitRequest ? loadVisit() : null,
+    action === 'correct' ? api('/patients/' + patientId + '/anamnesis/current') : null]); }
   catch (error) { if (context.canOpen()) throw error; return; }
   if (!context.canOpen()) return;
   const path = id ? '/anamnesis/' + id + '/action' : '/anamnesis/staff';
-  if (action === 'question') {
-    return modal('Rückfrage zur Anamnese',patientFormIdentity(person) + area('question','Rückfrage für die betroffene Person',''),'Rückfrage im Portal anzeigen',async form => {
-      context.checkView();
-      await api(path,'POST',{action,version:row.version,question:form.elements.question.value});
-      success('Rückfrage im Portal veröffentlicht.');
-      if (context.onOriginalView(form)) await render();
+  let changed = Boolean(row && (!visibleVersion || row.version !== Number(visibleVersion))), needsRefresh = false;
+  const allowed = () => !row || (action === 'question' ? row.data.status === 'Eingereicht' :
+    action === 'correct' ? row.data.status === 'Geprüft' && currentAnamnesis?.id === row.id && currentAnamnesis.version === row.version :
+      anamnesisOpen(row.data.status));
+  const sourceMarkup = () => !row ? '' : '<h3>Grundlage der Aktion</h3>' +
+    '<p>Zuvor sichtbare Fassung: ' + esc(visibleVersion || 'nicht dokumentiert') + ' · Aktuelle Fassung: ' + esc(row.version) +
+    ' · Stand: ' + esc(row.data.status) + '</p>' +
+    '<details' + (changed ? ' open' : '') + '><summary>Aktuelle Angaben ansehen</summary>' + anamnesisRecordContent(row.data) + '</details>' +
+    (!allowed() ? '<p class="form-error">Diese Aktion ist für den aktuellen Stand nicht mehr möglich. Prüfen Sie den Bogen erneut.</p>' : '') +
+    (changed && allowed() ? boolField('sourceConfirmed','Ich habe die aktuelle Fassung geprüft und meine Eingaben damit abgeglichen.') : '');
+  const sourceControls = row ? '<div data-staff-anamnesis-source>' + sourceMarkup() + '</div>' +
+    '<p role="status" aria-live="polite" data-staff-anamnesis-status></p>' +
+    '<button type="button" class="btn quiet" data-staff-anamnesis-refresh>Bogen erneut sichten</button>' : '';
+  let sourceControl;
+  const setupSource = form => {
+    if (!id) return null;
+    const refresh = form.querySelector('[data-staff-anamnesis-refresh]');
+    const notice = form.querySelector('[data-staff-anamnesis-status]');
+    refresh.addEventListener('click',async () => {
+      needsRefresh = true;
+      refresh.disabled = true;
+      const submit = form.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      try {
+        context.checkView();
+        const [latest,current] = await Promise.all([api('/records/' + id),
+          action === 'correct' ? api('/patients/' + patientId + '/anamnesis/current') : null]);
+        if (!context.onOriginalView(form)) return;
+        if (latest.patient !== patientId) throw new Error('Der Bogen gehört nicht mehr zu dieser Patientenakte.');
+        row = latest;
+        currentAnamnesis = current;
+        changed = true;
+        needsRefresh = false;
+        form.querySelector('[data-staff-anamnesis-source]').innerHTML = sourceMarkup();
+        form.querySelector('.form-error').hidden = true;
+        notice.textContent = allowed() ? 'Prüfen Sie die aktuelle Fassung und gleichen Sie Ihre erhaltenen Eingaben ab.' :
+          'Diese Aktion ist für den aktuellen Stand nicht mehr möglich.';
+      } catch (error) { if (form.isConnected) notice.textContent = error.message; }
+      finally { refresh.disabled = false; submit.disabled = false; }
     });
+    return {
+      check() {
+        if (needsRefresh || !allowed()) throw new Error('Prüfen Sie zuerst den aktuellen Stand des Anamnesebogens.');
+        if (changed && !form.elements.sourceConfirmed?.checked) throw new Error('Bestätigen Sie den Abgleich mit der aktuellen Bogenfassung.');
+      },
+      invalidate() { needsRefresh = true; notice.textContent = 'Der Bogen wurde geändert. Sichten Sie ihn erneut; Ihre Eingaben bleiben erhalten.'; },
+      busy(value) { refresh.disabled = value; },
+    };
+  };
+  if (action === 'question') {
+    modal('Rückfrage zur Anamnese',patientFormIdentity(person) + sourceControls + area('question','Rückfrage für die betroffene Person',''),'Rückfrage im Portal anzeigen',async form => {
+      context.checkView();
+      sourceControl.check();
+      sourceControl.busy(true);
+      try { await api(path,'POST',{action,version:row.version,question:form.elements.question.value}); }
+      catch (error) {
+        if (error.code === 'anamnesis_record_changed' && context.onOriginalView(form)) sourceControl.invalidate();
+        throw error;
+      } finally { sourceControl.busy(false); }
+      success('Rückfrage im Portal veröffentlicht.');
+      if (context.onOriginalView(form)) return () => render();
+    });
+    sourceControl = setupSource(dialog.querySelector('form'));
+    return;
   }
   const correction = action === 'correct';
   const label = correction ? 'Geprüfte Anamnese berichtigen' : row ? 'Anamnese fachlich prüfen' : 'Anamnese in der Praxis erfassen';
   const previous = row?.data.review || row?.data.submission;
   let visitControl;
-  modal(label,patientFormIdentity(person) + (visit ? anamnesisVisitControls(visit) : '') + anamnesisFields(previous) + area('note','Klinischer Prüfvermerk',correction ? previous.note : '') +
+  modal(label,patientFormIdentity(person) + sourceControls + (visit ? anamnesisVisitControls(visit) : '') + anamnesisFields(previous) + area('note','Klinischer Prüfvermerk',correction ? previous.note : '') +
     (correction ? area('correction','Grund der Berichtigung','') : '') +
     boolField('confirmed','Ich habe die Angaben fachlich geprüft.'),
   'Geprüfte Fassung speichern',async form => {
     context.checkView();
+    sourceControl?.check();
     const visitAppointmentVersion = visitControl?.version();
     let result;
     visitControl?.setSubmitting(true);
+    sourceControl?.busy(true);
     try {
       result = await api(path,'POST',{...readAnamnesisForm(form),patient,action,version:row?.version,visitRequest,
         ...(visitControl ? {visitAppointmentVersion} : {}),note:form.elements.note.value,correction:form.elements.correction?.value});
     } catch (error) {
-      if (error.code === 'visit_appointment_changed') visitControl?.invalidate();
+      if (['visit_appointment_changed','visit_anamnesis_unavailable'].includes(error.code)) visitControl?.invalidate();
+      if (error.code === 'anamnesis_record_changed' && context.onOriginalView(form)) sourceControl?.invalidate();
       throw error;
-    } finally { visitControl?.setSubmitting(false); }
+    } finally { visitControl?.setSubmitting(false); sourceControl?.busy(false); }
     success('Geprüfte Anamnese gespeichert.');
     if (context.onOriginalView(form)) return () => row ? render() : go('record/' + result.id);
   });
+  sourceControl = setupSource(dialog.querySelector('form'));
   if (visit) visitControl = setupAnamnesisVisit(dialog.querySelector('form'),context,loadVisit,visit);
 }
 
@@ -13678,6 +13886,7 @@ async function runAction(action, target) {
     case 'health-retire':
     case 'health-reactivate':
     case 'health-review': await healthAction(a,b,type.slice(7),c); break;
+    case 'anamnesis-submission':
     case 'health-anamnesis':
     case 'health-snapshot': {
       const route = routeVersion;
@@ -13686,10 +13895,14 @@ async function runAction(action, target) {
       const rows = await api('/records/' + a + '/history');
       if (route !== routeVersion || wasOpen !== dialog.open || dialog.querySelector('form') !== form) break;
       const row = rows.find(revision => revision.version === Number(b));
-      if (type === 'health-anamnesis') {
+      if (type === 'anamnesis-submission') {
+        if (row?.data.title !== 'Anamnesebogen' || row.data.submissionVersion !== Number(b) || !row.data.submission)
+          throw new Error('Die verknüpfte Einreichungsfassung wurde nicht gefunden.');
+        modal('Anamnese-Einreichung · Fassung ' + b,anamnesisAnswersView(row.data.submission));
+      } else if (type === 'health-anamnesis') {
         if (row?.data.title !== 'Anamnesebogen' || row.data.status !== 'Geprüft')
           throw new Error('Die verknüpfte geprüfte Anamnesefassung wurde nicht gefunden.');
-        modal('Geprüfter Anamnesebogen · Fassung ' + b,anamnesisRecordContent(row.data));
+        modal('Geprüfter Anamnesebogen · Fassung ' + b,anamnesisRecordContent(row.data,a));
       } else {
         if (!row?.data.reviews || !row.data.entries) throw new Error('Die gespeicherte Gesundheitsfassung wurde nicht gefunden.');
         modal('Gesundheitsübersicht · Fassung ' + b,healthSnapshotContent(row.data,c ? {id:c,version:Number(d)} : null));
@@ -13776,11 +13989,11 @@ async function runAction(action, target) {
       break;
     }
     case 'tooth-exam': await toothExam(a,b,null,c); break;
-    case 'anamnesis-send': await portalAnamnesisForm(a,b); break;
+    case 'anamnesis-send': await portalAnamnesisForm(a,b,c); break;
     case 'anamnesis-new': await staffAnamnesisForm(a); break;
     case 'anamnesis-visit': await staffAnamnesisForm(a,null,null,b,c); break;
     case 'visit-preparation': visitPreparationAction(a,b,c,d); break;
-    case 'anamnesis-action': await staffAnamnesisForm(null,a,b); break;
+    case 'anamnesis-action': await staffAnamnesisForm(null,a,b,null,null,c); break;
     case 'scan-open': {
       const placeholder = target.closest('[data-scan-placeholder]');
       target.disabled = true;

@@ -328,6 +328,13 @@ function overview(archive,files) {
       revisionReference(visitAppointment.id,visitAppointment.version,'Zugeordnete Terminfassung ' + visitAppointment.version) + '</dd></dl>' : '';
     return valueHtml(fields,'note') + visit + healthViewFields(healthView,healthProfile);
   }
+  function anamnesisFields(data,record) {
+    const reference = source => Number.isSafeInteger(source) && source > 0 ?
+      revisionReference(record,source,'Einreichung · Fassung ' + source) : 'Keine Einreichungsfassung dokumentiert';
+    const question = data.question ? '<dt>Grundlage der Rückfrage</dt><dd>' + reference(data.question.sourceVersion) + '</dd>' : '';
+    const review = data.review ? '<dt>Grundlage der fachlichen Prüfung</dt><dd>' + reference(data.review.sourceVersion) + '</dd>' : '';
+    return valueHtml(data,'anamnesis') + (question || review ? '<dl>' + question + review + '</dl>' : '');
+  }
   function healthViewFields(view,profile) {
     if (!view && !profile) return '';
     const recorded = view || profile;
@@ -682,7 +689,8 @@ function overview(archive,files) {
     })],
   ]);
   const sections = archive.entries.map(entry => {
-    const renderFields = entry.kind === 'note' ? noteFields : fieldRenderers.get(entry.kind);
+    const renderFields = entry.kind === 'note' ? noteFields : entry.kind === 'anamnesis' ?
+      data => anamnesisFields(data,entry.id) : fieldRenderers.get(entry.kind);
     const versions = [...entry.versions].reverse().map(({version,timestamp,author,data}) =>
       '<details' + (version === entry.versions.at(-1)?.version ? ' open' : '') + '><summary>Fassung ' + version + ' · ' +
       escape(date.format(new Date(timestamp))) + ' · ' + escape(author) + '</summary>' +

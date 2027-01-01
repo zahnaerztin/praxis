@@ -9,7 +9,7 @@ import { createApp } from '../server.mjs';
 import { openDatabase } from '../db.mjs';
 import { anamnesisQuestions } from '../public/anamnesis-fields.js';
 
-test('visit anamnesis records the appointment version at linkage and signals later rescheduling',async t => {
+async function visitFixture(t) {
   t.mock.timers.enable({apis:['Date'],now:new Date('2027-01-01T10:00:00Z')});
   const probe = createServer();
   await new Promise(resolve => probe.listen(0,'127.0.0.1',resolve));
@@ -29,13 +29,46 @@ test('visit anamnesis records the appointment version at linkage and signals lat
   const team = await client()('login',{login:'demo',password:'PraxisDemo-2026'});
   const portal = await client()('login',{login:'mia.demo',password:'PortalDemo-2026'});
   const patient = (await team('patients')).find(person => person.name === 'Mia Hoffmann');
+  const answers = Object.fromEntries(anamnesisQuestions.map(([key]) => [key,{state:'Nein'}]));
+  return {team,portal,patient,answers};
+}
+
+test('a late visit request requires an explicit association or general submission',async t => {
+  const {team,portal,patient,answers} = await visitFixture(t);
+  const form = {answers,confirmed:true};
+  assert.deepEqual(await portal('anamnesis/visit-preparation'),[]);
+  const appointment = await team('records/appointment',{patient:patient.id,title:'Fiktiver Termin',
+    date:'2027-01-04',start:'10:00',end:'10:30',room:'Zimmer 1',status:'Geplant'});
+  const path = 'visits/' + appointment.id + '/preparation';
+  const preparation = await team(path,{action:'request',version:appointment.version});
+  const conflict = await portal('anamnesis',form,409);
+  assert.equal(conflict.code,'visit_anamnesis_choice_required');
+  assert.deepEqual(conflict.visitRequests,await portal('anamnesis/visit-preparation'));
+  assert.equal(conflict.visitRequests[0].id,preparation.id);
+  assert.deepEqual(await portal('anamnesis'),[]);
+
+  const moved = await team('records/' + appointment.id,{...appointment.data,date:'2027-01-05',
+    version:appointment.version},200,'PUT');
+  const staleChoice = {id:preparation.id,appointmentVersion:appointment.version};
+  assert.equal((await portal('anamnesis',{...form,generalVisitChoice:[staleChoice]},409)).code,'visit_anamnesis_choice_required');
+  const submitted = await portal('anamnesis',{...form,generalVisitChoice:[{...staleChoice,appointmentVersion:moved.version}]});
+  assert.equal(submitted.visit,undefined);
+  const stillOpen = await team(path);
+  assert.equal(stillOpen.stage,'Angefordert');
+  assert.equal(stillOpen.record,undefined);
+  assert.equal((await portal('anamnesis/visit-preparation'))[0].appointmentVersion,moved.version);
+  const archive = await team('patients/' + patient.id + '/export');
+  assert.equal(archive.visitAnamnesisRequests[0].record,null);
+});
+
+test('visit anamnesis records the appointment version at linkage and signals later rescheduling',async t => {
+  const {team,portal,patient,answers} = await visitFixture(t);
   const booking = {patient:patient.id,title:'Fiktiver Termin',date:'2027-01-04',start:'10:00',end:'10:30',room:'Zimmer 1',status:'Geplant'};
   const appointment = await team('records/appointment',booking);
   const path = 'visits/' + appointment.id + '/preparation';
   const preparation = await team(path,{action:'request',version:appointment.version});
   assert.equal(preparation.appointmentVersion,appointment.version);
   const movedBefore = await team('records/' + appointment.id,{...booking,date:'2027-01-05',version:appointment.version},200,'PUT');
-  const answers = Object.fromEntries(anamnesisQuestions.map(([key]) => [key,{state:'Nein'}]));
   const conflict = await portal('anamnesis',{answers,confirmed:true,visitRequest:preparation.id,visitAppointmentVersion:appointment.version},409);
   assert.equal(conflict.code,'visit_appointment_changed');
   assert.deepEqual(await portal('anamnesis'),[]);

@@ -213,6 +213,8 @@ Im **Patientenportal → Meine Anamnese** erfasst die betroffene Person unter an
 
 Wird der Termin geändert, während ein dafür geöffneter Anamnesebogen ausgefüllt wird, bleiben die Eingaben erhalten. Aktualisieren Sie im Formular die Terminangaben und bestätigen Sie den angezeigten Termin. Die Aktenkopie verlinkt auf die dokumentierten Fassungen des Termins und des zugeordneten Bogens.
 
+Entsteht während des Ausfüllens eines allgemeinen Bogens eine Terminanfrage, fragt das Portal beim Absenden nach der gewünschten Zuordnung. Der Bogen kann dem ausdrücklich bestätigten Termin zugeordnet oder allgemein eingereicht werden. Rückfragen und fachliche Prüfungen beziehen sich auf die angezeigte Fassung. Der Aktenexport verlinkt auf die jeweils zugrunde liegende Einreichung.
+
 In der **Besuchsliste** und am Termin sehen Empfang und Behandlungsteam den Bearbeitungsstand. Antworten und fachliche Prüfvermerke kann das Behandlungsteam in der Patientenakte öffnen. Die ursprüngliche Zuordnung und die aktuell geprüfte Fassung bleiben getrennt nachvollziehbar.
 
 Das Behandlungsteam findet neue Bögen in der **Praxisübersicht** und im **Anamnese-Eingang**. Über **Rückfrage stellen** kann das Team um eine Ergänzung im Portal bitten. Die erneute Einreichung erhält eine eigene Fassung. Über **Fachlich prüfen** dokumentiert das Team die geprüften Angaben und den klinischen Prüfvermerk. In der Praxis erhobene Angaben können direkt unter **Patientenakte → Anamnese** als geprüfter Bogen erfasst werden.

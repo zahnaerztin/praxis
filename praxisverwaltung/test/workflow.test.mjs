@@ -2014,6 +2014,7 @@ test('anamnesis preserves self-reports, clinical review and corrections across r
   await action(1,'question',{question:'Fiktive Rückfrage zum Auslöser'},403,portal);
   const requested = (await action(1,'question',{question:'Fiktive Rückfrage zum Auslöser'})).data;
   assert.equal(requested.data.status,'Rückfrage');
+  assert.equal(requested.data.question.sourceVersion,submitted.version);
   assert.equal((await req('anamnesis',{cookie:portal})).data[0].question.text,'Fiktive Rückfrage zum Auslöser');
   await answer(other,2,404);
   await answer(portal,1,409);
@@ -2037,6 +2038,14 @@ test('anamnesis preserves self-reports, clinical review and corrections across r
   assert.equal(history.at(-1).data.submission.remarks,base.remarks);
   const practiceEntry = (await req('anamnesis/staff',{cookie:clinical,body:{...base,patient:first.id,note:'In der Praxis erhoben'}})).data;
   assert.equal(practiceEntry.data.status,'Geprüft');
+  const currentPath = 'patients/' + first.id + '/anamnesis/current';
+  const current = (await req(currentPath,{cookie:clinical})).data;
+  assert.deepEqual(current,{id:practiceEntry.id,version:practiceEntry.version});
+  const health = (await req('patients/' + first.id + '/health-profile',{cookie:clinical})).data;
+  assert.equal(health.anamnesis.id,current.id);
+  assert.equal(health.anamnesis.version,current.version);
+  assert.deepEqual(health.anamnesis.answers.bleeding,practiceEntry.data.review.answers.bleeding);
+  await req(currentPath,{cookie:office,status:403});
   assert.equal((await req('anamnesis',{cookie:portal})).data.length,1);
   await action(5,'correct',{...base,note:'Prüfung',correction:'Nur jüngsten Stand berichtigen'},409);
   const exported = (await req('patients/' + first.id + '/export',{cookie:clinical})).data;
@@ -2288,10 +2297,13 @@ test('patient visits coordinate arrival, treatment and closure with scopes and e
   const planned = await action(office,absent,'correct',200,'Person ist inzwischen eingetroffen');
   const next = await action(office,planned,'arrive');
   assert.equal(next.visit.stage,'waiting');
+  const preparationPath = 'visits/' + next.id + '/preparation';
+  const overnightPreparation = await office(preparationPath,{action:'request',version:next.version});
   t.mock.timers.setTime(Date.parse('2027-01-01T00:10:00Z'));
   const nightOffice = await call()('login',{login:'visit.office',password:'Test-Office-Only-123'});
   const nightClinical = await call()('login',{login:'visit.clinical',password:'Test-Visit-Clinical-123'});
   assert.ok((await nightOffice('visits')).appointments.some(row => row.id === duplicate.id));
+  assert.equal((await nightClinical(preparationPath)).canRecord,true);
   const overnight = await action(nightClinical,next,'start');
   const overnightNote = await nightClinical('records/note',{...note,date:'2027-01-01',visitAppointment:duplicate.id,visitVersion:overnight.version});
   assert.equal(overnightNote.data.date,'2027-01-01');
@@ -2311,6 +2323,12 @@ test('patient visits coordinate arrival, treatment and closure with scopes and e
   const documentedCard = (await nightClinical('visits')).appointments.find(row => row.id === duplicate.id);
   assert.equal(documentedCard.notes.find(entry => entry.id === newNote.id).currentStart,true);
   assert.ok(documentedCard.actions.includes('finish'));
+  const intake = {patient:restarted.patient,visitRequest:overnightPreparation.id,visitAppointmentVersion:restarted.version,
+    answers:Object.fromEntries(anamnesisQuestions.map(([key]) => [key,{state:'Nein'}])),confirmed:true,note:'Fiktive Prüfung während des laufenden Besuchs'};
+  const overnightAnamnesis = await nightClinical('anamnesis/staff',intake);
+  const linkedOvernight = await nightClinical(preparationPath);
+  assert.equal(linkedOvernight.record,overnightAnamnesis.id);
+  assert.equal(linkedOvernight.linkedAppointment.version,restarted.version);
   const finishedRestart = await action(nightClinical,restarted,'finish');
   assert.equal(finishedRestart.visit.stage,'done');
   for (const visitPath of ['visits','visits?date=2027-01-01','visits?date=2026-12-31']) {

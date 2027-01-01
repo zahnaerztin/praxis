@@ -3295,6 +3295,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   const visitAnamnesisSource = `SELECT p.*,a.patient,a.version AS currentAppointmentVersion,json_extract(a.data,'$.date') AS date,json_extract(a.data,'$.start') AS start,
     json_extract(a.data,'$.end') AS end,json_extract(a.data,'$.title') AS title,json_extract(a.data,'$.status') AS appointmentStatus,
+    json_extract(a.data,'$.visit.stage') AS visitStage,
     json_extract(v.data,'$.date') AS linkedDate,json_extract(v.data,'$.start') AS linkedStart,json_extract(v.data,'$.end') AS linkedEnd,
     json_extract(b.data,'$.status') AS formStatus,b.version AS formVersion
     FROM visit_anamnesis_requests p JOIN current_records a ON a.id=p.appointment
@@ -3306,9 +3307,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   function visitAnamnesisAvailable(row) {
     return row && !row.withdrawn_at && !row.record && row.appointmentStatus === 'Geplant' && startsInFuture(row);
   }
+  function visitAnamnesisOngoing(status,date,stage) {
+    return status === 'Geplant' && date >= localDay() || status === 'Erschienen' &&
+      (date >= localDay() || ['waiting','treating'].includes(stage));
+  }
+  function visitAnamnesisPublic(row) {
+    return {id:row.id,appointment:row.appointment,title:row.title,date:row.date,start:row.start,end:row.end,
+      appointmentVersion:row.currentAppointmentVersion};
+  }
   function visitPreparation(account,appointment) {
     const request = currentVisitAnamnesis(appointment.id);
-    const ongoing = ['Geplant','Erschienen'].includes(appointment.data.status) && appointment.data.date >= localDay();
+    const ongoing = visitAnamnesisOngoing(appointment.data.status,appointment.data.date,appointment.data.visit?.stage);
     const form = request ? {id:request.id,appointmentVersion:appointment.version,stage:request.formStatus || (ongoing ? 'Angefordert' : 'Termin beendet'),
       date:request.requested_at,canWithdraw:!request.record,
       ...(clinicalRoles.includes(account.role) && request.record ?
@@ -3373,7 +3382,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(current && current.id === input.request && !current.record,'Dieser Anamnesebogen kann nicht mehr zurückgezogen werden.',409);
         run('UPDATE visit_anamnesis_requests SET withdrawn_at=?,withdrawn_by=? WHERE id=?',now(),account.id,current.id);
       } else {
-        check(!current && ['Geplant','Erschienen'].includes(row.data.status) && row.data.date >= localDay(),
+        check(!current && visitAnamnesisOngoing(row.data.status,row.data.date,row.data.visit?.stage),
           'Für diesen Besuch kann zurzeit kein weiterer Anamnesebogen angefordert werden.',409);
         const pending = all(visitAnamnesisSource + ' WHERE a.patient=? AND p.withdrawn_at IS NULL AND p.record IS NULL',row.patient);
         check(!pending.some(visitAnamnesisAvailable),'Für einen anderen Termin liegt bereits eine offene Anamneseanfrage vor.',409);
@@ -3530,8 +3539,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/anamnesis\/visit-preparation$/, ['patient'], ({account}) => {
     audit(account.id,'visit.anamnesis.portal.list',account.patient);
     return all(visitAnamnesisSource + ' WHERE a.patient=? AND p.record IS NULL AND p.withdrawn_at IS NULL ORDER BY date,start',account.patient)
-      .filter(visitAnamnesisAvailable).map(({id,appointment,title,date,start,end,currentAppointmentVersion}) =>
-        ({id,appointment,title,date,start,end,appointmentVersion:currentAppointmentVersion}));
+      .filter(visitAnamnesisAvailable).map(visitAnamnesisPublic);
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/anamnesis\/current$/, clinicalRoles, ({account,match}) => {
+    const patient = readPatient(match[1]);
+    const row = anamnesisFor(patient.id,'Geprüft');
+    audit(account.id,'anamnesis.current.read',patient.id);
+    return row ? {id:row.id,version:row.version} : null;
   });
   route('POST', /^\/api\/anamnesis$/, ['patient'], async ({req,account}) => {
     const input = await requestBody(req);
@@ -3539,10 +3553,20 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db,() => {
       checkAnamnesisAvailable(account.patient);
       const requested = field(input.visitRequest,'Anamneseanfrage zum Termin',36);
-      const preparation = requested ? get(visitAnamnesisSource + ' WHERE p.id=? AND a.patient=?',requested,account.patient) :
-        all(visitAnamnesisSource + ' WHERE a.patient=? AND p.record IS NULL AND p.withdrawn_at IS NULL ORDER BY date,start',account.patient)
-          .find(visitAnamnesisAvailable);
-      check(!requested || visitAnamnesisAvailable(preparation),'Die Anamneseanfrage ist nicht mehr verfügbar.',409);
+      const pending = requested ? [] : all(visitAnamnesisSource +
+        ' WHERE a.patient=? AND p.record IS NULL AND p.withdrawn_at IS NULL ORDER BY date,start,p.id',account.patient)
+        .filter(visitAnamnesisAvailable);
+      const generalChoice = Array.isArray(input.generalVisitChoice) ? new Map(
+        input.generalVisitChoice.map(item => [item?.id,item?.appointmentVersion])) : null;
+      if (pending.length && !(generalChoice?.size === pending.length && pending.every(item =>
+        generalChoice.get(item.id) === item.currentAppointmentVersion))) {
+        const error = new Problem(409,'Für einen Termin liegt eine Anamneseanfrage vor. Prüfen Sie die Zuordnung erneut.',
+          'visit_anamnesis_choice_required');
+        error.visitRequests = pending.map(visitAnamnesisPublic);
+        throw error;
+      }
+      const preparation = requested ? get(visitAnamnesisSource + ' WHERE p.id=? AND a.patient=?',requested,account.patient) : null;
+      check(!requested || visitAnamnesisAvailable(preparation),'Die Anamneseanfrage ist nicht mehr verfügbar.',409,'visit_anamnesis_unavailable');
       if (requested) checkVisitAnamnesisVersion(input,preparation);
       const row = saveRecord('anamnesis',account.patient,{
         title:'Anamnesebogen',date:localDay(),formVersion:1,status:'Eingereicht',source:'Patientenportal',submission,submissionVersion:1,
@@ -3559,7 +3583,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const submission = submittedAnamnesis(input);
     return transaction(db,() => {
       const row = currentAnamnesis(account,match[1]);
-      check(row.version === input.version && row.data.status === 'Rückfrage','Dieser Bogen kann in dieser Fassung nicht ergänzt werden.',409);
+      check(row.version === input.version,'Der Anamnesebogen wurde zwischenzeitlich geändert.',409,'anamnesis_record_changed');
+      check(row.data.status === 'Rückfrage','Dieser Bogen kann in dieser Fassung nicht ergänzt werden.',409);
       return portalAnamnesis(saveRecord(row.kind,row.patient,{
         ...row.data,status:'Eingereicht',submission,submissionVersion:row.version + 1,
       },account.id,row));
@@ -3580,8 +3605,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const requested = field(input.visitRequest,'Anamneseanfrage zum Termin',36);
       const preparation = requested && get(visitAnamnesisSource + ' WHERE p.id=? AND a.patient=?',requested,patient.id);
       check(!requested || preparation && !preparation.record && !preparation.withdrawn_at &&
-        ['Geplant','Erschienen'].includes(preparation.appointmentStatus) && preparation.date >= localDay(),
-      'Die Anamneseanfrage ist nicht mehr verfügbar.',409);
+        visitAnamnesisOngoing(preparation.appointmentStatus,preparation.date,preparation.visitStage),
+      'Die Anamneseanfrage ist nicht mehr verfügbar.',409,'visit_anamnesis_unavailable');
       if (requested) checkVisitAnamnesisVersion(input,preparation);
       const row = saveRecord('anamnesis',patient.id,{
         title:'Anamnesebogen',date:localDay(),formVersion:1,status:'Geprüft',source:'In der Praxis erfasst',review,
@@ -3598,12 +3623,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const action = one(input.action,['question','review','correct'],'Anamneseaktion');
     return transaction(db,() => {
       const row = currentAnamnesis(account,match[1]);
-      check(input.version === row.version,'Der Anamnesebogen wurde zwischenzeitlich geändert.',409);
+      check(input.version === row.version,'Der Anamnesebogen wurde zwischenzeitlich geändert.',409,'anamnesis_record_changed');
       const data = {...row.data};
       if (action === 'question') {
         check(data.status === 'Eingereicht','Eine Rückfrage ist hier gerade nicht möglich.',409);
         data.status = 'Rückfrage';
-        data.question = {at:now(),text:field(input.question,'Rückfrage für die betroffene Person',3000,true)};
+        data.question = {at:now(),text:field(input.question,'Rückfrage für die betroffene Person',3000,true),
+          sourceVersion:data.submissionVersion ?? null};
       } else {
         if (action === 'correct') {
           check(data.status === 'Geprüft' && anamnesisFor(row.patient,'Geprüft')?.id === row.id,
@@ -3626,7 +3652,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const {id,version,data} = anamnesis || {};
     return {record:row?.id || null,version:row?.version || 0,data:row?.data || {entries:[],reviews:{}},
       anamnesis:id ? {id,version,at:data.review.at,answers:Object.fromEntries(
-        ['medication','allergies','anticoagulants','boneMedication'].map(key => [key,data.review.answers[key]]))} : null};
+        ['medication','allergies','anticoagulants','boneMedication','bleeding'].map(key => [key,data.review.answers[key]]))} : null};
   }
   function profileSource(patient,input) {
     const kind = one(input?.kind,['Patientengespräch','Medikationsplan','Arztbrief','Praxisdokumentation','Geprüfte Anamnese'],'Quelle der Angabe');
@@ -12434,7 +12460,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       throw new Problem(404,'Seite nicht gefunden.');
     } catch (error) {
       if (!(error instanceof Problem)) console.error(error.name, error.code);
-      if (!res.headersSent) json(res,error instanceof Problem ? {error:error.message,code:error.code,scan:error.scan} :
+      if (!res.headersSent) json(res,error instanceof Problem ? {error:error.message,code:error.code,scan:error.scan,
+        visitRequests:error.visitRequests} :
         {error:'Interner Serverfehler.'},error.status || 500);
       else res.end();
     }

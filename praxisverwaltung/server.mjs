@@ -1047,7 +1047,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         data.consentVersion = prior.consentVersion ?? null;
       } else {
         check(data.consentVersion === consent.version,
-          'Das Aufklärungsgespräch wurde geändert. Prüfen Sie die Fassung und wählen Sie sie erneut aus.',409);
+          'Das Aufklärungsgespräch wurde geändert. Prüfen Sie die Fassung und wählen Sie sie erneut aus.',409,'consent_link_changed');
       }
     }
     if (data.copy) patientAttachment(patient,data.copy);
@@ -4711,7 +4711,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(!['reprocessing','instrumentuse'].includes(previous.kind),'Verwenden Sie das Chargenbuch und den Behandlungseintrag.',409);
       check(!['gkvcase','gkvservice'].includes(previous.kind),'Verwenden Sie die Bearbeitung in der Kassenabrechnung.',409);
       check(previous.version === input.version,'Der Eintrag wurde zwischenzeitlich geändert.',409,
-        previous.kind === 'parstatus' ? 'periodontal_record_changed' : undefined);
+        ({parstatus:'periodontal_record_changed',consent:'consent_record_changed'})[previous.kind]);
       check(!['attachment','message'].includes(previous.kind),'Dieser Eintrag ist abgeschlossen.',409);
       check(previous.kind !== 'invoice' || previous.data.status === 'Entwurf','Freigegebene Rechnungen werden storniert und neu erstellt.',409);
       check(previous.kind !== 'request','Öffnen Sie die Terminanfrage und wählen Sie eine Aktion.',409);
@@ -6003,7 +6003,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db, () => {
       const row = recordAccess(account,match[1]);
       check(row.kind === 'consent','Aufklärungsvorgang nicht gefunden.',404);
-      check(row.version === input.version,'Der Aufklärungsvorgang wurde zwischenzeitlich geändert.',409);
+      check(row.version === input.version,'Der Aufklärungsvorgang wurde zwischenzeitlich geändert.',409,'consent_record_changed');
       const decision = one(input.decision,consentDecisions,'Entscheidung');
       const prior = row.data.decision || 'Offen';
       check(prior === 'Offen' ? decision !== 'Widerrufen' : prior === 'Einwilligung dokumentiert' && decision === 'Widerrufen',

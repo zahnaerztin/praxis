@@ -58,7 +58,12 @@ test('consent chronology checks patient dates and Berlin times while allowing va
   assert.equal(granted.data.decisionDetails.conversationVersion,talk.version);
   await req(records,{...edit,version:granted.version,conversationTime:'03:01'},400,'PUT');
   assert.equal((await req(records)).version,granted.version);
-  await req(decisions,{...firstDecision,time:'03:00'},409);
+  assert.equal((await req(decisions,{...firstDecision,time:'03:00'},409)).code,'consent_record_changed');
+  assert.equal((await req(records,edit,409,'PUT')).code,'consent_record_changed');
+  const handout = {patient:patient.id,title:'Fiktive Patientenunterlage',date:input.date,body:'Fiktiver Hinweis',consent:talk.id};
+  assert.equal((await req('records/patientinfo',{...handout,consentVersion:talk.version},409)).code,'consent_link_changed');
+  const linked = await req('records/patientinfo',{...handout,consentVersion:granted.version});
+  assert.equal(linked.data.consentVersion,granted.version);
 
   const repeated = await req('records/consent',{...input,date:'2026-10-25',conversationTime:'02:50'});
   const duringFold = await req('consents/' + repeated.id + '/decision',{...decision,version:repeated.version,

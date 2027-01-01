@@ -15,6 +15,7 @@ const kinds = {
   instrumentuse:'Instrumentenanwendung',incomingdocument:'Eingereichte Unterlage',followup:'Wiedervorlage',
   healthprofile:'Medikation und Allergien',letter:'Praxisbrief',psi:'Parodontaler Screening-Index',
   radiograph:'Röntgenaufnahme',diagnosis:'Diagnose',privatecharge:'Privatleistung',hkpabort:'Prüfstand zum Behandlungsabbruch',
+  hkpform:'Unterschriebene HKP-Patienteninformation',
 };
 const labels = {
   first:'Vorname',last:'Nachname',birth:'Geburtsdatum',insurance:'Versicherungsart',payer:'Kostenträger',
@@ -23,6 +24,8 @@ const labels = {
   reason:'Begründung',correction:'Berichtigungsgrund',filename:'Originaldateiname',type:'Art',language:'Sprache',
   hkpSource:'Besprochene HKP-Fassung',hkpExplanation:'Erläuterung zur Behandlungsplanung',
   hkpSupplement:'Geprüfte Erläuterungen zum Zahnersatz',explanation:'Erläuterungen',
+  signedFile:'Unterschriebenes Original-PDF',acceptedVersion:'Angenommene HKP-Fassung',signer:'Unterzeichnende Person',
+  representative:'Name und Vertretungsgrund',
   risks:'Individuelle Risiken und Grenzen',aftercare:'Hinweise zur Nachsorge',
   pages:'Seiten',feedback:'Mitteilung im Patientenportal',fileRemoved:'Datei aus Eingang entfernt am',sourceIntake:'Ursprüngliche Einreichung',
   fileScan:'Schadsoftware-Prüfung',engine:'Prüfprogramm',signatureDate:'Datum der Signaturen',signatures:'Signaturversion',checkedAt:'Prüfzeitpunkt',
@@ -75,6 +78,7 @@ const labels = {
   shared:'Im Portal bereitgestellt',received:'Empfang bestätigt',voidReason:'Grund für das Verwerfen',
   noteVersion:'Fassung der Behandlungsnotiz',batch:'Aufbereitungscharge',package:'Packstück',retrospective:'Grund für den Nachtrag',
   indication:'Rechtfertigende Indikation oder dokumentierter Anlass',exposure:'Expositionsangaben',dateReason:'Grund für abweichendes Aufnahmedatum',
+  identityReview:'Erneuter Identitätsabgleich zum DICOM-Original',
   message_id:'KIM-Message-ID',simulated_date:'Simuliertes Datum',recorded_at:'Dokumentiert am',recorded_by:'Dokumentiert von',
   revoked_at:'Aufgehoben am',revoker:'Aufgehoben von',revocation_reason:'Grund der Aufhebung',
   reported_at:'Berichtsdatum',imported_at:'Importiert am',imported_by:'Importiert von',

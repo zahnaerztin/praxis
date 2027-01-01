@@ -2648,10 +2648,24 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(asset?.content.length === row.data.size && sha(asset.content) === asset.digest,'Die gespeicherte DICOM-Datei ist beschädigt.',503);
     return asset.content;
   }
-  async function radiographHeader(row) {
+  async function radiographReview(row) {
     const saved = row.data.dicom;
-    if (Object.hasOwn(saved,'acquisitionInvalid') || saved.acquisition) return saved;
-    return (await validateDicom(radiographOriginal(row))).info;
+    const stored = readDicomSeriesIdentity(saved.series);
+    const needsDate = !Object.hasOwn(saved,'acquisitionInvalid') && !saved.acquisition;
+    const original = !stored || needsDate ? await validateDicom(radiographOriginal(row)) : null;
+    const birthSignature = stored ? JSON.parse(stored.signatures).birth : original.birth && sha(dicomIdentityKey(original.birth));
+    return {dicom:needsDate ? original.info : saved,birthSignature};
+  }
+  function radiographBirthConflict(patient,{birthSignature}) {
+    return Boolean(birthSignature && birthSignature !== sha(dicomIdentityKey(patient.details.birth)));
+  }
+  function reviewRadiographIdentity(input,row,patient,review) {
+    const prior = row.data.identityReview;
+    if (!radiographBirthConflict(patient,review) || prior?.birth === patient.details.birth) return prior;
+    check(input.identityConfirmedBirth === patient.details.birth,input.identityConfirmedBirth ?
+      'Die Stammdaten haben sich geändert. Öffnen Sie das Formular für den Identitätsabgleich erneut.' :
+      'Das DICOM-Geburtsdatum weicht ab. Bestätigen Sie die erneut geprüfte Zuordnung.',409);
+    return {birth:patient.details.birth,reason:field(input.identityReason,'Nachweis zum erneuten Identitätsabgleich',1500,true),at:now()};
   }
   function radiographMetadata(input,patient,original,previous) {
     const date = imagingDate(input,patient);
@@ -2848,21 +2862,33 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   route('GET', /^\/api\/radiographs\/([0-9a-f-]+)\/header$/, clinicalRoles, async ({account,match}) => {
     const row = radiographRecord(account,match[1]);
+    const review = await radiographReview(row);
+    const patient = readPatient(row.patient);
+    const birthConflict = radiographBirthConflict(patient,review);
     audit(account.id,'radiograph.header.read',row.id);
-    return radiographHeader(row);
+    return {...review.dicom,birthConflict,birthReviewRequired:birthConflict && row.data.identityReview?.birth !== patient.details.birth};
   });
   route('PUT', /^\/api\/radiographs\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match,token}) => {
     const input = await requestBody(req);
     const initial = radiographRecord(account,match[1]);
     check(initial.version === input.version,'Der Röntgeneintrag wurde zwischenzeitlich geändert.',409);
     const correction = field(input.correction,'Grund der Berichtigung oder Befundergänzung',1500,true);
-    const dicom = await radiographHeader(initial);
+    const review = await radiographReview(initial);
+    const {dicom} = review;
+    const findingOnly = input.action === 'finding';
+    if (findingOnly) check(Object.keys(input).every(key =>
+      ['action','version','finding','correction','identityConfirmedBirth','identityReason'].includes(key)),
+      'Für einen Befundnachtrag verwenden Sie nur Befund, Begründung und Identitätsabgleich.');
     return transaction(db,() => {
       check(clinicalRoles.includes(activeMfaSession(account.id,sha(token)).role),'Keine Berechtigung.',403);
       const row = radiographRecord(account,match[1]);
       check(row.version === input.version,'Der Röntgeneintrag wurde zwischenzeitlich geändert.',409);
+      const patient = readPatient(row.patient);
+      const identityReview = reviewRadiographIdentity(input,row,patient,review);
+      const details = findingOnly ? {finding:field(input.finding,'Röntgenbefund',8000,true)} :
+        radiographMetadata(input,patient,dicom,row.data);
       return saveRecord(row.kind,row.patient,{
-        ...row.data,dicom,...radiographMetadata(input,readPatient(row.patient),dicom,row.data),correction,
+        ...row.data,dicom,...details,correction,...(identityReview ? {identityReview} : {}),
       },account.id,row);
     });
   });

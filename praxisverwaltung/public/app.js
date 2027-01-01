@@ -1023,11 +1023,14 @@ function imagingSourceVersion(context) {
   return button(context.title + ' · Version ' + context.version + ' ansehen',
     'history:' + context.id + ':' + context.version,'file');
 }
-async function radiographHeaderFor(row) {
-  const {dicom} = row.data;
-  return Object.hasOwn(dicom,'acquisitionInvalid') || dicom.acquisition ? dicom :
-    api('/radiographs/' + row.id + '/header');
-}
+const radiographHeaderFor = row => api('/radiographs/' + row.id + '/header');
+const radiographIdentityNotice = dicom => dicom.birthConflict ? '<p class="panel-copy form-error">Das Geburtsdatum im DICOM-Kopf weicht von den Stammdaten ab. ' +
+  (dicom.birthReviewRequired ? 'Prüfen und dokumentieren Sie die Zuordnung vor dem Speichern.' : 'Ein erneuter Zuordnungsabgleich ist dokumentiert.') + '</p>' : '';
+const radiographIdentityFields = dicom => dicom?.birthReviewRequired ?
+  boolField('confirmIdentityReview','Ich habe die Zuordnung anhand der Originalunterlagen erneut geprüft.') +
+  area('identityReason','Nachweis zum erneuten Identitätsabgleich','') : '';
+const radiographIdentityValues = (form,patient) => form.elements.confirmIdentityReview?.checked ?
+  {identityConfirmedBirth:patient.details.birth,identityReason:form.elements.identityReason.value} : {};
 function radiographDetails(d) {
   return detailList([['Aufnahmedatum',displayDate(d.date)],['Aufnahmeart',d.type],['Herkunft',d.origin],
     ['Quelle / Praxisgerät',d.source],['Aufnahmebereich',d.region],['Zähne nach FDI',d.teeth.join(', ')],
@@ -1037,6 +1040,7 @@ function radiographDetails(d) {
     ['DICOM-Bildtyp',d.dicom.classLabel],['Bildmatrix',d.dicom.width + ' × ' + d.dicom.height + ' Pixel'],
     ['Bildebenen',String(d.dicom.frames)],['Gespeicherte Bittiefe',String(d.dicom.stored)],
     ['Berichtigungsgrund',d.correction],
+    ['Nachweis zum erneuten Identitätsabgleich',d.identityReview?.reason],
   ]);
 }
 
@@ -1048,13 +1052,14 @@ async function radiographView(row) {
     pageHead(d.title,patient.name + ' · ' + displayDate(d.date) + ' · ' + d.type,
       '<a class="btn" href="/api/radiographs/' + row.id + '/file">' + icon('file',17) + 'DICOM-Original herunterladen</a>' +
       (peers.length ? link('Serie öffnen','dicom-series/' + row.id,'file') : '') +
-      (state.recovery ? '' : button('Befund ergänzen oder berichtigen','radiograph-edit:' + row.id,'edit') + diagnosisStart(row))) +
+      (state.recovery ? '' : button('Befund ergänzen oder berichtigen','radiograph-edit:' + row.id,'edit') +
+        (d.date < patient.details.birth ? button('Befund separat ergänzen','radiograph-finding:' + row.id,'file') : '') + diagnosisStart(row))) +
     panel('Röntgenvorschau',d.dicom.preview ?
       '<div class="panel-copy" data-radiograph-placeholder><p>Vorschau zur Sichtung. Die Befundung erfolgt im dafür freigegebenen Bildsystem.</p>' +
       button('Bild anzeigen','radiograph-open:' + row.id,'file','primary') + '</div>' :
       '<p class="panel-copy">Für diese Datei ist keine lokale Vorschau verfügbar. Das DICOM-Original lässt sich im geeigneten Bildsystem öffnen.</p>') +
     panel('Röntgenbefund',d.finding ? '<p class="panel-copy long-text">' + esc(d.finding) + '</p>' : empty('Noch kein Röntgenbefund dokumentiert.')) +
-    panel('Dokumentation und Originaldatei',imagingDateNotice(patient,d.date) + radiographDetails(d) +
+    panel('Dokumentation und Originaldatei',imagingDateNotice(patient,d.date) + radiographIdentityNotice(dicom) + radiographDetails(d) +
       (d.context ? '<p class="panel-copy">' + imagingSourceVersion(d.context) + '</p>' : ''),
     button('Versionen anzeigen','history:' + row.id,'clock')) +
     (peers.length ? panel('Weitere Aufnahmen derselben Serie','<p class="panel-copy">' +
@@ -1104,7 +1109,7 @@ async function radiographForm(patientId,id,batch=false) {
     worker = null;
   }
   modal(id ? 'Röntgendokumentation ergänzen' : batch ? 'DICOM-Serie hinzufügen' : 'DICOM-Aufnahme hinzufügen',
-    imagingPatient(patient) + imagingDateNotice(patient,d.date) +
+    imagingPatient(patient) + imagingDateNotice(patient,d.date) + (dicom ? radiographIdentityNotice(dicom) : '') +
     grid((id ? '' : upload) + input('title','Aufnahmebezeichnung',d.title,'text',true) +
       input('date','Aufnahmedatum',d.date,'date',true) +
       select('type','Aufnahmeart',[['','Bitte auswählen'],...radiographTypes],d.type) +
@@ -1116,11 +1121,12 @@ async function radiographForm(patientId,id,batch=false) {
       '<div class="wide" data-dicom-date-reason hidden>' + area('dateReason','Begründung zum abweichenden oder ungültigen DICOM-Aufnahmedatum',d.dateReason) + '</div>' +
       area('indication','Rechtfertigende Indikation oder dokumentierter Anlass',d.indication,false) +
       area('exposure','Expositionsangaben laut Gerät oder Protokoll',d.exposure,false) +
-      area('finding','Röntgenbefund',d.finding,false) + (id ? area('correction','Grund der Berichtigung oder Befundergänzung','') : '')),
+      area('finding','Röntgenbefund',d.finding,false) + (id ? area('correction','Grund der Berichtigung oder Befundergänzung','') +
+        radiographIdentityFields(dicom) : '')),
     id ? 'Berichtigung speichern' : batch ? 'DICOM-Serie speichern' : 'DICOM-Original speichern',async form => {
     context.checkView();
     if (row) {
-      await api('/radiographs/' + id,'PUT',{...serialize(form),version:row.version});
+      await api('/radiographs/' + id,'PUT',{...serialize(form),...radiographIdentityValues(form,patient),version:row.version});
       success('Röntgendokumentation gespeichert.');
       if (context.onOriginalView(form)) await render();
       return;
@@ -1229,6 +1235,22 @@ async function radiographForm(patientId,id,batch=false) {
     };
     next();
   });
+}
+async function radiographFindingForm(id) {
+  const context = imagingFormContext();
+  const row = await api('/records/' + id);
+  const [patient,dicom] = await Promise.all([api('/patients/' + row.patient),radiographHeaderFor(row)]);
+  if (!context.canOpen()) return;
+  modal('Röntgenbefund separat ergänzen',imagingPatient(patient) + imagingDateNotice(patient,row.data.date) + radiographIdentityNotice(dicom) +
+    '<p>Das Aufnahmedatum und die DICOM-Originaldatei bleiben bei dieser Befundergänzung unverändert.</p>' +
+    grid(area('finding','Röntgenbefund',row.data.finding) + area('correction','Grund der Befundergänzung','') + radiographIdentityFields(dicom)),
+    'Befund speichern',async form => {
+      context.checkView();
+      await api('/radiographs/' + id,'PUT',{action:'finding',version:row.version,
+        finding:form.elements.finding.value,correction:form.elements.correction.value,...radiographIdentityValues(form,patient)});
+      success('Röntgenbefund ergänzt.');
+      if (context.onOriginalView(form)) await render();
+    });
 }
 const appointmentOrder = (a,b) => (a.data.date + a.data.start).localeCompare(b.data.date + b.data.start);
 const calendarRoom = room => room.normalize('NFC').replace(/\s+/gu,' ').toLocaleLowerCase('de-DE');
@@ -8665,6 +8687,7 @@ async function runAction(action, target) {
     case 'radiograph-add': await radiographForm(a); break;
     case 'radiograph-series-add': await radiographForm(a,null,true); break;
     case 'radiograph-edit': await radiographForm(null,a); break;
+    case 'radiograph-finding': await radiographFindingForm(a); break;
     case 'radiograph-open': {
       const placeholder = target.closest('[data-radiograph-placeholder]');
       await import('./radiograph-viewer.js');

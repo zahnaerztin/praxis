@@ -4375,10 +4375,10 @@ async function ebzDetail(id) {
   const endedParWithoutTransfer = par && entry.message_type === 'PAR' && !parTransferCandidate &&
     replies.some(reply => reply.message.type === 'ANW' && reply.message.code === '26');
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
-    pageHead(entry.title,(kfoCourse ? 'KFO-Testmitteilung zum unplanmäßigen Verlauf' : kfoEnding ? (kfoEnding.kind === 'completion' ? 'KFO-Abschluss-Testmitteilung' : kfoEnding.kind === 'resumption' ? 'KFO-Wiederaufnahme-Testmitteilung' : 'KFO-Abbruch-Testmitteilung') : pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
+    pageHead(entry.title,(kfoCourse ? (kfoCourse.kind === 'additional' ? 'KFO-Testmitteilung zu zusätzlichen Leistungen' : 'KFO-Testmitteilung zum unplanmäßigen Verlauf') : kfoEnding ? (kfoEnding.kind === 'completion' ? 'KFO-Abschluss-Testmitteilung' : kfoEnding.kind === 'resumption' ? 'KFO-Wiederaufnahme-Testmitteilung' : 'KFO-Abbruch-Testmitteilung') : pmb ? (pmbAmendment ? 'EBZ-Änderungstest zur PMB-Anzeige' : 'EBZ-Testanzeige zur modifizierten Parodontalbehandlung') : cpt ? (cptOrigin?.previous_notice ? 'EBZ-Änderungstest zur CPT-Mitteilung' : 'EBZ-Testmitteilung zur CPT') : parAmendment ? 'EBZ-Änderungstest für Parodontitis' : kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
       kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
       extensionAction + kbAmendmentAction + parAmendmentAction + cptAmendmentAction + pmbAmendmentAction + parTransferAction + hkpTransferAction +
-      (kfoCourse?.correctionEligible && !state.recovery ? button('Nach Absprache berichtigen','kfo-course:' + entry.plan + ':' + entry.id,'edit') : '') +
+      (kfoCourse?.correctionEligible && !state.recovery ? button('Nach Absprache berichtigen',(kfoCourse.kind === 'additional' ? 'kfo-additional:' : 'kfo-course:') + entry.plan + ':' + entry.id,'edit') : '') +
       (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
@@ -4389,13 +4389,16 @@ async function ebzDetail(id) {
         'Zur CPT-Mitteilung ist eine Rückmeldung bei fehlendem Versicherungsschutz möglich. ' : '') +
       'Details und Originaldateien zum Testverlauf stehen in den jeweiligen Abschnitten.</p></section>' +
     (endedParWithoutTransfer ? '<p class="panel-copy">Die Beendigung des bisherigen Leistungsanspruchs allein stellt noch keine Kassenwechselprüfung bereit. Prüfen Sie insbesondere, ob ein neuerer Plan oder eine gesondert genehmigte UPT-Verlängerung vorliegt.</p>' : '') +
+    (kfoCourse?.kind === 'additional' ? '<p class="panel-copy">Die Testmitteilung verändert den genehmigten Plan nicht. Eine Testübergabe oder ausbleibende Rückmeldung ist keine automatische Bewilligung; beachten Sie gegebenenfalls eine Nichtzustimmung der Krankenkasse.</p>' : '') +
     (kfoCourse?.previousId ? '<p class="panel-copy">Der Bezug zur vorherigen Testmitteilung und der Nachweis der Absprache sind nur lokal gespeichert; die neue Testdatei enthält keinen XML-Verweis auf die vorherige Mitteilung.</p>' : '') +
     panel(kfoCourse || kfoEnding ? 'KFO-Testmitteilung' : cpt ? 'CPT-Testmitteilung MIT 8' : kbr || pmb ? 'Testanzeige' : hkpExtension ? 'Testmitteilung MIT 7' : 'Testantrag',detailList([
       [kbr || pmb ? 'Anzeigenummer' : kfoCourse || kfoEnding || cpt || hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[kbCase ? 'Fallfassung' : par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
       ['Logische Version',entry.schema_version],['Testdatum',displayDate(entry.simulated_date)],
-      ...(kfoCourse ? [['Art','Unplanmäßiger Verlauf'],['Ereignisdatum (lokal)',displayDate(kfoCourse.eventDate)],['Stand',kfoCourse.status],
+      ...(kfoCourse ? [['Art',kfoCourse.kind === 'additional' ? 'Zusätzlich erforderliche Leistungen' : 'Unplanmäßiger Verlauf'],['Ereignisdatum (lokal)',displayDate(kfoCourse.eventDate)],['Stand',kfoCourse.kind === 'additional' && kfoCourse.status === 'Abgelehnt' ? 'Nichtzustimmung' : kfoCourse.status],
         ['Ursprünglicher Testantrag',kfoCourse.originalOrderNumber],['Zuletzt genehmigter Testantrag',kfoCourse.basisOrderNumber],
-        ['Gründe',(kfoCourse.reasons || []).map(code => kfoCourseReasons.find(item => item[0] === code)?.[1] || code).join(', ')],
+        ...(kfoCourse.kind === 'additional' ? [['Zusätzliche BEMA-Leistungen',(kfoCourse.services || []).map(item => item.code + ' · Anzahl ' + item.quantity).join(', ')],
+          ['Material- und Laborkosten',kfoCourse.laborCents == null ? 'Keine Angabe' : money(kfoCourse.laborCents)]] :
+          [['Gründe',(kfoCourse.reasons || []).map(code => kfoCourseReasons.find(item => item[0] === code)?.[1] || code).join(', ')]]),
         ...(kfoCourse.explanation ? [['Erläuterung',kfoCourse.explanation]] : []),
         ...(kfoCourse.previousOrderNumber ? [['Berichtigung nach Absprache zu',kfoCourse.previousOrderNumber],['Nachweis der Absprache (lokal)',kfoCourse.correctionEvidence]] : [])] : []),
       ...(kfoEnding ? [['Art',kfoEnding.kind === 'completion' ? 'Abschluss' : kfoEnding.kind === 'resumption' ? 'Wiederaufnahme' : 'Abbruch'],
@@ -4494,7 +4497,7 @@ async function ebzDetail(id) {
       state.recovery || amendmentDispatchProblem ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
     ebzDeliveryPanel(entry.id,dispatches,deliveryReports,kbr,cpt,pmb) +
     panel('Test-Rückmeldungen',replies.length ? replies.map(({id:replyId,imported_at,imported_by,message:m}) => (
-      '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(m.outcome) + ' · ' + esc(m.type) + '</h3>' +
+      '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(kfoCourse?.kind === 'additional' && m.outcome === 'Abgelehnt' ? 'Nichtzustimmung' : m.outcome) + ' · ' + esc(m.type) + '</h3>' +
       '<a class="text-link" href="/api/ebz/replies/' + replyId + '/download">Original-XML herunterladen</a></div>' +
       detailList([
         ['Erstellt',displayDate(m.date) + ' · ' + m.time],['Importiert',timestamp(imported_at) + ' · ' + imported_by],
@@ -9373,7 +9376,8 @@ async function kfoPlanView(id) {
         (endingEligible ? button('Abschluss als Test mitteilen','kfo-ending:' + id + ':completion','file') +
           button('Abbruch als Test mitteilen','kfo-ending:' + id + ':abandonment','file') : '') +
         (resumptionEligible ? button('Wiederaufnahme als Test anzeigen','kfo-resumption:' + id,'file') : '') +
-        (courseEligible ? button('Unplanmäßigen Verlauf als Test mitteilen','kfo-course:' + id,'file') : '') : '') +
+        (courseEligible ? button('Unplanmäßigen Verlauf als Test mitteilen','kfo-course:' + id,'file') +
+          button('Zusätzliche Leistungen als Test mitteilen','kfo-additional:' + id,'file') : '') : '') +
     '<p class="panel-copy">Aus dieser Planfassung kann ein lokaler, unsignierter EBZ-Testantrag mit ausschließlich fiktiven Daten erstellt werden. Er wird nicht übermittelt.</p>' +
     (initialBlocked ? '<p class="panel-copy">Für diesen Plan ist derzeit kein weiterer Testantrag möglich. Prüfen Sie Übergaben, Rückmeldungen und die wirksame Genehmigung.</p>' : '') +
     (initialBlocked && d.followup ? '<p class="panel-copy">Dieser Folgeplan kann derzeit nicht bearbeitet werden. Prüfen Sie den Testverlauf und die zuletzt wirksame Genehmigung.</p>' : '') +
@@ -9393,13 +9397,14 @@ async function kfoPlanView(id) {
       '<a class="text-link" href="#ebz/' + esc(item.id) + '">' + esc(item.orderNumber) + '</a>',
       item.kind === 'completion' ? 'Abschluss' : item.kind === 'resumption' ? 'Wiederaufnahme' : 'Abbruch',esc(displayDate(item.eventDate)),esc(item.status),
     ]),'Noch keine KFO-Testmitteilung zum Behandlungsverlauf vorhanden.')) +
-    panel('KFO-Unplanmäßiger Verlauf · Testmitteilungen',table(['Mitteilung','Ereignisdatum','Stand',''],courseNotices.map(item => [
+    panel('KFO-Verlauf und zusätzliche Leistungen · Testmitteilungen',table(['Mitteilung','Ereignisdatum','Stand',''],courseNotices.map(item => [
       '<a class="text-link" href="#ebz/' + esc(item.id) + '">' + esc(item.orderNumber) + '</a>' +
+        '<small>' + (item.kind === 'additional' ? 'Zusätzliche Leistungen' : 'Unplanmäßiger Verlauf') + '</small>' +
         (item.previousOrderNumber ? '<small>Berichtigung nach Absprache zu ' + esc(item.previousOrderNumber) + '</small>' : '') +
         (item.correctionEvidence ? '<small>Nachweis der Absprache (lokal): ' + esc(item.correctionEvidence) + '</small>' : ''),
-      esc(displayDate(item.eventDate)),esc(item.status),
-      item.correctionEligible && clinical() && !state.recovery ? button('Nach Absprache berichtigen','kfo-course:' + id + ':' + item.id,'edit') : '',
-    ]),'Noch keine Testmitteilung zu einem unplanmäßigen Verlauf vorhanden.')) +
+      esc(displayDate(item.eventDate)),esc(item.kind === 'additional' && item.status === 'Abgelehnt' ? 'Nichtzustimmung' : item.status),
+      item.correctionEligible && clinical() && !state.recovery ? button('Nach Absprache berichtigen',(item.kind === 'additional' ? 'kfo-additional:' : 'kfo-course:') + id + ':' + item.id,'edit') : '',
+    ]),'Noch keine Testmitteilung zu Verlauf oder zusätzlichen Leistungen vorhanden.')) +
     ebzApplications(applications,plan.version,'Planfassung','KFO-Testanträge');
 }
 const kfoEndingReasons = [['1','Mangelnde Kooperation des Kindes oder der Eltern'],['2','Apparatur nicht anweisungsgemäß getragen'],
@@ -9409,6 +9414,91 @@ const kfoCourseReasons = [['1','Schlechte Mundhygiene'],['2','Mangelnde Kooperat
   ['5','Behandlungsapparatur nicht sorgfältig behandelt und Reparatur notwendig'],['6','Längere Unterbrechung aufgrund eines Auslandsaufenthalts'],
   ['7','Längere Unterbrechung aufgrund von Wachstum oder Zahnwechsel'],['8','Längere Unterbrechung aus sonstigem Grund'],
   ['9','Verlust der Behandlungsapparatur'],['10','Sonstiges']];
+async function kfoAdditionalForm(id,previousId = '') {
+  const {courseEligible:eligible,courseNotices = [],courseServices = []} = await api('/kfo/plans/' + id);
+  if (!eligible) throw new Error('Für diesen Plan steht keine Testmitteilung zu zusätzlichen Leistungen zur Verfügung.');
+  const previous = previousId ? courseNotices.find(item => item.id === previousId && item.kind === 'additional') : null;
+  if (previousId && !previous?.correctionEligible) throw new Error('Diese Testmitteilung kann nicht mehr berichtigt werden. Laden Sie die Ansicht erneut.');
+  const serviceRow = (item = {}) => '<fieldset class="line-item" data-kfo-additional-service><legend>Zusätzliche Leistung</legend>' + grid(
+    '<label>BEMA-Gebührennummer<input name="serviceCode" list="kfo-additional-catalog" value="' + esc(item.code || '') + '" required autocomplete="off"></label>' +
+    input('serviceQuantity','Anzahl',item.quantity || '','number',true)) +
+    '<p class="panel-copy" data-kfo-additional-label aria-live="polite"></p><button type="button" class="btn" data-kfo-additional-remove>Leistung entfernen</button></fieldset>';
+  const existing = previous?.services?.length ? previous.services : [{}];
+  modal(previous ? 'KFO-Leistungsmitteilung nach Absprache berichtigen' : 'Zusätzliche KFO-Leistungen als Test mitteilen',
+    '<p>Es wird eine unsignierte lokale Testdatei ausschließlich mit fiktiven Daten erstellt. Eine Übermittlung erfolgt nicht. Die Stammdaten stammen aus dem ursprünglichen Testantrag.</p>' +
+    detailList([['Ursprünglicher Testantrag',eligible.originalOrderNumber],['Zuletzt genehmigter Testantrag',eligible.basisOrderNumber],
+      ...(previous ? [['Bisherige Testmitteilung',previous.orderNumber],['Bisherige Testübergabe',displayDate(previous.dispatchDate)]] : [])]) +
+    (previous ? '<p>Nach dokumentierter Absprache entsteht eine neue Testmitteilung mit eigener Nummer. Der Bezug zur vorherigen Mitteilung wird nur lokal dokumentiert und nicht in der XML-Datei übertragen.</p>' : '') +
+    '<p>Die Mitteilung verändert den genehmigten Plan nicht. Eine Testübergabe oder ausbleibende Antwort bedeutet keine automatische Bewilligung. Beachten Sie eine mögliche Nichtzustimmung der Krankenkasse.</p>' +
+    '<p>Das Ereignisdatum dokumentiert lokal die fachliche Feststellung des zusätzlichen Bedarfs; es setzt keine bereits erbrachte Leistung voraus und wird nicht in die XML-Datei aufgenommen.</p>' +
+    grid(input('eventDate','Datum der Bedarfsfeststellung (lokal)',previous?.eventDate || state.today,'date',true) +
+      input('issueDate','Ausstellungsdatum der Testmitteilung',state.today,'date',true) +
+      input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true)) +
+    '<section class="plan-part"><h3>Zusätzlich erforderliche Leistungen</h3>' +
+      grid(select('additionalMode','Umfang der Mitteilung',[['services','BEMA-Leistungen, gegebenenfalls mit Material- und Laborkosten'],['costOnly','Ausschließlich Material- und Laborkosten']],previous && !previous.services?.length || !courseServices.length ? 'costOnly' : 'services')) +
+      (!courseServices.length ? '<p>Der BEMA-Katalog ist derzeit leer. Eine Mitteilung ausschließlich zu Material- und Laborkosten kann weiterhin erstellt werden.</p>' : '') +
+      '<p>Bei BEMA-Leistungen eine bis 30 unterschiedliche Gebührennummern erfassen. Geben Sie eine Nummer oder einen Suchbegriff ein und wählen Sie aus dem BEMA-Katalog. Teil 1 ist nur bei KFO-Bezug vorgesehen. Prüfen Sie die fachliche Zulässigkeit und die Gültigkeit am Ausstellungsdatum im Einzelfall.</p>' +
+      '<datalist id="kfo-additional-catalog">' + courseServices.map(item => '<option value="' + esc(item.code) + '">' + esc((item.short || 'BEMA ' + item.code) + ' · BEMA-Teil ' + item.part) + '</option>').join('') + '</datalist>' +
+      '<div data-kfo-additional-service-fields><div data-kfo-additional-services>' + existing.map(serviceRow).join('') + '</div><button type="button" class="btn" data-kfo-additional-add>Leistung hinzufügen</button></div>' +
+      '<p data-kfo-cost-only-hint>Bei ausschließlichen Material- und Laborkosten sind ein positiver Betrag und eine aussagekräftige Erläuterung erforderlich.</p></section>' +
+    grid(input('labor','Gesamte Material- und Laborkosten in Euro (optional)',previous?.laborCents != null ? (previous.laborCents / 100).toFixed(2) : '','number') +
+      input('explanation','Erläuterung (optional, ohne Zeilenumbruch)',previous?.explanation || '')) +
+    (previous ? grid(area('correctionEvidence','Nachweis der erfolgten Absprache (nur lokal)','')) : '') +
+    boolField('synthetic','Alle Angaben des Vorgangs sind fiktiv.'),
+    previous ? 'Berichtigte Testmitteilung erstellen' : 'Testmitteilung erstellen',async form => {
+      const values = serialize(form);
+      const costOnly = values.additionalMode === 'costOnly';
+      const services = costOnly ? [] : [...form.querySelectorAll('[data-kfo-additional-service]')].map(row => ({
+        code:row.querySelector('[name=serviceCode]').value.trim(),quantity:Number(row.querySelector('[name=serviceQuantity]').value)}));
+      if ((!costOnly && !services.length) || services.length > 30) throw new Error('Erfassen Sie mindestens eine und höchstens 30 Leistungen.');
+      if (costOnly && (!values.labor || !values.explanation.trim())) throw new Error('Geben Sie für ausschließliche Material- und Laborkosten einen Betrag und eine aussagekräftige Erläuterung an.');
+      if (services.some(item => !courseServices.some(service => service.code === item.code))) throw new Error('Wählen Sie für jede Leistung eine Gebührennummer aus dem BEMA-Katalog.');
+      if (new Set(services.map(item => item.code)).size !== services.length) throw new Error('Erfassen Sie jede Gebührennummer nur einmal mit ihrer Gesamtanzahl.');
+      if (services.some(item => !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99)) throw new Error('Die Anzahl muss je Leistung zwischen 1 und 99 liegen.');
+      const correctionEvidence = previous ? form.elements.correctionEvidence.value.trim() : '';
+      if (previous && !correctionEvidence) throw new Error('Dokumentieren Sie den Nachweis der erfolgten Absprache.');
+      const saved = await api('/ebz/kfo-course/' + eligible.basisId,'POST',{kind:'additional',basisDecisionId:eligible.basisDecisionId,
+        eventDate:values.eventDate,issueDate:values.issueDate,submissionDate:values.submissionDate,synthetic:form.elements.synthetic.checked,
+        services,...(values.labor ? {laborCents:Math.round(Number(values.labor)*100)} : {}),explanation:values.explanation.trim(),
+        ...(previous ? {previousId,correctionEvidence} : {})});
+      success('KFO-Testmitteilung erstellt.');
+      return () => go('ebz/' + saved.id);
+    });
+  const form = dialog.querySelector('form'),list = form.querySelector('[data-kfo-additional-services]'),add = form.querySelector('[data-kfo-additional-add]');
+  form.elements.synthetic.required = true;
+  form.elements.explanation.maxLength = 600;
+  form.elements.eventDate.min = eligible.approvedOn; form.elements.eventDate.max = state.today;
+  form.elements.labor.min = '0.01'; form.elements.labor.max = '99999.99'; form.elements.labor.step = '0.01';
+  if (previous) { form.elements.eventDate.readOnly = true; form.elements.correctionEvidence.maxLength = 1000; }
+  const syncDates = () => {
+    form.elements.issueDate.min = [form.elements.eventDate.value,previous?.dispatchDate || ''].sort().at(-1);
+    form.elements.submissionDate.min = [form.elements.issueDate.value,'2026-04-01'].sort().at(-1);
+  };
+  form.elements.eventDate.addEventListener('change',syncDates); form.elements.issueDate.addEventListener('change',syncDates); syncDates();
+  const syncRow = row => {
+    const quantity = row.querySelector('[name=serviceQuantity]'); quantity.min = '1'; quantity.max = '99'; quantity.step = '1';
+    const code = row.querySelector('[name=serviceCode]').value.trim(),item = courseServices.find(service => service.code === code);
+    row.querySelector('[data-kfo-additional-label]').textContent = item ? (item.short || 'BEMA ' + item.code) + ' · BEMA-Teil ' + item.part + (String(item.part) === '1' ? ' · nur bei KFO-Bezug' : '') : code ? 'Bitte eine gültige Gebührennummer auswählen.' : '';
+  };
+  list.querySelectorAll('[data-kfo-additional-service]').forEach(syncRow);
+  const syncMode = () => {
+    const costOnly = form.elements.additionalMode.value === 'costOnly';
+    form.querySelector('[data-kfo-additional-service-fields]').hidden = costOnly;
+    for (const field of list.querySelectorAll('input')) field.disabled = costOnly;
+    add.disabled = costOnly || list.children.length >= 30;
+    form.elements.labor.required = form.elements.explanation.required = costOnly;
+    form.querySelector('[data-kfo-cost-only-hint]').hidden = !costOnly;
+  };
+  form.elements.additionalMode.addEventListener('change',syncMode);
+  list.addEventListener('input',event => { if (event.target.name === 'serviceCode') syncRow(event.target.closest('[data-kfo-additional-service]')); });
+  add.addEventListener('click',() => { if (list.children.length >= 30) return; list.insertAdjacentHTML('beforeend',serviceRow());
+    syncRow(list.lastElementChild); list.lastElementChild.querySelector('[name=serviceCode]').focus(); add.disabled = list.children.length >= 30; });
+  list.addEventListener('click',event => { if (!event.target.closest('[data-kfo-additional-remove]')) return;
+    const row = event.target.closest('[data-kfo-additional-service]');
+    const next = row.nextElementSibling?.querySelector('[name=serviceCode]') || row.previousElementSibling?.querySelector('[name=serviceCode]') || add;
+    row.remove(); add.disabled = false; next.focus(); });
+  syncMode();
+}
 async function kfoCourseForm(id,previousId = '') {
   const {courseEligible:eligible,courseNotices = []} = await api('/kfo/plans/' + id);
   if (!eligible) throw new Error('Für diesen Plan steht keine Testmitteilung zum unplanmäßigen Verlauf zur Verfügung.');
@@ -13180,6 +13270,7 @@ async function runAction(action, target) {
     case 'kfo-ending': await kfoEndingForm(a,b); break;
     case 'kfo-resumption': await kfoResumptionForm(a); break;
     case 'kfo-course': await kfoCourseForm(a,b); break;
+    case 'kfo-additional': await kfoAdditionalForm(a,b); break;
     case 'ebz-kfo': await ebzKfoForm(a); break;
     case 'ebz-kgl': await ebzKbForm(a); break;
     case 'ebz-kbr': await ebzKbForm(a,true); break;

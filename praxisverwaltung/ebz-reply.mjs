@@ -468,7 +468,7 @@ export function readEbzKfoNotice(xml) {
     scalar('Verarbeitungskennzeichen',value => one(value,['10'],'Verarbeitungskennzeichen')),
     scalar('Mitteilungsnummer',number),scalar('Antragsnummer_urspruenglicher_Behandlungsplan',number),
     scalar('Ausstellungsdatum',value => date(value,'Ausstellungsdatum')),
-    scalar('Art_der_Mitteilung',value => one(value,['1','2','3','5'],'Art der KFO-Mitteilung')),
+    scalar('Art_der_Mitteilung',value => one(value,['1','2','3','5','6'],'Art der KFO-Mitteilung')),
     scalar('Datum_Behandlungsplan',value => date(value,'Datum des ursprünglichen Behandlungsplans')),
     scalar('Datum_Behandlungsabschluss',value => date(value,'Datum des Behandlungsabschlusses'),0),
     ['Unplanmaessiger_Verlauf',0,1,item => fields(item,namespace,[
@@ -479,17 +479,28 @@ export function readEbzKfoNotice(xml) {
       ['Gruende',1,1,group => fields(group,namespace,[['Grund',1,6,reason => one(elementText(reason),['1','2','3','4','5','6'],'Abbruchgrund')]])],
       scalar('Erlaeuterung',value => text(value,600,'Erläuterung'),0),
     ])],
+    ['Zusaetzlich_erforderliche_Leistungen',0,1,item => fields(item,namespace,[
+      ['Leistung_BEMA',0,30,service => fields(service,namespace,[
+        scalar('Gebuehrennummer_BEMA',value => pattern(value,/^[a-kKPÄFUIRLA0-9/]{1,5}$/,'BEMA-Gebührennummer')),
+        scalar('Anzahl',value => Number(pattern(value,/^[1-9][0-9]?$/,'Anzahl'))),
+      ])],
+      scalar('Material_und_Laborkosten',value => amount(value,'Material- und Laborkosten'),0),
+      scalar('Erlaeuterung',value => text(value,600,'Erläuterung'),0),
+    ])],
   ]);
   const completion = data.Art_der_Mitteilung === '1';
   const abandonment = data.Art_der_Mitteilung === '3';
   const unplanned = data.Art_der_Mitteilung === '2';
+  const additional = data.Art_der_Mitteilung === '6';
   check(Number(Boolean(data.Datum_Behandlungsabschluss)) + Number(Boolean(data.Behandlungsabbruch)) +
-    Number(Boolean(data.Unplanmaessiger_Verlauf)) === (completion || abandonment || unplanned ? 1 : 0) &&
+    Number(Boolean(data.Unplanmaessiger_Verlauf)) + Number(Boolean(data.Zusaetzlich_erforderliche_Leistungen)) === (completion || abandonment || unplanned || additional ? 1 : 0) &&
     (!completion || data.Datum_Behandlungsabschluss) && (!abandonment || data.Behandlungsabbruch) &&
-    (!unplanned || data.Unplanmaessiger_Verlauf),'Mitteilungsart und KFO-Angaben widersprechen sich.');
-  const details = unplanned ? data.Unplanmaessiger_Verlauf : data.Behandlungsabbruch;
-  const reasons = details?.Gruende.Grund || [];
+    (!unplanned || data.Unplanmaessiger_Verlauf) && (!additional || data.Zusaetzlich_erforderliche_Leistungen),'Mitteilungsart und KFO-Angaben widersprechen sich.');
+  const details = unplanned ? data.Unplanmaessiger_Verlauf : additional ? data.Zusaetzlich_erforderliche_Leistungen : data.Behandlungsabbruch;
+  const reasons = details?.Gruende?.Grund || [];
   const explanation = details?.Erlaeuterung || '';
+  const services = (data.Zusaetzlich_erforderliche_Leistungen?.Leistung_BEMA || []).map(item => ({code:item.Gebuehrennummer_BEMA,quantity:item.Anzahl}));
+  check(new Set(services.map(service => service.code.toUpperCase())).size === services.length,'BEMA-Leistungen sind doppelt.');
   check(new Set(reasons).size === reasons.length && (!(unplanned ? reasons.some(code => ['8','10'].includes(code)) : reasons.includes('6')) || explanation),
     'Die KFO-Gründe sind doppelt oder die Erläuterung fehlt.');
   const parties = readEbzApplicationParties(root,header);
@@ -504,8 +515,9 @@ export function readEbzKfoNotice(xml) {
   'Die Daten der KFO-Testmitteilung sind widersprüchlich.');
   return {orderNumber:data.Mitteilungsnummer,originalOrderNumber:data.Antragsnummer_urspruenglicher_Behandlungsplan,
     originalIssued:data.Datum_Behandlungsplan,payerId:header.payerId,parties,
-    input:{kind:completion ? 'completion' : abandonment ? 'abandonment' : unplanned ? 'unplanned' : 'resumption',issueDate:data.Ausstellungsdatum,
-      ...(completion ? {eventDate:data.Datum_Behandlungsabschluss} : {}),reasons,explanation}};
+    input:{kind:completion ? 'completion' : abandonment ? 'abandonment' : unplanned ? 'unplanned' : additional ? 'additional' : 'resumption',issueDate:data.Ausstellungsdatum,
+      ...(completion ? {eventDate:data.Datum_Behandlungsabschluss} : {}),reasons,
+      ...(additional ? {services,laborCents:data.Zusaetzlich_erforderliche_Leistungen.Material_und_Laborkosten ?? null} : {}),explanation}};
 }
 
 export function readEbzCptNotice(xml) {

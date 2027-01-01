@@ -5,7 +5,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {buildEbzTestKfoNotice} from '../ebz-kfo-notice.mjs';
+import {buildEbzTestKfoNotice,kfoAdditionalServiceCatalog} from '../ebz-kfo-notice.mjs';
 import {readEbzKfoNotice} from '../ebz-reply.mjs';
 
 const parties = {payerId:'100000001',insured:{Krankenkasse:'Musterkasse',Krankenversichertennummer:'X000000001',
@@ -63,6 +63,49 @@ test('KFO completion, abandonment and resumption notices validate against both o
       }
     }
   }
+});
+
+test('KFO additional services use canonical BEMA codes and both official schemas',async t => {
+  const root=process.env.PRAXIS_EBZ_SCHEMA_DIR;
+  const dir=root ? await mkdtemp(join(tmpdir(),'ebz-kfo-additional-')) : null;
+  if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
+  const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
+  assert.ok(kfoAdditionalServiceCatalog('2026-12-02').some(row => row.code === '7a' && row.part === 3));
+  const catalog=kfoAdditionalServiceCatalog('2026-12-02');
+  assert.equal(catalog.find(row => row.code === '125' && row.part === 3).short,
+    'Wiederherstellung von Behandlungsmitteln einschließlich Wiedereinfügen, je Kiefer');
+  assert.equal(catalog.find(row => row.code === '7a' && row.part === 3).short,'Diagnostische Kiefermodelle');
+  assert.ok(catalog.every(row => typeof row.short === 'string'));
+  assert.ok(catalog.filter(row => row.part === 3).every(row => row.short.length > 0));
+  for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
+    const notice=build({input:{...input,kind:'additional',submissionDate,services:[{code:'125',quantity:2},{code:'7a',quantity:'1'}],
+      laborCents:12345,explanation:'Fiktive Reparatur'}});
+    assert.equal(notice.schema,schema);
+    assert.deepEqual(notice.input.services,[{code:'125',quantity:2},{code:'7a',quantity:1}]);
+    assert.match(notice.xml,/<mit:Material_und_Laborkosten>123,45<\/mit:Material_und_Laborkosten>/);
+    assert.deepEqual(readEbzKfoNotice(notice.xml).input,{kind:'additional',issueDate:input.issueDate,reasons:[],
+      services:notice.input.services,laborCents:12345,explanation:'Fiktive Reparatur'});
+    const costOnly=notice.xml.replace(/<mit:Leistung_BEMA>.*?<\/mit:Leistung_BEMA>/g,'');
+    assert.deepEqual(readEbzKfoNotice(costOnly).input.services,[]);
+    const justCost=build({input:{...input,kind:'additional',submissionDate,services:[],laborCents:12345,explanation:'Fiktive Erweiterung'}});
+    assert.deepEqual(readEbzKfoNotice(justCost.xml).input.services,[]);
+    if (dir) {
+      const file=join(dir,'additional-'+schema+'.xml'); await writeFile(file,notice.xml);
+      const validation=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
+      assert.ifError(validation.error); assert.equal(validation.status,0,validation.stderr+validation.stdout);
+      await writeFile(file,justCost.xml);
+      const costsValidation=spawnSync('pwsh',['-NoProfile','-File',validator,join(root,schema),file],{encoding:'utf8',timeout:15000});
+      assert.ifError(costsValidation.error); assert.equal(costsValidation.status,0,costsValidation.stderr+costsValidation.stdout);
+    }
+  }
+  const extra = {kind:'additional',services:[{code:'125',quantity:1}]};
+  const sorted = build({input:{...input,...extra,services:[{code:'7a',quantity:1},{code:'125',quantity:2}]}});
+  assert.deepEqual(sorted.input.services,[{code:'125',quantity:2},{code:'7a',quantity:1}]);
+  assert.throws(() => build({input:{...input,...extra,services:[]}}),/positive Material/);
+  assert.throws(() => build({input:{...input,...extra,services:[],laborCents:100}}),/Erläuterung/);
+  assert.throws(() => build({input:{...input,...extra,services:[{code:'125',quantity:1},{code:'125',quantity:2}]}}),/doppelt/);
+  assert.throws(() => build({input:{...input,...extra,services:[{code:'K1',quantity:1}]}}),/Katalog/);
+  assert.throws(() => build({input:{...input,...extra,laborCents:0}}),/Laborkosten/);
 });
 
 test('KFO notices reject inconsistent dates, missing identity and invalid abandonment reasons',() => {

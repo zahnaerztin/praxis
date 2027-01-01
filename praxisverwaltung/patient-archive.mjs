@@ -122,7 +122,7 @@ const additional = {
   cptOrigins:'PAR-Bezugsnachweise der CPT-Testmitteilungen',
   ebzKfoEndings:'KFO-Testmitteilungen zu Abschluss und Abbruch',
   ebzKfoResumptions:'KFO-Testmitteilungen zur Wiederaufnahme',
-  ebzKfoCourseNotices:'KFO-Testmitteilungen zum unplanmäßigen Verlauf',
+  ebzKfoCourseNotices:'KFO-Testmitteilungen zu Verlauf und Leistungen',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -574,8 +574,11 @@ function overview(archive,files) {
       '7':'Längere Unterbrechung wegen Wachstum oder Zahnwechsel','8':'Längere Unterbrechung aus sonstigem Grund',
       '9':'Verlust der Behandlungsapparatur','10':'Sonstiges'};
     return '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Art':item.kind === 'additional' ? 'Zusätzlich erforderliche Leistungen' : 'Unplanmäßiger Verlauf',
       'Mitteilungsnummer':item.order_number,'Ereignisdatum':displayDay(item.event_date),
       'Gründe':(Array.isArray(item.reasons) ? item.reasons : []).map(code => labels[code] || code).join('; '),
+      'Zusätzliche BEMA-Leistungen':(Array.isArray(item.services) ? item.services : []).map(row => row.code + ' × ' + row.quantity).join('; '),
+      'Geschätzte Material- und Laborkosten':item.labor_cents == null ? '' : (item.labor_cents / 100).toFixed(2).replace('.',',') + ' €',
       'Erläuterung':item.explanation,'Vorherige Mitteilung':item.previous_order_number,
       'Nachweis der Kassenabsprache':item.correction_evidence,'Ursprüngliche Antragsnummer':item.original_order_number,
       'Antragsnummer des Bezugsplans':item.basis_order_number,

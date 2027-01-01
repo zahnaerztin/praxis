@@ -122,11 +122,26 @@ test('KFO unplanned course archive explains the corrected notice and exact plans
     reasons:['1','10'],explanation:'Fiktiv <Text>',correction_evidence:'Absprache <fiktiv>',
     original_order_number:'erstnummer',basis_order_number:'folgenummer',original_plan:'original',original_version:1,basis_plan:'basis',basis_version:2}]};
   const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
-  assert.match(text,/KFO-Testmitteilungen zum unplanmäßigen Verlauf/);
+  assert.match(text,/KFO-Testmitteilungen zu Verlauf und Leistungen/);
   assert.match(text,/Schlechte Mundhygiene; Sonstiges/);
   assert.match(text,/Absprache &lt;fiktiv&gt;/);
   assert.match(text,/Fiktiv &lt;Text&gt;/);
   assert.match(text,/<a href="#eintrag-original-fassung-1">Erstantrag · Fassung 1<\/a>/);
   assert.match(text,/<a href="#eintrag-basis-fassung-2">Bezugsplan · Fassung 2<\/a>/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});
+
+test('KFO additional services are readable in the offline patient archive',() => {
+  const timestamp='2027-01-03T10:00:00Z';
+  const data={title:'Fiktiver Plan',date:'2027-01-01',plannedStart:'2027-01-02',clinical:{}};
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'plan',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data}]},
+  ],ebzKfoCourseNotices:[{kind:'additional',event_date:'2027-01-03',order_number:'mitteilung',reasons:[],
+    services:[{code:'125',quantity:2}],labor_cents:12345,explanation:'Fiktiv',original_plan:'plan',original_version:1,
+    basis_plan:'plan',basis_version:1}]};
+  const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
+  assert.match(text,/Zusätzlich erforderliche Leistungen/);
+  assert.match(text,/125 × 2/);
+  assert.match(text,/123,45 €/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });

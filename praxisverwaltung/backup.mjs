@@ -557,6 +557,8 @@ function summary(db) {
     }
   }
   if (tables.has('ebz_kfo_course_notices')) {
+    const additionalTable = tables.has('ebz_kfo_additional_services') ? 'ebz_kfo_additional_services' :
+      '(SELECT NULL AS notice,NULL AS services,NULL AS labor_cents)';
     const invalid = db.prepare(`SELECT n.notice FROM ebz_kfo_course_notices n
       LEFT JOIN ebz_exports e ON e.id=n.notice LEFT JOIN ebz_exports o ON o.id=n.original_export
       LEFT JOIN ebz_exports b ON b.id=n.basis_export LEFT JOIN ebz_test_replies a ON a.id=n.basis_reply
@@ -564,6 +566,7 @@ function summary(db) {
       LEFT JOIN revisions ov ON ov.record=o.plan AND ov.version=o.plan_version
       LEFT JOIN revisions bv ON bv.record=b.plan AND bv.version=b.plan_version
       LEFT JOIN ebz_kfo_course_notices p ON p.notice=n.previous_notice
+      LEFT JOIN ${additionalTable} extra ON extra.notice=n.notice LEFT JOIN ${additionalTable} prior_extra ON prior_extra.notice=p.notice
       LEFT JOIN ebz_exports pe ON pe.id=p.notice LEFT JOIN ebz_test_dispatches d ON d.id=n.previous_dispatch
       WHERE e.id IS NULL OR e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2) IS NOT 'KF'
         OR o.id IS NULL OR o.message_type IS NOT 'KFO' OR b.id IS NULL OR b.message_type IS NOT 'KFO'
@@ -577,13 +580,17 @@ function summary(db) {
         OR json_extract(a.message,'$.code') IS NOT '10' OR json_extract(a.message,'$.outcome') IS NOT 'Genehmigt'
         OR json_extract(a.message,'$.orderNumber') IS NOT b.order_number
         OR json_extract(a.message,'$.decided') IS NULL OR n.event_date<json_extract(a.message,'$.decided')
-        OR json_type(n.reasons) IS NOT 'array' OR json_array_length(n.reasons) NOT BETWEEN 1 AND 10
+        OR json_type(n.reasons) IS NOT 'array' OR (extra.notice IS NULL AND json_array_length(n.reasons) NOT BETWEEN 1 AND 10)
+        OR (extra.notice IS NOT NULL AND (json_array_length(n.reasons)<>0 OR json_type(extra.services) IS NOT 'array'
+          OR json_array_length(extra.services)>30 OR (extra.labor_cents IS NOT NULL AND extra.labor_cents NOT BETWEEN 1 AND 9999999)
+          OR (json_array_length(extra.services)=0 AND (extra.labor_cents IS NULL OR length(trim(n.explanation))=0))))
         OR EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.type<>'text' OR j.value NOT IN ('1','2','3','4','5','6','7','8','9','10'))
         OR (SELECT count(DISTINCT j.value) FROM json_each(n.reasons) j)<>json_array_length(n.reasons)
         OR (EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.value IN ('8','10')) AND length(trim(n.explanation))=0)
         OR length(n.explanation)>600 OR n.event_date>e.simulated_date OR length(n.correction_evidence)>1000
         OR (n.previous_notice IS NULL AND (n.previous_dispatch IS NOT NULL OR n.correction_evidence<>''))
         OR (n.previous_notice IS NOT NULL AND (p.notice IS NULL OR d.id IS NULL OR d.export IS NOT p.notice
+          OR (extra.notice IS NULL) IS NOT (prior_extra.notice IS NULL)
           OR p.original_export IS NOT n.original_export OR p.basis_export IS NOT n.basis_export OR p.basis_reply IS NOT n.basis_reply
           OR p.event_date IS NOT n.event_date OR pe.rowid>=e.rowid OR d.simulated_date<pe.simulated_date
           OR d.simulated_date>e.simulated_date OR length(trim(n.correction_evidence))=0
@@ -591,7 +598,9 @@ function summary(db) {
             WHERE child.export=n.notice AND child.revoked_at IS NULL)))) LIMIT 1`).get();
     assert(!invalid,'Eine KFO-Verlaufsmitteilung hat einen widersprüchlichen Plan- oder Berichtigungsbezug.');
     for (const row of db.prepare(`SELECT n.*,e.xml,e.order_number,e.simulated_date,o.order_number AS original_order_number,
-      o.xml AS original_xml,b.xml AS basis_xml,d.simulated_date AS previous_sent_on FROM ebz_kfo_course_notices n JOIN ebz_exports e ON e.id=n.notice
+      o.xml AS original_xml,b.xml AS basis_xml,d.simulated_date AS previous_sent_on,extra.services AS additional_services,
+      extra.labor_cents FROM ebz_kfo_course_notices n JOIN ebz_exports e ON e.id=n.notice
+      LEFT JOIN ${additionalTable} extra ON extra.notice=n.notice
       LEFT JOIN ebz_test_dispatches d ON d.id=n.previous_dispatch
       JOIN ebz_exports o ON o.id=n.original_export JOIN ebz_exports b ON b.id=n.basis_export`).iterate()) {
       const notice = readEbzKfoNotice(row.xml), header = readEbzTestExportHeader(row.xml);
@@ -600,7 +609,7 @@ function summary(db) {
       const eventDate = day(row.event_date,'KFO-Verlaufsdatum');
       const sameFields = (a,b) => JSON.stringify(Object.entries(a).sort(([left],[right]) => left.localeCompare(right))) ===
         JSON.stringify(Object.entries(b).sort(([left],[right]) => left.localeCompare(right)));
-      assert(notice.input.kind === 'unplanned' && header.date === row.simulated_date && notice.orderNumber === row.order_number &&
+      assert(notice.input.kind === (row.additional_services === null ? 'unplanned' : 'additional') && header.date === row.simulated_date && notice.orderNumber === row.order_number &&
         notice.originalOrderNumber === row.original_order_number && notice.originalIssued === originalHeader.issued &&
         notice.payerId === original.payerId && notice.payerId === basis.payerId &&
         sameFields(notice.parties.insured,original.insured) && sameFields(notice.parties.provider,original.provider) &&
@@ -608,7 +617,8 @@ function summary(db) {
         ['Name','Vorname','Geburtsdatum','Krankenversichertennummer','Ersatznummer'].every(key => (original.insured[key] || '') === (basis.insured[key] || '')) &&
         originalHeader.issued <= basisHeader.issued && basisHeader.issued <= eventDate && eventDate <= notice.input.issueDate &&
         (!row.previous_sent_on || day(row.previous_sent_on,'KFO-Übergabedatum') <= notice.input.issueDate) &&
-        JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) && notice.input.explanation === row.explanation,
+        JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) && notice.input.explanation === row.explanation &&
+        (row.additional_services === null || JSON.stringify(notice.input.services) === JSON.stringify(JSON.parse(row.additional_services)) && notice.input.laborCents === row.labor_cents),
       'Eine KFO-Verlaufsmitteilung hat widersprüchliche XML-, Datums- oder Stammdaten.');
     }
   }

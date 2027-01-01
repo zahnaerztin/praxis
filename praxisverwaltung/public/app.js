@@ -5076,7 +5076,8 @@ async function payers(filter = '') {
         ({UP:'UPT · Befundfassung ',PA:'PAR · Befundfassung ',PM:'PMB-Testanzeige · Befundfassung ',ZE:'Zahnersatz · Planfassung ',KG:'Kiefergelenkserkrankungen · Fallfassung ',KB:'Kieferbruchanzeige · Fallfassung ',KF:'Kieferorthopädie · Planfassung '}[row.area] || 'EBZ · Planfassung ')) +
         esc(row.plan_version) + '</small>',esc(row.patient),
       esc(row.order_number),esc(row.schema_version),esc(displayDate(row.simulated_date)),esc(row.dispatch_count),esc(row.reply_count),
-    ]),'EBZ-Testdateien lassen sich aus dem HKP, dem PAR-Erstbefund oder einer UPT-Erhebung erstellen.'),state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus')) : '') +
+    ]),'EBZ-Testdateien lassen sich aus dem HKP, dem PAR-Erstbefund oder einer UPT-Erhebung erstellen.'),state.recovery ? '' :
+      button('KIM-Testhülle prüfen','ebz-envelope-check','file') + button('Test-Rückmeldung importieren','ebz-import','plus')) : '') +
     panel('Anbindungen','<div class="connection-list payer-connections"><div><strong>easyTI / KIM</strong><span class="status amber">Ohne Anbindung</span><p>Für die Integration ist ein easyTI-Partnerzugang erforderlich.</p></div><div><strong>EBZ-Übermittlung und KZV-Abrechnung</strong><span class="status amber">Ohne Anbindung</span><p>Testanträge und Test-Rückmeldungen können lokal verarbeitet werden.</p></div>' +
       '<div><strong>Elektronische Ersatzbescheinigung</strong><p>Praxis-QR-Code für die Kassen-App bereitstellen.</p>' + link('Praxis-QR-Code öffnen','eeb','file') + '</div></div>');
 }
@@ -5508,6 +5509,26 @@ function revokeEbzDispatchForm(id,dispatch) {
     success('Zuordnung der Testübergabe aufgehoben.');
     await render();
   });
+}
+function ebzEnvelopeCheckForm() {
+  modal('KIM-Testhülle prüfen',
+    '<p>Wählen Sie eine exportierte, bereits entschlüsselte EML-Datei aus einer Testumgebung. Geprüft werden das Hüllenformat und die Metadaten von ANW- und FEH-Testnachrichten.</p>' +
+    '<label>EML-Testdatei (höchstens 2 MiB)<input type="file" name="file" accept=".eml,message/rfc822" required></label>' +
+    boolField('synthetic','Die Datei enthält ausschließlich fiktive Testdaten.'),'Hüllenformat prüfen',async form => {
+      if (!form.elements.synthetic.checked) throw new Error('Bestätigen Sie den Einsatz ausschließlich fiktiver Testdaten.');
+      const file = form.elements.file.files[0];
+      if (!file?.size || file.size > 2 * 1024 * 1024) throw new Error('Wählen Sie eine EML-Testdatei bis 2 MiB.');
+      const result = await api('/ebz/test-envelope/check','POST',file,{
+        'Content-Type':'message/rfc822','X-Praxis-EBZ-Test':'1',
+      });
+      return () => modal('KIM-Testhülle geprüft',
+        '<p>Die Hülle erfüllt die Formatprüfung. Für die Prüfung der Signatur und der Nutzdaten ist die TI-Anbindung erforderlich.</p>' +
+        detailList([['Dateiname des Anhangs',result.filename],['Betreff',result.subject],
+          ['Antrags- oder Mitteilungsnummer im Dateinamen',result.orderNumber || 'Ohne Antrags- oder Mitteilungsnummer'],
+          ['Zeitstempel im Dateinamen',result.timestamp],['Message-ID laut E-Mail-Kopf',result.messageId],['KIM-Dienstkennung',result.serviceId],
+          ['Nachrichtentyp',result.type],['Anhangsgröße',result.attachmentSize + ' Byte'],['SHA-256 des Anhangs',result.attachmentDigest]]));
+    },{focusErrors:true});
+  dialog.querySelector('[name="synthetic"]').required = true;
 }
 function ebzImportForm() {
   modal('EBZ-Test-Rückmeldung importieren',
@@ -15042,6 +15063,7 @@ async function runAction(action, target) {
       await render();
       break;
     case 'ebz-import': ebzImportForm(); break;
+    case 'ebz-envelope-check': ebzEnvelopeCheckForm(); break;
     case 'ebz-dispatch': await ebzDispatchForm(a); break;
     case 'ebz-dispatch-revoke': revokeEbzDispatchForm(a,b); break;
     case 'ebz-dsn': ebzDeliveryReportForm(a); break;

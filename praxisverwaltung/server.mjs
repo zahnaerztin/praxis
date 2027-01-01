@@ -18,6 +18,7 @@ import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
 import { ebzMessageId,ebzUploadLimit,readEbzCptNotice,readEbzHkpParties,readEbzKbApplication,readEbzKfoParties,readEbzParApplication,readEbzPmbApplication,readEbzTestExportHeader,readEbzTestReply,readSwsKbrEbz,readSwsKfoEbz,readSwsKglEbz,readSwsParEbz,readSwsProstheticEbz } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
+import { ebzKimEnvelopeLimit,readEbzTestEnvelope } from './ebz-kim-envelope.mjs';
 import { buildEbzTestCpt } from './ebz-cpt.mjs';
 import { buildEbzTestPmb } from './ebz-pmb.mjs';
 import { buildEbzTestKfo,prepareKfoPlan } from './ebz-kfo.mjs';
@@ -12325,6 +12326,14 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       audit(account.id,'ebz.test_dispatch.revoke',dispatch.id);
       return {id:dispatch.id,existing:false};
     });
+  });
+  route('POST', /^\/api\/ebz\/test-envelope\/check$/, clinicalRoles, async ({req}) => {
+    check(req.headers['content-type']?.split(';')[0].trim().toLowerCase() === 'message/rfc822',
+      'Wählen Sie eine EML-Datei für die Prüfung der KIM-Testhülle.',415);
+    check(req.headers['x-praxis-ebz-test'] === '1','Bestätigen Sie den Einsatz ausschließlich fiktiver Testdaten.');
+    const bytes = await requestBytes(req,ebzKimEnvelopeLimit);
+    const {attachment,...envelope} = readEbzTestEnvelope(bytes);
+    return {...envelope,attachmentSize:attachment.length,attachmentDigest:sha(attachment)};
   });
   route('POST', /^\/api\/ebz\/([0-9a-f-]+)\/test-delivery-reports$/, clinicalRoles, async ({req,account,match}) => {
     check(req.headers['content-type']?.split(';')[0] === 'message/rfc822','Laden Sie einen EML-Zustellbericht hoch.',415);

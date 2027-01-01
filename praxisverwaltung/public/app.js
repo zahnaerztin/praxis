@@ -6095,7 +6095,7 @@ function hkpTreatmentStartPanel(plan,starts,overview) {
         'letter-source:' + data.treatment.id + ':' + data.treatment.version,'clock','quiet') +
       button('Bewilligung · Fassung ' + data.payer.approvalVersion + ' ansehen',
         'letter-source:' + data.payer.id + ':' + data.payer.approvalVersion,'clock','quiet') +
-      (!state.recovery && record.id === active?.id && !overview.invoice ? button('Beginn aufheben',
+      (!state.recovery && data.status === 'Aktiv' && !overview.invoice ? button('Beginn aufheben',
         'hkp-treatment-start-revoke:' + plan.id + ':' + record.id,'close','quiet') : '') + '</div></article>';
   }).join('') : issued ? '<p>Für die bereits freigegebene Rechnung liegt kein Beginnnachweis in diesem Verfahren vor.</p>' :
     '<p>Noch kein Behandlungsbeginn für diesen HKP dokumentiert.</p>';
@@ -6170,12 +6170,18 @@ async function hkpTreatmentStartForm(id) {
   sync();
 }
 async function hkpTreatmentStartRevoke(id,startId) {
-  const {active} = await api('/hkp/' + id + '/treatment-start');
-  if (!active || active.id !== startId) throw new Error('Der Behandlungsbeginn wurde zwischenzeitlich geändert.');
+  const {active,history} = await api('/hkp/' + id + '/treatment-start');
+  const start = history.find(record => record.id === startId && record.data.status === 'Aktiv');
+  if (!start) throw new Error('Der Behandlungsbeginn wurde zwischenzeitlich geändert.');
+  const dependent = history.find(record => record.data.status === 'Aktiv' && record.data.continuation?.previous.id === startId);
   modal('Behandlungsbeginn aufheben',
-    '<p>Der bisherige Nachweis bleibt mit seiner Vorgeschichte erhalten. Dokumentieren Sie anschließend gegebenenfalls den zutreffenden Beginn.</p>' +
+    '<p>Sie heben den Beginn vom ' + esc(displayDate(start.data.date)) + ' für Planfassung ' + esc(start.data.plan.version) +
+    ' auf. Die Aufhebung wird in der Akte dokumentiert.</p>' +
+    (dependent ? '<p>Die Fortsetzung zu Planfassung ' + esc(dependent.data.plan.version) +
+      ' beruht auf diesem Beginn. Prüfen Sie diesen Fortsetzungsnachweis nach der Aufhebung erneut.</p>' : '') +
+    (active?.id === startId ? '<p>Dokumentieren Sie anschließend gegebenenfalls den zutreffenden Beginn.</p>' : '') +
     area('reason','Grund der Aufhebung',''),'Beginn aufheben',async form => {
-      await api('/hkp/' + id + '/treatment-start/' + startId + '/revoke','POST',{version:active.version,reason:form.elements.reason.value});
+      await api('/hkp/' + id + '/treatment-start/' + startId + '/revoke','POST',{version:start.version,reason:form.elements.reason.value});
       success('Behandlungsbeginn aufgehoben.');
       return () => render();
     });

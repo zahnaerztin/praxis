@@ -14,6 +14,7 @@ import {
 import { buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,hkpFirstIssueDate,prepareHkp } from './ebz.mjs';
 import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
+import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
 import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
@@ -7429,46 +7430,49 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       VALUES (?,?,?,?,?,?,?,?,?,?)`,id,source.id,source.version,account.id,now(),artifact.orderNumber,artifact.schema,artifact.submissionDate,artifact.filename,artifact.xml);
     return id;
   }
-  function kglTestCase(account,id) {
+  const ebzKbTypes = {kgl:{area:'KG',build:buildEbzTestKgl},kbr:{area:'KB',build:buildEbzTestKbr}};
+  function ebzKbTestCase(account,id) {
     const source = gkvRecord(account,id,'gkvcase');
-    check(source.data.department === 'KB','Wählen Sie für einen KGL-Testantrag einen Kassenfall im Bereich Kieferbruch und Kiefergelenk.',422);
+    check(source.data.department === 'KB','Wählen Sie einen Kassenfall im Bereich Kieferbruch und Kiefergelenk.',422);
     return source;
   }
-  route('GET', /^\/api\/ebz\/kgl\/([0-9a-f-]+)$/, clinicalRoles, ({account,match}) => {
-    const source = kglTestCase(account,match[1]);
-    audit(account.id,'ebz.kgl.list',source.id);
-    return all(ebzSummary + " WHERE e.plan=? AND substr(e.order_number,14,2)='KG' ORDER BY e.plan_version DESC,e.rowid DESC",source.id)
+  route('GET', /^\/api\/ebz\/(kgl|kbr)\/([0-9a-f-]+)$/, clinicalRoles, ({account,match}) => {
+    const source = ebzKbTestCase(account,match[2]);
+    audit(account.id,'ebz.' + match[1] + '.list',source.id);
+    return all(ebzSummary + ' WHERE e.plan=? AND substr(e.order_number,14,2)=? ORDER BY e.plan_version DESC,e.rowid DESC',
+      source.id,ebzKbTypes[match[1]].area)
       .map(row => ({...row,response:latestTestAnswer(row.id),
         technical_errors:get("SELECT count(*) AS total FROM ebz_test_replies WHERE export=? AND kind='FEH'",row.id).total}));
   });
-  function kglTestContent(xml) {
+  function ebzKbTestContent(xml) {
     return xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')
-      .replace(/<kgl:Antragsnummer>[^<]+<\/kgl:Antragsnummer>/,'');
+      .replace(/<(kgl|kbr):Antragsnummer>[^<]+<\/\1:Antragsnummer>/,'');
   }
-  function kglExternalOnCase(caseId,excludedId = '') {
+  function ebzKbExternalOnCase(caseId,area,excludedId = '') {
     return get(`SELECT e.id FROM ebz_exports e
-      WHERE e.plan=? AND e.id<>? AND substr(e.order_number,14,2)='KG'
+      WHERE e.plan=? AND e.id<>? AND substr(e.order_number,14,2)=?
         AND (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id AND d.revoked_at IS NULL)
-          OR EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id)) LIMIT 1`,caseId,excludedId);
+          OR EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id)) LIMIT 1`,caseId,excludedId,area);
   }
-  route('POST', /^\/api\/ebz\/kgl\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+  route('POST', /^\/api\/ebz\/(kgl|kbr)\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     return transaction(db,() => {
-      const source = kglTestCase(account,match[1]);
+      const {area,build} = ebzKbTypes[match[1]];
+      const source = ebzKbTestCase(account,match[2]);
       check(source.version === input.version,'Der Kassenfall wurde zwischenzeitlich geändert. Öffnen Sie ihn erneut.',409);
       check(!source.data.ik || source.data.ik === input.payerId,'Das Haupt-IK stimmt nicht mit dem Kassenfall überein.',422);
       const patient = readPatient(source.patient);
       const details = {...patient.details,payer:source.data.payer || patient.details.payer,member:source.data.member || patient.details.member};
-      const artifact = buildEbzTestKgl({source,patient:{...patient,details},practice:profile(),input});
+      const artifact = build({source,patient:{...patient,details},practice:profile(),input});
       const exports = all(`SELECT e.id,e.plan_version,e.order_number,e.schema_version,e.xml
-        FROM ebz_exports e WHERE e.plan=? AND substr(e.order_number,14,2)='KG' ORDER BY e.rowid DESC`,source.id);
-      const content = kglTestContent(artifact.xml);
-      const same = exports.find(entry => entry.plan_version === source.version && kglTestContent(entry.xml) === content);
+        FROM ebz_exports e WHERE e.plan=? AND substr(e.order_number,14,2)=? ORDER BY e.rowid DESC`,source.id,area);
+      const content = ebzKbTestContent(artifact.xml);
+      const same = exports.find(entry => entry.plan_version === source.version && ebzKbTestContent(entry.xml) === content);
       if (same) return {id:same.id,orderNumber:same.order_number,schema:same.schema_version,existing:true};
-      check(!kglExternalOnCase(source.id),
-        'Für diesen Fall ist bereits eine Testübergabe oder Rückmeldung dokumentiert. Eine Änderung benötigt einen verknüpften KGL-Änderungsantrag.',409);
+      check(!ebzKbExternalOnCase(source.id,area),
+        'Für diese Antragsart ist bereits eine Testübergabe oder Rückmeldung dokumentiert. Eine Änderung benötigt einen verknüpften Änderungsdatensatz.',409);
       const id = saveEbzArtifact(source,account,artifact);
-      audit(account.id,'ebz.kgl.create',id);
+      audit(account.id,'ebz.' + match[1] + '.create',id);
       return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
     });
   });
@@ -7647,8 +7651,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Diese KIM-Message-ID ist bereits mit einer anderen Testübergabe verknüpft.',409);
         return {id:existing.id,existing:true};
       }
-      check(request.area !== 'KG' || !kglExternalOnCase(request.plan,request.id),
-        'Für diesen Fall ist bereits eine andere KGL-Testdatei übergeben oder beantwortet worden.',409);
+      check(!['KG','KB'].includes(request.area) || !ebzKbExternalOnCase(request.plan,request.area,request.id),
+        'Für diese Antragsart wurde bereits eine andere Testdatei übergeben oder beantwortet.',409);
       const id = randomUUID();
       run(`INSERT INTO ebz_test_dispatches (id,export,message_id,simulated_date,reference,actor,recorded_at)
         VALUES (?,?,?,?,?,?,?)`,id,request.id,messageId,date,reference,account.id,now());
@@ -7751,8 +7755,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(approvedHkpTest(approval) && approval.decided <= message.decided,
           'Für die Änderung der Zahnersatzgenehmigung fehlt eine zuvor gültig genehmigte Testantwort.',422);
       }
-      check(message.decision !== '2' || originalHeader.type === 'MIT',
-        'Eine Testantwort wegen fehlender Versicherung muss zu einer EBZ-Mitteilung gehören.',422);
+      check(message.decision !== '2' || ['MIT','KBR'].includes(originalHeader.type),
+        'Eine Testantwort wegen fehlender Versicherung muss zu einer EBZ-Mitteilung oder KBR-Anzeige gehören.',422);
+      check(message.decision !== '3' || originalHeader.type === 'KBR',
+        'Eine Testantwort wegen Ende des Leistungsanspruchs muss zu einer KBR-Anzeige gehören.',422);
       check(message.date >= request.simulated_date && (!message.decided || message.decided >= request.simulated_date),
         'Die Test-Rückmeldung liegt zeitlich vor dem Testantrag.',422);
       if (dispatch) message.dispatchId = dispatch.id;

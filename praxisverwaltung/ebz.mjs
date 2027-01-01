@@ -192,7 +192,7 @@ export function buildTestApplication({type,issued,patient,practice,input,parties
   const payerId = code(parties?.payerId || input.payerId,'Haupt-IK der Krankenkasse',newSchema ? /^(?:10|95)\d{7}$/ : /^10\d{7}$/,9);
   const billing = code(parties?.provider.Abrechnungsnummer || input.billingNumber,'Abrechnungsnummer',/^(?:0\d{8}|(?:21|26)\d{7})$/,9);
   const {insured,provider} = parties || applicationParties({patient,practice,input,billing});
-  const area = {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG'}[type];
+  const area = {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG',KBR:'KB'}[type];
   const orderNumber = billing + formatDate(issued).slice(2,6) + area + randomBytes(8).toString('hex').slice(0,15);
   const stamp = [fields.hour,fields.minute,fields.second].join(':');
   const namespaces = type === 'PAR' ? {
@@ -200,7 +200,8 @@ export function buildTestApplication({type,issued,patient,practice,input,parties
     'xmlns:para':ns + 'PARA/' + (newSchema ? '2.0' : '1.1'),
   } : type === 'UPT' ? {
     'xmlns:upt':ns + 'UPT/2.0','xmlns:upta':ns + 'UPTA/' + (newSchema ? '2.0' : '1.0'),
-  } : type === 'MIT' ? {'xmlns:mit':ns + 'MIT/3.0'} : type === 'KGL' ? {'xmlns:kgl':ns + 'KGL/2.0'} : {'xmlns:zer':ns + 'ZER/2.0'};
+  } : type === 'MIT' ? {'xmlns:mit':ns + 'MIT/3.0'} :
+    {['xmlns:' + type.toLowerCase()]:ns + type + '/2.0'};
   const header = {
     'xmlns:dat':rootNamespace,'xmlns:bas':ns + 'basis/' + baseVersion,
     ...(type === 'MIT' ? {} : {'xmlns:ant':ns + 'ANT/2.0'}),...namespaces,

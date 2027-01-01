@@ -2254,13 +2254,15 @@ async function gkvCaseView(id) {
   if (!row) throw new Error('Der Abrechnungsfall wurde nicht gefunden.');
   const d = row.data;
   const statuses = d.department === 'PAR' && clinical() ? await list('parstatus',row.patient) : null;
-  const kglApplications = d.department === 'KB' && clinical() ? await api('/ebz/kgl/' + id) : null;
+  const [kglApplications,kbrNotifications] = d.department === 'KB' && clinical() ?
+    await Promise.all([api('/ebz/kgl/' + id),api('/ebz/kbr/' + id)]) : [null,null];
   return '<a class="text-link back" href="#gkv/' + d.quarter + '">‹ Kassenabrechnung</a>' +
     pageHead(d.title,row.name + ' · ' + d.department + ' · ' + quarterLabel(d.quarter),
       button('Falldaten bearbeiten','gkv-case-edit:' + id,'edit') + button('Leistung erfassen','gkv-service-new:' + id,'plus','primary') +
       button('Kostenträgervorgang anlegen','payer-new-case:' + row.patient + ':' + id,'plus') +
       (clinical() && !state.recovery ? button('Aus Behandlungseintrag erfassen','gkv-note-picker:' + id,'file') : '') +
       (kglApplications && !state.recovery ? button('KGL-Testantrag erstellen','ebz-kgl:' + id,'file') : '') +
+      (kbrNotifications && !state.recovery ? button('Kieferbruch-Testanzeige erstellen','ebz-kbr:' + id,'file') : '') +
       (statuses ? button('UPT-Genehmigung erfassen','upt-approval-case:' + row.patient + ':' + id,'file') : '') +
       (statuses?.some(status => status.data.type === 'Erstbefund') ?
         button('UPT-Verlauf öffnen','upt-course-picker:' + row.patient,'clock') : '') +
@@ -2273,6 +2275,13 @@ async function gkvCaseView(id) {
     ]) + (d.body ? '<p class="panel-copy long-text">' + esc(d.body) + '</p>' : '') + '<p class="panel-copy">' +
       link('Patientenakte öffnen','patient/' + row.patient,'people') + '</p>',button('Fallfassungen ansehen','history:' + id,'clock')) +
     (kglApplications ? ebzApplications(kglApplications,record.version,'Fallfassung','KGL-Testanträge') : '') +
+    (kbrNotifications ? panel('Kieferbruch-Testanzeigen',
+      '<p class="panel-copy">Die Kieferbruchbehandlung wird dem zuständigen Kostenträger angezeigt. Prüfen Sie bei einem Unfall den zuständigen Kostenträger.</p>' +
+      table(['Anzeigenummer','Fallfassung','Testdatum','Versicherungsrückmeldung','Technische Fehler'],kbrNotifications.map(entry => [
+        '<a class="text-link" href="#ebz/' + entry.id + '">' + esc(entry.order_number) + '</a>',
+        esc(entry.plan_version) + (entry.plan_version === record.version ? ' · aktuell' : ' · frühere Fassung'),
+        esc(displayDate(entry.simulated_date)),entry.response ? esc(entry.response.outcome) : 'Keine Rückmeldung',esc(entry.technical_errors),
+      ]),'Noch keine Kieferbruch-Testanzeige vorhanden.','Kieferbruch-Testanzeigen')) : '') +
     eebReceivedPanel(row,eebReceived) + eebTestPanel(row,eebTests) +
     panel('Erfasste Leistungen',table(['Leistung','Datum / Sitzung','Zähne','Anzahl','Punkte','Interner Status',''],row.services.map(service => {
       const s = service.data;
@@ -3078,9 +3087,9 @@ async function payers(filter = '') {
       '<a class="payer-filter' + (path === filter ? ' active' : '') + '" href="#payers' + (path ? '/' + path : '') + '"' +
       (path === filter ? ' aria-current="page"' : '') + '><span>' + esc(label) + '</span><strong>' + esc(count) + '</strong></a>').join('') + '</nav>' +
     panel('Kostenträgervorgänge',caseList) +
-    (clinical() ? panel('EBZ-Testvorgänge',table(['Antrag','Testperson','Antragsnummer','Logische Version','Testdatum','Testübergaben','Rückmeldungen'],ebz.map(row => [
+    (clinical() ? panel('EBZ-Testvorgänge',table(['Testvorgang','Testperson','Antrags- oder Anzeigenummer','Logische Version','Testdatum','Testübergaben','Rückmeldungen'],ebz.map(row => [
       '<a class="text-link" href="#ebz/' + row.id + '">' + esc(row.title) + '</a><small>' +
-      (row.hkp_extension ? 'HKP-Verlängerung · Planfassung ' : ({UP:'UPT · Befundfassung ',PA:'PAR · Befundfassung ',ZE:'Zahnersatz · Planfassung ',KG:'Kiefergelenkserkrankungen · Fallfassung '}[row.area])) +
+      (row.hkp_extension ? 'HKP-Verlängerung · Planfassung ' : ({UP:'UPT · Befundfassung ',PA:'PAR · Befundfassung ',ZE:'Zahnersatz · Planfassung ',KG:'Kiefergelenkserkrankungen · Fallfassung ',KB:'Kieferbruchanzeige · Fallfassung '}[row.area])) +
         esc(row.plan_version) + '</small>',esc(row.patient),
       esc(row.order_number),esc(row.schema_version),esc(displayDate(row.simulated_date)),esc(row.dispatch_count),esc(row.reply_count),
     ]),'EBZ-Testdateien lassen sich aus dem HKP, dem PAR-Erstbefund oder einer UPT-Erhebung erstellen.'),state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus')) : '') +
@@ -3155,7 +3164,7 @@ async function editEebQr() {
 const ebzDownload = id => '<a class="text-link" href="/api/ebz/' + id + '/download">XML herunterladen</a>';
 const dsnActions = {delivered:'Zugestellt',failed:'Zustellung fehlgeschlagen',delayed:'Zustellung verzögert',
   relayed:'Weitergeleitet',expanded:'Empfängergruppe aufgelöst'};
-function ebzDeliveryPanel(id,dispatches,reports) {
+function ebzDeliveryPanel(id,dispatches,reports,kbr = false) {
   const content = reports.length ? reports.map(row => {
     const report = row.report;
     return '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(timestamp(row.reported_at)) + '</h3>' +
@@ -3170,38 +3179,41 @@ function ebzDeliveryPanel(id,dispatches,reports) {
       ])) + '</section>';
   }).join('') : empty('Noch keine technischen Test-Zustellberichte importiert.');
   return panel('Technische Test-Zustellberichte',
-    '<p class="panel-copy">Importierte Testberichte beschreiben den Transport. Die fachliche Entscheidung steht in der XML-Rückmeldung der Krankenkasse.</p>' + content,
+    '<p class="panel-copy">Importierte Testberichte beschreiben den Transport.' +
+      (kbr ? ' Für die Anzeige ist keine reguläre Genehmigungsantwort vorgesehen.' : ' Die fachliche Entscheidung steht in der XML-Rückmeldung der Krankenkasse.') + '</p>' + content,
     !state.recovery && dispatches.some(entry => !entry.revoked_at) ?
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
   const {entry,replies,dispatches,deliveryReports,origin,hkpExtension,hkpExtensions,canExtendHkp,amendment} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
-  const kgl = entry.source_kind === 'gkvcase';
+  const kbCase = entry.source_kind === 'gkvcase';
+  const kbr = kbCase && entry.area === 'KB';
   const correction = hkpExtension?.notice === hkpExtensions.at(-1)?.notice && hkpExtension;
   const extensionAction = canExtendHkp && !state.recovery && (!hkpExtensions.length || correction) ?
     button(correction ? 'Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
       'ebz-hkp-extension:' + (correction ? hkpExtension.original_export : entry.id) + ':' + (correction ? entry.id : ''),'file') : '';
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
-    pageHead(entry.title,(hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
+    pageHead(entry.title,(kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
       extensionAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
-        ['Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
+        [kbr ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
         ['Technische XML-Fehler',replies.filter(item => item.message.type === 'FEH').length]]
         .map(([label,count]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(count) + '</dd></div>').join('') +
-      '</dl><p>Die Angaben beschreiben den Testverlauf. Details und Originaldateien stehen in den jeweiligen Abschnitten.</p></section>' +
-    panel(hkpExtension ? 'Testmitteilung MIT 7' : 'Testantrag',detailList([
-      [hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[kgl ? 'Fallfassung' : par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
+      '</dl><p>' + (kbr ? 'Für die Anzeige ist keine reguläre Genehmigungsantwort vorgesehen. ' : '') +
+      'Details und Originaldateien zum Testverlauf stehen in den jeweiligen Abschnitten.</p></section>' +
+    panel(kbr ? 'Testanzeige' : hkpExtension ? 'Testmitteilung MIT 7' : 'Testantrag',detailList([
+      [kbr ? 'Anzeigenummer' : hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[kbCase ? 'Fallfassung' : par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
       ['Logische Version',entry.schema_version],['Testdatum',displayDate(entry.simulated_date)],
       ...(amendment ? [['Änderung zu Antragsnummer',amendment.original_order_number],
         ['Fassung des vorherigen Plans',amendment.original_version],['Interner Änderungsgrund',amendment.reason]] : []),
       ...(hkpExtension ? [['Ausstellungsdatum der Mitteilung',displayDate(hkpExtension.issued)],
         ['Ursprüngliche Antragsnummer',hkpExtension.original_order_number],
         ...(hkpExtension.previous_notice ? [['Berichtigte Mitteilungsnummer',hkpExtension.previous_notice_number]] : [])] : []),
-    ]) + '<div class="panel-copy actions">' + button(kgl ? 'Fallfassung bei Erstellung ansehen' : 'Exportierte Fassung ansehen','ebz-plan:' + entry.id,'file') +
-      link(kgl ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : 'Aktuellen HKP öffnen',
-        (kgl ? 'gkvcase/' : 'record/') + entry.plan) +
+    ]) + '<div class="panel-copy actions">' + button(kbCase ? 'Fallfassung bei Erstellung ansehen' : 'Exportierte Fassung ansehen','ebz-plan:' + entry.id,'file') +
+      link(kbCase ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : 'Aktuellen HKP öffnen',
+        (kbCase ? 'gkvcase/' : 'record/') + entry.plan) +
       (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
         (hkpExtension.previous_notice ? link('Berichtigte Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
@@ -3233,16 +3245,16 @@ async function ebzDetail(id) {
           button('Zuordnung aufheben','ebz-dispatch-revoke:' + entry.id + ':' + dispatch.id) + '</div>' : '') + '</section>').join('') :
         empty('Noch keine Testübergabe dokumentiert.'),
       state.recovery ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
-    ebzDeliveryPanel(entry.id,dispatches,deliveryReports) +
+    ebzDeliveryPanel(entry.id,dispatches,deliveryReports,kbr) +
     panel('Test-Rückmeldungen',replies.length ? replies.map(({id:replyId,imported_at,imported_by,message:m}) => (
       '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(m.outcome) + ' · ' + esc(m.type) + '</h3>' +
       '<a class="text-link" href="/api/ebz/replies/' + replyId + '/download">Original-XML herunterladen</a></div>' +
       detailList([
         ['Erstellt',displayDate(m.date) + ' · ' + m.time],['Importiert',timestamp(imported_at) + ' · ' + imported_by],
-        ['Logische Version',m.schema], ...(m.type === 'ANW' ? [['Entscheidungsdatum',displayDate(m.decided)],['Verarbeitungskennzeichen',m.code],
-          ...(m.ended ? [['Ende der Genehmigung',displayDate(m.ended)]] : []), ...(m.reasons.length ? [['Begründungsschlüssel',m.reasons.join(', ')]] : [])]
+        ['Logische Version',m.schema], ...(m.type === 'ANW' ? [[kbr ? 'Datum der Rückmeldung' : 'Entscheidungsdatum',displayDate(m.decided)],['Verarbeitungskennzeichen',m.code],
+          ...(m.ended ? [[kbr ? 'Ende des Leistungsanspruchs' : 'Ende der Genehmigung',displayDate(m.ended)]] : []), ...(m.reasons.length ? [['Begründungsschlüssel',m.reasons.join(', ')]] : [])]
           : [['KIM-Message-ID',m.messageId],['Zugeordnet über',m.dispatchId ? 'Dokumentierte Testübergabe' : 'Antragsnummer'],
-            ...(m.orderNumber ? [['Antragsnummer laut Fehlernachricht',m.orderNumber]] : []),
+            ...(m.orderNumber ? [[kbr ? 'Anzeigenummer laut Fehlernachricht' : 'Antragsnummer laut Fehlernachricht',m.orderNumber]] : []),
             ...(m.expectedPayerId ? [['IK laut Testantrag',m.expectedPayerId],['IK der technischen Rückmeldung',m.payerId]] : [])]),
         ...(m.subsidy ? [['Zuschussschlüssel',m.subsidy.key],['Gesamter Festzuschuss',money(m.subsidy.total)],['Härtefall',m.subsidy.hardship ? 'Ja' : 'Nein']] : []),
       ]) +
@@ -3250,7 +3262,7 @@ async function ebzDetail(id) {
       (m.subsidy ? table(['Befundnummer','Anzahl','Festzuschuss'],m.subsidy.items.map(i => [esc(i.number),esc(i.count),esc(money(i.amount))])) : '') +
       (m.errors ? table(['Fehlernummer','Fehlertext','Feldverweis'],m.errors.map(e => [esc(e.code),esc(e.text),esc(e.path)])) : '') +
       '</section>'
-    )).join('') : empty('Zu diesem Testantrag liegt noch keine Rückmeldung vor.'));
+    )).join('') : empty(kbr ? 'Zu dieser Testanzeige liegt keine Rückmeldung vor.' : 'Zu diesem Testantrag liegt noch keine Rückmeldung vor.'));
 }
 async function ebzHkpExtensionForm(id,previous) {
   const {entry,hkpApprovalDate,hkpExpiryDate,hkpExtensions} = await api('/ebz/' + id);
@@ -6363,9 +6375,9 @@ async function hkpAction(id,action) {
   const confirmation = dialog.querySelector('[name="confirmed"]');
   if (confirmation) confirmation.required = true;
 }
-async function ebzKglForm(id) {
+async function ebzKbForm(id,kbr = false) {
   const row = await api('/records/' + id);
-  if (row.kind !== 'gkvcase' || row.data.department !== 'KB') throw new Error('Wählen Sie einen KB-Kassenfall für den KGL-Testantrag.');
+  if (row.kind !== 'gkvcase' || row.data.department !== 'KB') throw new Error('Wählen Sie einen KB-Kassenfall für den Testvorgang.');
   const [person,practice] = await Promise.all([api('/patients/' + row.patient),api('/profile')]);
   const details = person.details;
   const splitCity = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
@@ -6373,18 +6385,21 @@ async function ebzKglForm(id) {
   const [practicePostal,practiceCity] = splitCity(practice.city);
   const street = String(details.street || '').match(/^(.*)\s+(\d\S*)$/);
   const sub = (label,content) => '<section class="plan-part"><h3>' + esc(label) + '</h3>' + grid(content) + '</section>';
+  const serviceNumbers = ['2','7b','K1','K2','K3','K4','K6','K7','K8','K9',
+    ...(kbr ? ['Ä925a','Ä925b','Ä925c','Ä925d','Ä934a','Ä934b','Ä934c','Ä935a','Ä935b','Ä935c','Ä935d','12'] : [])];
   const serviceRow = () => '<fieldset class="line-item" data-kgl-service><legend>Geplante Leistung</legend>' + grid(
-    select('number','BEMA-Gebührennummer',[['','Bitte auswählen'],'2','7b','K1','K2','K3','K4','K6','K7','K8','K9']) +
+    select('number','BEMA-Gebührennummer',[['','Bitte auswählen'],...serviceNumbers]) +
     input('count','Anzahl','1','number',true) + '<div class="wide" data-kgl-spaces>' +
       input('interdentalSpaces','Interdentalräume bei K4, z. B. 11-12, 12-13') + '</div>') +
     '<button type="button" class="btn" data-kgl-remove>Leistung entfernen</button></fieldset>';
-  modal('EBZ-Testantrag für Kiefergelenkserkrankungen',
+  modal(kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : 'EBZ-Testantrag für Kiefergelenkserkrankungen',
     '<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten.</p>' +
-    '<p>Ob eine Genehmigung erforderlich ist, hängt vom jeweiligen Kostenträger und der Behandlung ab. Prüfen Sie die geltenden Berliner Vorgaben für den Einzelfall.</p>' +
+    (kbr ? '<p>Dieser Test bildet eine Anzeige an eine gesetzliche Krankenkasse ab. Eine reguläre Genehmigungsantwort ist nicht vorgesehen. Bei einem Unfall prüfen Sie den zuständigen Kostenträger. Berufs- und Schulunfälle sind mit dem zuständigen gesetzlichen Unfallversicherungsträger oder der SVLFG zu klären. <a class="text-link" href="https://www.kzv-berlin.de/fuer-praxen/abrechnung/kieferbruch/genehmigungsverfahren" target="_blank" rel="noopener noreferrer">Hinweise der KZV Berlin öffnen</a></p>' :
+      '<p>Ob eine Genehmigung erforderlich ist, hängt vom jeweiligen Kostenträger und der Behandlung ab. Prüfen Sie die geltenden Berliner Vorgaben für den Einzelfall.</p>') +
     '<p>' + esc(row.data.title) + ' · Fallfassung ' + esc(row.version) + '</p>' +
     '<p>Nach einer dokumentierten Testübergabe oder Rückmeldung benötigt eine Änderung einen eigenen Ablauf. Gleiche Eingaben öffnen die bereits erstellte Testdatei.</p>' +
     grid(input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true) +
-      input('issueDate','Ausstellungsdatum des KGL-Testantrags',state.today,'date',true)) +
+      input('issueDate',kbr ? 'Ausstellungsdatum der Testanzeige' : 'Ausstellungsdatum des KGL-Testantrags',state.today,'date',true)) +
     sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse',row.data.ik || '','text',true) +
       input('replacementNumber','Ersatznummer, falls keine KVNR vorliegt') +
       select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
@@ -6396,7 +6411,9 @@ async function ebzKglForm(id) {
       input('dentistNumber','Fiktive Zahnarztnummer','','text',true) + input('dentistName','Name',state.account.name,'text',true) +
       input('practicePhone','Telefon','','tel') + input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) +
       input('practiceCity','Praxisort',practiceCity,'text',true)) +
-    sub('Behandlungsangaben',area('history','Anamnese, Befund und Diagnose','') + area('treatment','Geplante Behandlung','')) +
+    sub('Behandlungsangaben',(kbr ? select('accident','Unfall',[['','Bitte auswählen'],['0','Nein'],['1','Ja']]) +
+      area('injury','Unfall und Art der Verletzung','') : area('history','Anamnese, Befund und Diagnose','')) +
+      area('treatment','Geplante Behandlung','')) +
     '<section class="plan-part"><h3>Geplante Leistungen</h3><p>Erfassen Sie jede Gebührennummer einmal mit ihrer Gesamtanzahl. Bei K4 können Sie bis zu 30 benachbarte Interdentalräume durch Kommas getrennt eingeben. Ihre Anzahl muss dann der Leistungsanzahl entsprechen.</p>' +
       '<div data-kgl-services>' + serviceRow() + '</div><button type="button" class="btn" data-kgl-add>Leistung hinzufügen</button></section>' +
     '<section class="plan-part"><h3>Stationäre Behandlung</h3>' + boolField('hospitalEnabled','Stationäre Behandlung im Testfall angeben.') +
@@ -6404,7 +6421,7 @@ async function ebzKglForm(id) {
         input('hospitalName','Einrichtung') + input('hospitalStreet','Straße') + input('hospitalHouse','Hausnummer') +
         input('hospitalPostal','Postleitzahl') + input('hospitalCity','Ort')) + '</div></section>' +
     boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
-    'Testdatei erstellen',async form => {
+    kbr ? 'Testanzeige erstellen' : 'Testdatei erstellen',async form => {
       const values = serialize(form);
       const services = [...form.querySelectorAll('[data-kgl-service]')].map(section => ({
         number:section.querySelector('[name="number"]').value.trim(),
@@ -6428,9 +6445,9 @@ async function ebzKglForm(id) {
         start:values.hospitalStart,end:values.hospitalEnd,name:values.hospitalName,street:values.hospitalStreet,
         house:values.hospitalHouse,postal:values.hospitalPostal,city:values.hospitalCity,
       } : undefined;
-      const saved = await api('/ebz/kgl/' + id,'POST',{...values,version:row.version,services,hospital,
+      const saved = await api('/ebz/' + (kbr ? 'kbr/' : 'kgl/') + id,'POST',{...values,version:row.version,services,hospital,
         synthetic:form.elements.synthetic.checked,patientAgreement:form.elements.patientAgreement.checked});
-      success(saved.existing ? 'Diese KGL-Testdatei ist bereits vorhanden.' : 'KGL-Testdatei erstellt.');
+      success(saved.existing ? 'Diese Testdatei ist bereits vorhanden.' : kbr ? 'Kieferbruch-Testanzeige erstellt.' : 'KGL-Testdatei erstellt.');
       return () => go('ebz/' + saved.id);
     });
   const form = dialog.querySelector('form');
@@ -6438,7 +6455,7 @@ async function ebzKglForm(id) {
   const add = form.querySelector('[data-kgl-add]');
   const hospitalFields = form.querySelector('[data-kgl-hospital]');
   form.elements.synthetic.required = form.elements.patientAgreement.required = true;
-  form.elements.history.maxLength = form.elements.treatment.maxLength = 600;
+  form.elements[kbr ? 'injury' : 'history'].maxLength = form.elements.treatment.maxLength = 600;
   const syncServices = () => {
     const rows = [...serviceList.querySelectorAll('[data-kgl-service]')];
     add.disabled = rows.length >= 19;
@@ -8828,7 +8845,8 @@ async function runAction(action, target) {
       break;
     }
     case 'ebz': await ebzForm(a); break;
-    case 'ebz-kgl': await ebzKglForm(a); break;
+    case 'ebz-kgl': await ebzKbForm(a); break;
+    case 'ebz-kbr': await ebzKbForm(a,true); break;
     case 'ebz-therapy-steps': await ebzForm(a,true); break;
     case 'qm-review': await qmReviewForm(a); break;
     case 'gkv-case-new': await gkvCaseForm(null,a,b,c); break;

@@ -12,7 +12,7 @@ export function ebzMessageId(value) {
 const rootNamespace = 'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0';
 const xmlns = 'http://www.w3.org/2000/xmlns/';
 const xsi = 'http://www.w3.org/2001/XMLSchema-instance';
-const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP|KG)[A-Za-z0-9]{15}$/;
+const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP|KG|KB)[A-Za-z0-9]{15}$/;
 const amountPattern = /^(?:0|[1-9]\d{0,4}),\d{2}$/;
 const reasons = ['01','02','03','04','05','06','07','10','11','12','13','14','15'];
 const failureCodes = [
@@ -123,11 +123,11 @@ const scalar = (name,parse,min = 1) => [name,min,1,node => parse(elementText(nod
 function answer(node,metadata) {
   const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0';
   const dateRule = name => scalar(name,v => date(v,name),name === 'Endedatum' ? 0 : 1);
-  const processing = ['10','22','23','24','26'];
+  const processing = metadata.schema === '3.0.0' ? ['10','11','22','23','24','26'] : ['10','22','23','24','26'];
   const data = fields(node,namespace,[
     scalar('Verarbeitungskennzeichen',v => one(v,processing,'Verarbeitungskennzeichen des Antrags')),
-    scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antragsnummer für PAR, UPT, KGL oder Zahnersatz')),
-    scalar('Antwortkennzeichen',v => one(v,['0','1','2'],'Antwortkennzeichen')),
+    scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antrags- oder Mitteilungsnummer')),
+    scalar('Antwortkennzeichen',v => one(v,metadata.schema === '3.0.0' ? ['0','1','2','3'] : ['0','1','2'],'Antwortkennzeichen')),
     ['Begruendungen',0,1,group => fields(group,namespace,[
       ['Begruendung',1,5,item => one(elementText(item),reasons,'Begründungsschlüssel')],
       scalar('Erlaeuterung',v => text(v,600,'Erläuterung'),0),
@@ -151,6 +151,12 @@ function answer(node,metadata) {
   const details = data.Begruendungen;
   const grant = data.Angaben_zur_Bewilligung_von_Zahnersatz;
   const isZer = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'ZE';
+  const isKbr = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'KB';
+  check(!isKbr || (code === '10' && decision === '2') || (code === '11' && decision === '3'),
+    'Die Rückmeldung passt nicht zu einer Kieferbruchanzeige.');
+  check(!isKbr || !details,'Eine Versicherungsrückmeldung zur Kieferbruchanzeige darf keine Antragsbegründung enthalten.');
+  check((code !== '11' && decision !== '3') || (isKbr && code === '11' && decision === '3'),
+    'Die Meldung zum Ende des Leistungsanspruchs passt nicht zur Anzeige.');
   check(isZer || (!grant && code !== '24'),'Die Rückmeldung enthält für diesen Antrag unzulässige Angaben zur Zahnersatzbewilligung.');
   const limited = ['22','23','26'].includes(code);
   const ended = data.Endedatum || '';
@@ -158,7 +164,7 @@ function answer(node,metadata) {
   check(decided <= metadata.date,'Das Datum der Entscheidung liegt nach dem Erstellungsdatum der Testdatei.');
   check(decision !== '2' || code === '10','Die Meldung fehlender Versicherung passt nicht zum Verarbeitungskennzeichen.');
   check(code !== '24' || decision === '1','Eine Änderung der Genehmigung benötigt das Antwortkennzeichen „genehmigt“.');
-  check(!(ended && grant) && (!ended || limited),'Endedatum und Bewilligungsdaten passen nicht zum Verarbeitungskennzeichen.');
+  check(!(ended && grant) && (!ended || limited || code === '11'),'Endedatum und Bewilligungsdaten passen nicht zum Verarbeitungskennzeichen.');
   check(!grant || (['10','24'].includes(code) && decision === '1'),'Bewilligungsdaten passen nicht zur Testentscheidung.');
   if (code === '10' && decision === '0') check(details,'Für die Ablehnung fehlt die Begründung.');
   if (details) check(new Set(details.Begruendung).size === details.Begruendung.length,'Ein Begründungsschlüssel darf nur einmal übermittelt werden.');
@@ -176,7 +182,7 @@ function answer(node,metadata) {
   return {
     orderNumber:data.Antragsnummer_Mitteilungsnummer,code,decision,decided,ended,subsidy,
     reasons:details?.Begruendung || [], explanation:details?.Erlaeuterung || '',
-    outcome:limited ? 'Genehmigung beendet' : code === '24' ? 'Genehmigung geändert' : decision === '2' ? 'Fehlende Versicherung' : decision === '1' ? 'Genehmigt' : 'Abgelehnt',
+    outcome:limited ? 'Genehmigung beendet' : code === '11' ? 'Ende des Leistungsanspruchs' : code === '24' ? 'Genehmigung geändert' : decision === '2' ? 'Fehlende Versicherung' : decision === '1' ? 'Genehmigt' : 'Abgelehnt',
   };
 }
 
@@ -220,7 +226,7 @@ export function readEbzTestReply(bytes) {
 export function readEbzTestExportHeader(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);
-  check(['ZER','PAR','UPT','KGL','MIT'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
+  check(['ZER','PAR','UPT','KGL','KBR','MIT'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
   if (header.type === 'MIT') {
     const notice = root.children[0];
     identity(notice,'Mitteilung',rootNamespace);

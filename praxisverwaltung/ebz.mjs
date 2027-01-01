@@ -30,6 +30,7 @@ function value(input,label,length,required = true) {
   check(!/[^\u0020-\uD7FF\uE000-\uFFFD]/u.test(clean),label + ' enthält Zeichen außerhalb des EBZ-Textformats.');
   return clean;
 }
+export { tag as ebzTag,block as ebzBlock,formatDate as ebzDate,value as ebzValue };
 function code(input,label,pattern,length,required = true) {
   const clean = value(input,label,length,required);
   check(!clean || pattern.test(clean),label + ' ist ungültig.');
@@ -180,7 +181,7 @@ function applicationParties({patient,practice,input, billing}) {
   return {insured,provider};
 }
 
-function buildTestApplication({type,issued,patient,practice,input,parties,now = new Date(),render}) {
+export function buildTestApplication({type,issued,patient,practice,input,parties,now = new Date(),render}) {
   const fields = Object.fromEntries(berlinClock.formatToParts(now).map(({type,value}) => [type,value]));
   const today = [fields.year,fields.month,fields.day].join('-');
   const submissionDate = day(input.submissionDate || today,'Erstellungsdatum');
@@ -191,7 +192,7 @@ function buildTestApplication({type,issued,patient,practice,input,parties,now = 
   const payerId = code(parties?.payerId || input.payerId,'Haupt-IK der Krankenkasse',newSchema ? /^(?:10|95)\d{7}$/ : /^10\d{7}$/,9);
   const billing = code(parties?.provider.Abrechnungsnummer || input.billingNumber,'Abrechnungsnummer',/^(?:0\d{8}|(?:21|26)\d{7})$/,9);
   const {insured,provider} = parties || applicationParties({patient,practice,input,billing});
-  const area = {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE'}[type];
+  const area = {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG'}[type];
   const orderNumber = billing + formatDate(issued).slice(2,6) + area + randomBytes(8).toString('hex').slice(0,15);
   const stamp = [fields.hour,fields.minute,fields.second].join(':');
   const namespaces = type === 'PAR' ? {
@@ -199,7 +200,7 @@ function buildTestApplication({type,issued,patient,practice,input,parties,now = 
     'xmlns:para':ns + 'PARA/' + (newSchema ? '2.0' : '1.1'),
   } : type === 'UPT' ? {
     'xmlns:upt':ns + 'UPT/2.0','xmlns:upta':ns + 'UPTA/' + (newSchema ? '2.0' : '1.0'),
-  } : type === 'MIT' ? {'xmlns:mit':ns + 'MIT/3.0'} : {'xmlns:zer':ns + 'ZER/2.0'};
+  } : type === 'MIT' ? {'xmlns:mit':ns + 'MIT/3.0'} : type === 'KGL' ? {'xmlns:kgl':ns + 'KGL/2.0'} : {'xmlns:zer':ns + 'ZER/2.0'};
   const header = {
     'xmlns:dat':rootNamespace,'xmlns:bas':ns + 'basis/' + baseVersion,
     ...(type === 'MIT' ? {} : {'xmlns:ant':ns + 'ANT/2.0'}),...namespaces,

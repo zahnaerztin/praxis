@@ -12,7 +12,7 @@ export function ebzMessageId(value) {
 const rootNamespace = 'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0';
 const xmlns = 'http://www.w3.org/2000/xmlns/';
 const xsi = 'http://www.w3.org/2001/XMLSchema-instance';
-const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP)[A-Za-z0-9]{15}$/;
+const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP|KG)[A-Za-z0-9]{15}$/;
 const amountPattern = /^(?:0|[1-9]\d{0,4}),\d{2}$/;
 const reasons = ['01','02','03','04','05','06','07','10','11','12','13','14','15'];
 const failureCodes = [
@@ -126,7 +126,7 @@ function answer(node,metadata) {
   const processing = ['10','22','23','24','26'];
   const data = fields(node,namespace,[
     scalar('Verarbeitungskennzeichen',v => one(v,processing,'Verarbeitungskennzeichen des Antrags')),
-    scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antragsnummer für PAR, UPT oder Zahnersatz')),
+    scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antragsnummer für PAR, UPT, KGL oder Zahnersatz')),
     scalar('Antwortkennzeichen',v => one(v,['0','1','2'],'Antwortkennzeichen')),
     ['Begruendungen',0,1,group => fields(group,namespace,[
       ['Begruendung',1,5,item => one(elementText(item),reasons,'Begründungsschlüssel')],
@@ -220,7 +220,7 @@ export function readEbzTestReply(bytes) {
 export function readEbzTestExportHeader(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);
-  check(['ZER','PAR','UPT','MIT'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
+  check(['ZER','PAR','UPT','KGL','MIT'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
   if (header.type === 'MIT') {
     const notice = root.children[0];
     identity(notice,'Mitteilung',rootNamespace);

@@ -13,6 +13,7 @@ import {
 } from './domain.mjs';
 import { buildEbzTestHkp,buildEbzTestHkpExtension,buildEbzTestPar,buildEbzTestUpt,hkpFirstIssueDate,prepareHkp } from './ebz.mjs';
 import { hkpEbzContent } from './hkp-ebz-compare.mjs';
+import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
 import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
@@ -7394,6 +7395,49 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       VALUES (?,?,?,?,?,?,?,?,?,?)`,id,source.id,source.version,account.id,now(),artifact.orderNumber,artifact.schema,artifact.submissionDate,artifact.filename,artifact.xml);
     return id;
   }
+  function kglTestCase(account,id) {
+    const source = gkvRecord(account,id,'gkvcase');
+    check(source.data.department === 'KB','Wählen Sie für einen KGL-Testantrag einen Kassenfall im Bereich Kieferbruch und Kiefergelenk.',422);
+    return source;
+  }
+  route('GET', /^\/api\/ebz\/kgl\/([0-9a-f-]+)$/, clinicalRoles, ({account,match}) => {
+    const source = kglTestCase(account,match[1]);
+    audit(account.id,'ebz.kgl.list',source.id);
+    return all(ebzSummary + " WHERE e.plan=? AND substr(e.order_number,14,2)='KG' ORDER BY e.plan_version DESC,e.rowid DESC",source.id)
+      .map(row => ({...row,response:latestTestAnswer(row.id),
+        technical_errors:get("SELECT count(*) AS total FROM ebz_test_replies WHERE export=? AND kind='FEH'",row.id).total}));
+  });
+  function kglTestContent(xml) {
+    return xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')
+      .replace(/<kgl:Antragsnummer>[^<]+<\/kgl:Antragsnummer>/,'');
+  }
+  function kglExternalOnCase(caseId,excludedId = '') {
+    return get(`SELECT e.id FROM ebz_exports e
+      WHERE e.plan=? AND e.id<>? AND substr(e.order_number,14,2)='KG'
+        AND (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id AND d.revoked_at IS NULL)
+          OR EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id)) LIMIT 1`,caseId,excludedId);
+  }
+  route('POST', /^\/api\/ebz\/kgl\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    return transaction(db,() => {
+      const source = kglTestCase(account,match[1]);
+      check(source.version === input.version,'Der Kassenfall wurde zwischenzeitlich geändert. Öffnen Sie ihn erneut.',409);
+      check(!source.data.ik || source.data.ik === input.payerId,'Das Haupt-IK stimmt nicht mit dem Kassenfall überein.',422);
+      const patient = readPatient(source.patient);
+      const details = {...patient.details,payer:source.data.payer || patient.details.payer,member:source.data.member || patient.details.member};
+      const artifact = buildEbzTestKgl({source,patient:{...patient,details},practice:profile(),input});
+      const exports = all(`SELECT e.id,e.plan_version,e.order_number,e.schema_version,e.xml
+        FROM ebz_exports e WHERE e.plan=? AND substr(e.order_number,14,2)='KG' ORDER BY e.rowid DESC`,source.id);
+      const content = kglTestContent(artifact.xml);
+      const same = exports.find(entry => entry.plan_version === source.version && kglTestContent(entry.xml) === content);
+      if (same) return {id:same.id,orderNumber:same.order_number,schema:same.schema_version,existing:true};
+      check(!kglExternalOnCase(source.id),
+        'Für diesen Fall ist bereits eine Testübergabe oder Rückmeldung dokumentiert. Eine Änderung benötigt einen verknüpften KGL-Änderungsantrag.',409);
+      const id = saveEbzArtifact(source,account,artifact);
+      audit(account.id,'ebz.kgl.create',id);
+      return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
+    });
+  });
   function therapyGroupItems(id) {
     return all(`SELECT m.export AS id,m.plan,m.plan_version AS version,m.number,e.order_number AS orderNumber,
       e.schema_version AS schema FROM ebz_hkp_therapy_members m JOIN ebz_exports e ON e.id=m.export
@@ -7569,6 +7613,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Diese KIM-Message-ID ist bereits mit einer anderen Testübergabe verknüpft.',409);
         return {id:existing.id,existing:true};
       }
+      check(request.area !== 'KG' || !kglExternalOnCase(request.plan,request.id),
+        'Für diesen Fall ist bereits eine andere KGL-Testdatei übergeben oder beantwortet worden.',409);
       const id = randomUUID();
       run(`INSERT INTO ebz_test_dispatches (id,export,message_id,simulated_date,reference,actor,recorded_at)
         VALUES (?,?,?,?,?,?,?)`,id,request.id,messageId,date,reference,account.id,now());

@@ -2254,11 +2254,13 @@ async function gkvCaseView(id) {
   if (!row) throw new Error('Der Abrechnungsfall wurde nicht gefunden.');
   const d = row.data;
   const statuses = d.department === 'PAR' && clinical() ? await list('parstatus',row.patient) : null;
+  const kglApplications = d.department === 'KB' && clinical() ? await api('/ebz/kgl/' + id) : null;
   return '<a class="text-link back" href="#gkv/' + d.quarter + '">‹ Kassenabrechnung</a>' +
     pageHead(d.title,row.name + ' · ' + d.department + ' · ' + quarterLabel(d.quarter),
       button('Falldaten bearbeiten','gkv-case-edit:' + id,'edit') + button('Leistung erfassen','gkv-service-new:' + id,'plus','primary') +
       button('Kostenträgervorgang anlegen','payer-new-case:' + row.patient + ':' + id,'plus') +
       (clinical() && !state.recovery ? button('Aus Behandlungseintrag erfassen','gkv-note-picker:' + id,'file') : '') +
+      (kglApplications && !state.recovery ? button('KGL-Testantrag erstellen','ebz-kgl:' + id,'file') : '') +
       (statuses ? button('UPT-Genehmigung erfassen','upt-approval-case:' + row.patient + ':' + id,'file') : '') +
       (statuses?.some(status => status.data.type === 'Erstbefund') ?
         button('UPT-Verlauf öffnen','upt-course-picker:' + row.patient,'clock') : '') +
@@ -2270,6 +2272,7 @@ async function gkvCaseView(id) {
       ['Versichert ab',d.coverageFrom ? displayDate(d.coverageFrom) : ''],['Versichert bis',d.coverageUntil ? displayDate(d.coverageUntil) : ''],
     ]) + (d.body ? '<p class="panel-copy long-text">' + esc(d.body) + '</p>' : '') + '<p class="panel-copy">' +
       link('Patientenakte öffnen','patient/' + row.patient,'people') + '</p>',button('Fallfassungen ansehen','history:' + id,'clock')) +
+    (kglApplications ? ebzApplications(kglApplications,record.version,'Fallfassung','KGL-Testanträge') : '') +
     eebReceivedPanel(row,eebReceived) + eebTestPanel(row,eebTests) +
     panel('Erfasste Leistungen',table(['Leistung','Datum / Sitzung','Zähne','Anzahl','Punkte','Interner Status',''],row.services.map(service => {
       const s = service.data;
@@ -3077,7 +3080,7 @@ async function payers(filter = '') {
     panel('Kostenträgervorgänge',caseList) +
     (clinical() ? panel('EBZ-Testvorgänge',table(['Antrag','Testperson','Antragsnummer','Logische Version','Testdatum','Testübergaben','Rückmeldungen'],ebz.map(row => [
       '<a class="text-link" href="#ebz/' + row.id + '">' + esc(row.title) + '</a><small>' +
-        (row.hkp_extension ? 'HKP-Verlängerung · Planfassung ' : ({UP:'UPT · Befundfassung ',PA:'PAR · Befundfassung ',ZE:'Zahnersatz · Planfassung '}[row.area])) +
+      (row.hkp_extension ? 'HKP-Verlängerung · Planfassung ' : ({UP:'UPT · Befundfassung ',PA:'PAR · Befundfassung ',ZE:'Zahnersatz · Planfassung ',KG:'Kiefergelenkserkrankungen · Fallfassung '}[row.area])) +
         esc(row.plan_version) + '</small>',esc(row.patient),
       esc(row.order_number),esc(row.schema_version),esc(displayDate(row.simulated_date)),esc(row.dispatch_count),esc(row.reply_count),
     ]),'EBZ-Testdateien lassen sich aus dem HKP, dem PAR-Erstbefund oder einer UPT-Erhebung erstellen.'),state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus')) : '') +
@@ -3174,6 +3177,7 @@ function ebzDeliveryPanel(id,dispatches,reports) {
 async function ebzDetail(id) {
   const {entry,replies,dispatches,deliveryReports,origin,hkpExtension,hkpExtensions,canExtendHkp,amendment} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
+  const kgl = entry.source_kind === 'gkvcase';
   const correction = hkpExtension?.notice === hkpExtensions.at(-1)?.notice && hkpExtension;
   const extensionAction = canExtendHkp && !state.recovery && (!hkpExtensions.length || correction) ?
     button(correction ? 'Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
@@ -3188,15 +3192,16 @@ async function ebzDetail(id) {
         .map(([label,count]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(count) + '</dd></div>').join('') +
       '</dl><p>Die Angaben beschreiben den Testverlauf. Details und Originaldateien stehen in den jeweiligen Abschnitten.</p></section>' +
     panel(hkpExtension ? 'Testmitteilung MIT 7' : 'Testantrag',detailList([
-      [hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
+      [hkpExtension ? 'Mitteilungsnummer' : 'Antragsnummer',entry.order_number],[kgl ? 'Fallfassung' : par ? 'Befundfassung' : 'Planfassung',entry.plan_version],
       ['Logische Version',entry.schema_version],['Testdatum',displayDate(entry.simulated_date)],
       ...(amendment ? [['Änderung zu Antragsnummer',amendment.original_order_number],
         ['Fassung des vorherigen Plans',amendment.original_version],['Interner Änderungsgrund',amendment.reason]] : []),
       ...(hkpExtension ? [['Ausstellungsdatum der Mitteilung',displayDate(hkpExtension.issued)],
         ['Ursprüngliche Antragsnummer',hkpExtension.original_order_number],
         ...(hkpExtension.previous_notice ? [['Berichtigte Mitteilungsnummer',hkpExtension.previous_notice_number]] : [])] : []),
-    ]) + '<div class="panel-copy actions">' + button('Exportierte Fassung ansehen','ebz-plan:' + entry.id,'file') +
-      link(par ? 'Aktuellen Parodontalstatus öffnen' : 'Aktuellen HKP öffnen','record/' + entry.plan) +
+    ]) + '<div class="panel-copy actions">' + button(kgl ? 'Fallfassung bei Erstellung ansehen' : 'Exportierte Fassung ansehen','ebz-plan:' + entry.id,'file') +
+      link(kgl ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : 'Aktuellen HKP öffnen',
+        (kgl ? 'gkvcase/' : 'record/') + entry.plan) +
       (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
         (hkpExtension.previous_notice ? link('Berichtigte Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
@@ -6352,6 +6357,120 @@ async function hkpAction(id,action) {
   const confirmation = dialog.querySelector('[name="confirmed"]');
   if (confirmation) confirmation.required = true;
 }
+async function ebzKglForm(id) {
+  const row = await api('/records/' + id);
+  if (row.kind !== 'gkvcase' || row.data.department !== 'KB') throw new Error('Wählen Sie einen KB-Kassenfall für den KGL-Testantrag.');
+  const [person,practice] = await Promise.all([api('/patients/' + row.patient),api('/profile')]);
+  const details = person.details;
+  const splitCity = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
+  const [patientPostal,patientCity] = splitCity(details.city);
+  const [practicePostal,practiceCity] = splitCity(practice.city);
+  const street = String(details.street || '').match(/^(.*)\s+(\d\S*)$/);
+  const sub = (label,content) => '<section class="plan-part"><h3>' + esc(label) + '</h3>' + grid(content) + '</section>';
+  const serviceRow = () => '<fieldset class="line-item" data-kgl-service><legend>Geplante Leistung</legend>' + grid(
+    select('number','BEMA-Gebührennummer',[['','Bitte auswählen'],'2','7b','K1','K2','K3','K4','K6','K7','K8','K9']) +
+    input('count','Anzahl','1','number',true) + '<div class="wide" data-kgl-spaces>' +
+      input('interdentalSpaces','Interdentalräume bei K4, z. B. 11-12, 12-13') + '</div>') +
+    '<button type="button" class="btn" data-kgl-remove>Leistung entfernen</button></fieldset>';
+  modal('EBZ-Testantrag für Kiefergelenkserkrankungen',
+    '<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten.</p>' +
+    '<p>Ob eine Genehmigung erforderlich ist, hängt vom jeweiligen Kostenträger und der Behandlung ab. Prüfen Sie die geltenden Berliner Vorgaben für den Einzelfall.</p>' +
+    '<p>' + esc(row.data.title) + ' · Fallfassung ' + esc(row.version) + '</p>' +
+    '<p>Nach einer dokumentierten Testübergabe oder Rückmeldung benötigt eine Änderung einen eigenen Ablauf. Gleiche Eingaben öffnen die bereits erstellte Testdatei.</p>' +
+    grid(input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true) +
+      input('issueDate','Ausstellungsdatum des KGL-Testantrags',state.today,'date',true)) +
+    sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse',row.data.ik || '','text',true) +
+      input('replacementNumber','Ersatznummer, falls keine KVNR vorliegt') +
+      select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
+      select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') +
+      input('patientStreet','Straße',street?.[1] || details.street,'text',true) + input('patientHouse','Hausnummer',street?.[2]) +
+      input('patientPostal','Postleitzahl',patientPostal,'text',true) + input('patientCity','Ort',patientCity,'text',true) +
+      input('country','Ländercode DEÜV','D','text',true) + input('cardDate','Karteneinlesedatum','','date')) +
+    sub('Behandelnde Praxis',input('billingNumber','Fiktive Abrechnungsnummer','','text',true) +
+      input('dentistNumber','Fiktive Zahnarztnummer','','text',true) + input('dentistName','Name',state.account.name,'text',true) +
+      input('practicePhone','Telefon','','tel') + input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) +
+      input('practiceCity','Praxisort',practiceCity,'text',true)) +
+    sub('Behandlungsangaben',area('history','Anamnese, Befund und Diagnose','') + area('treatment','Geplante Behandlung','')) +
+    '<section class="plan-part"><h3>Geplante Leistungen</h3><p>Erfassen Sie jede Gebührennummer einmal mit ihrer Gesamtanzahl. Bei K4 können Sie bis zu 30 benachbarte Interdentalräume durch Kommas getrennt eingeben. Ihre Anzahl muss dann der Leistungsanzahl entsprechen.</p>' +
+      '<div data-kgl-services>' + serviceRow() + '</div><button type="button" class="btn" data-kgl-add>Leistung hinzufügen</button></section>' +
+    '<section class="plan-part"><h3>Stationäre Behandlung</h3>' + boolField('hospitalEnabled','Stationäre Behandlung im Testfall angeben.') +
+      '<div data-kgl-hospital>' + grid(input('hospitalStart','Beginn','','date',true) + input('hospitalEnd','Ende','','date') +
+        input('hospitalName','Einrichtung') + input('hospitalStreet','Straße') + input('hospitalHouse','Hausnummer') +
+        input('hospitalPostal','Postleitzahl') + input('hospitalCity','Ort')) + '</div></section>' +
+    boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
+    'Testdatei erstellen',async form => {
+      const values = serialize(form);
+      const services = [...form.querySelectorAll('[data-kgl-service]')].map(section => ({
+        number:section.querySelector('[name="number"]').value.trim(),
+        count:section.querySelector('[name="count"]').value,
+        interdentalSpaces:section.querySelector('[name="interdentalSpaces"]').disabled ? [] :
+          section.querySelector('[name="interdentalSpaces"]').value.split(',').map(value => value.trim()).filter(Boolean),
+      }));
+      if (new Set(services.map(service => service.number)).size !== services.length) {
+        throw new Error('Erfassen Sie jede BEMA-Gebührennummer nur einmal mit ihrer Gesamtanzahl.');
+      }
+      if (services.some(service => service.number.toUpperCase() !== 'K4' && service.interdentalSpaces.length)) {
+        throw new Error('Interdentalräume können nur für die Leistung K4 angegeben werden.');
+      }
+      if (services.some(service => service.interdentalSpaces.length > 30)) {
+        throw new Error('Für K4 können höchstens 30 Interdentalräume angegeben werden.');
+      }
+      if (services.some(service => service.interdentalSpaces.length && service.interdentalSpaces.length !== Number(service.count))) {
+        throw new Error('Die Anzahl der angegebenen Interdentalräume muss der Anzahl für K4 entsprechen.');
+      }
+      const hospital = form.elements.hospitalEnabled.checked ? {
+        start:values.hospitalStart,end:values.hospitalEnd,name:values.hospitalName,street:values.hospitalStreet,
+        house:values.hospitalHouse,postal:values.hospitalPostal,city:values.hospitalCity,
+      } : undefined;
+      const saved = await api('/ebz/kgl/' + id,'POST',{...values,version:row.version,services,hospital,
+        synthetic:form.elements.synthetic.checked,patientAgreement:form.elements.patientAgreement.checked});
+      success(saved.existing ? 'Diese KGL-Testdatei ist bereits vorhanden.' : 'KGL-Testdatei erstellt.');
+      return () => go('ebz/' + saved.id);
+    });
+  const form = dialog.querySelector('form');
+  const serviceList = form.querySelector('[data-kgl-services]');
+  const add = form.querySelector('[data-kgl-add]');
+  const hospitalFields = form.querySelector('[data-kgl-hospital]');
+  form.elements.synthetic.required = form.elements.patientAgreement.required = true;
+  form.elements.history.maxLength = form.elements.treatment.maxLength = 600;
+  const syncServices = () => {
+    const rows = [...serviceList.querySelectorAll('[data-kgl-service]')];
+    add.disabled = rows.length >= 19;
+    for (const section of rows) {
+      section.querySelector('[data-kgl-remove]').disabled = rows.length === 1;
+      setFormGroup(section.querySelector('[data-kgl-spaces]'),section.querySelector('[name="number"]').value === 'K4');
+      const count = section.querySelector('[name="count"]');
+      count.min = '1';
+      count.max = '99';
+      count.step = '1';
+    }
+  };
+  add.addEventListener('click',() => {
+    serviceList.insertAdjacentHTML('beforeend',serviceRow());
+    syncServices();
+    serviceList.lastElementChild.querySelector('[name="number"]').focus();
+  });
+  serviceList.addEventListener('click',event => {
+    const remove = event.target.closest('[data-kgl-remove]');
+    if (!remove || serviceList.querySelectorAll('[data-kgl-service]').length <= 1) return;
+    remove.closest('[data-kgl-service]').remove();
+    syncServices();
+    add.focus();
+  });
+  serviceList.addEventListener('change',event => {
+    if (event.target.name === 'number') syncServices();
+  });
+  const syncHospital = () => {
+    setFormGroup(hospitalFields,form.elements.hospitalEnabled.checked);
+    const hasHospitalAddress = ['hospitalName','hospitalStreet','hospitalHouse','hospitalPostal','hospitalCity']
+      .some(name => form.elements[name].value.trim());
+    form.elements.hospitalName.required = form.elements.hospitalCity.required = hasHospitalAddress;
+  };
+  form.elements.hospitalEnabled.addEventListener('change',syncHospital);
+  hospitalFields.addEventListener('input',syncHospital);
+  setFormGroup(hospitalFields,false);
+  syncServices();
+}
 async function ebzForm(id,therapyGroup = false) {
   const row = await api('/records/' + id);
   const par = row.kind === 'parstatus';
@@ -8698,6 +8817,7 @@ async function runAction(action, target) {
       break;
     }
     case 'ebz': await ebzForm(a); break;
+    case 'ebz-kgl': await ebzKglForm(a); break;
     case 'ebz-therapy-steps': await ebzForm(a,true); break;
     case 'qm-review': await qmReviewForm(a); break;
     case 'gkv-case-new': await gkvCaseForm(null,a,b,c); break;

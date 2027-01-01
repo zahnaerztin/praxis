@@ -1758,6 +1758,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     attachment:{table:'attachments',type:'pdf',hasDigest:false,crossCheck:false},
     scan:{table:'scan_assets',type:'stl',hasDigest:true,crossCheck:true},
     radiograph:{table:'dicom_assets',type:'dcm',hasDigest:true,crossCheck:true},
+    patientinfo:{table:'patientinfo_handouts',type:'pdf',hasDigest:true,versioned:true},
+    plan:{table:'kva_documents',type:'pdf',hasDigest:true,versioned:true},
+    letter:{table:'correspondence_documents',type:'pdf',hasDigest:true,versioned:true},
   };
   function caseCopyFiles(request,version) {
     return all('SELECT * FROM case_copy_files WHERE request=? AND event=? ORDER BY position',request,version);

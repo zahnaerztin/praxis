@@ -91,8 +91,10 @@ export function readEebBundle(bytes) {
   const leapSecond = timestamp[2] === '60';
   const stamp = Date.parse(leapSecond ? rawTimestamp.replace(/:60(?=\.|Z|[+-])/,':59') : rawTimestamp) + (leapSecond ? 1000 : 0);
   check(Number.isFinite(stamp),'Das eEB-Bundle enthält keinen eindeutigen Erstellungszeitpunkt.');
-  const created = new Date(stamp).toISOString();
-  check(/^\d{4}-/.test(created) && /^\d{4}-\d{2}-\d{2}$/.test(berlinCalendar.format(new Date(stamp))),
+  const creationTime = new Date(stamp);
+  const created = creationTime.toISOString();
+  const creationDate = berlinCalendar.format(creationTime);
+  check(/^\d{4}-/.test(created) && /^\d{4}-\d{2}-\d{2}$/.test(creationDate),
     'Das Erstellungsdatum der eEB liegt außerhalb des unterstützten Kalenderbereichs.');
   const resources = all(root,'entry').map(entry => {
     const container = one(entry,'resource');
@@ -143,6 +145,8 @@ export function readEebBundle(bytes) {
   check(!member || /^[A-Z]\d{9}$/.test(member),'Die Krankenversichertennummer hat ein ungültiges Format.');
   const clearingDate = extension(header,'KVNRinClearing','valueDate');
   const clearing = clearingDate ? day(clearingDate.value,'Datum der KVNR-Klärung') : '';
+  check(!clearing || clearing === creationDate,
+    'Das Datum der KVNR-Klärung stimmt nicht mit dem Berliner Erstellungsdatum der eEB überein.');
   check(!clearing || identifiers.length === 0,'Die eEB-Bescheinigung enthält trotz dokumentierter KVNR-Klärung einen Patientenidentifikator.');
   const insurer = all(coverage.resource,'payor').map(payor => {
     const identifier = one(payor,'identifier');

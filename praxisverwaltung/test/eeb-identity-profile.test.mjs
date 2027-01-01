@@ -13,6 +13,16 @@ test('a clearing notice excludes every patient identifier',() => {
   assert.throws(() => parse(clearing.replace('<name>',otherIdentifier + '<name>')),/KVNR-Klärung/);
 });
 
+test('the KVNR clearing check date matches the Berlin creation date',() => {
+  const xml = eebFixture({member:'',clearing:'2026-04-01'});
+  assert.throws(() => parse(xml.replace('<valueDate value="2026-04-01"/>',
+    '<valueDate value="2030-01-01"/>')),/Datum der KVNR-Klärung/);
+  const afterBerlinMidnight = xml.replace('2026-04-01T09:00:00+02:00','2026-03-31T22:30:00Z');
+  assert.equal(parse(afterBerlinMidnight).clearing,'2026-04-01');
+  assert.throws(() => parse(afterBerlinMidnight.replace('<valueDate value="2026-04-01"/>',
+    '<valueDate value="2026-03-31"/>')),/Datum der KVNR-Klärung/);
+});
+
 test('an explicitly present version must carry its version code',() => {
   const modern = eebFixture();
   assert.equal(parse(modern).version,'2.0');

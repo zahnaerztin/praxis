@@ -1103,6 +1103,43 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(zeReport.expectedArchive.prosthetic,3);
   assert.equal(zeReport.archive.totals.prosthetic,3);
   assert.equal(zeReport.archive.batches.find(item => item.id === zeBatch.id).counts.prosthetic,2);
+  const zeSearchPath = `patients/${patient}/sws-prosthetic`;
+  const zeSearch = (await request(zeSearchPath,{cookie:clinical})).result;
+  assert.deepEqual([zeSearch.total,zeSearch.page,zeSearch.pages],[3,1,1]);
+  const changedRecorded = zeSearch.plans.find(item => item.id === changedZeBatch.id).recorded;
+  const initialRecorded = zeSearch.plans.find(item => item.id === zeBatch.id).recorded;
+  assert.ok(changedRecorded >= initialRecorded);
+  if (changedRecorded > initialRecorded) assert.equal(zeSearch.plans[0].id,changedZeBatch.id);
+  assert.equal(zeSearch.plans.filter(item => item.id === zeBatch.id).length,2);
+  for (const item of zeSearch.plans) {
+    assert.equal(item.planReference,'ZE-1');
+    assert.equal(item.status,'8');
+    assert.equal(item.invoiceNumber,'R-101');
+    assert.equal(item.exportDate,'2024-01-01');
+    assert.ok(Number.isFinite(Date.parse(item.recorded)));
+  }
+  assert.equal((await request(zeSearchPath + '?plan=%20ZE-1%20&invoice=%20R-101%20',{cookie:clinical})).result.total,3);
+  assert.equal((await request(zeSearchPath + '?plan=ze-1',{cookie:clinical})).result.total,0);
+  assert.equal((await request(zeSearchPath + '?invoice=r-101',{cookie:clinical})).result.total,0);
+  assert.equal((await request(zeSearchPath + '?plan=ZE-1&invoice=unbekannt',{cookie:clinical})).result.total,0);
+  assert.equal((await request(`patients/${otherPatient}/sws-prosthetic`,{cookie:clinical})).result.total,0);
+  for (const cookie of [office,portal]) await request(zeSearchPath,{cookie,status:403});
+  await request(zeSearchPath + '?page=0',{cookie:clinical,status:400});
+  await request(zeSearchPath + '?plan=' + 'x'.repeat(1025),{cookie:clinical,status:400});
+  await request(zeSearchPath + '?invoice=' + 'x'.repeat(1025),{cookie:clinical,status:400});
+  const manyZeGroups = Array.from({length:48},(_,index) => [
+    'Z000 1',`Z001 ZE-P${index+1}^1^141240`,`Z100 PAG-${index+1}^plan-${index+1}.xml^1`,
+  ]).flat();
+  const manyZeFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',...manyZeGroups]);
+  const manyZePreview = (await preview(manyZeFile)).result;
+  assert.equal(manyZePreview.prostheticCount,48);
+  await request(base,{cookie:admin,body:{draft:manyZePreview.id,token:manyZePreview.token,confirmed:true}});
+  const zeFirstPage = (await request(zeSearchPath + '?page=1',{cookie:clinical})).result;
+  const zeSecondPage = (await request(zeSearchPath + '?page=2',{cookie:clinical})).result;
+  assert.deepEqual([zeFirstPage.total,zeFirstPage.pages,zeFirstPage.plans.length],[51,2,50]);
+  assert.equal(zeSecondPage.plans.length,1);
+  assert.equal(new Set([...zeFirstPage.plans,...zeSecondPage.plans].map(item => item.id + ':' + item.line)).size,51);
+  assert.equal((await request(zeSearchPath + '?plan=ZE-1&invoice=R-101',{cookie:clinical})).result.total,3);
   const zeBackupPath = join(directory,'ze-backup.sqlite');
   await saveBackup(database,zeBackupPath);
   const alteredZe = new DatabaseSync(zeBackupPath);

@@ -3102,6 +3102,30 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'sws.par.read',patient.id);
     return {events,total,page,pages};
   });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-prosthetic$/, clinicalRoles, ({account,match,url}) => {
+    const patient = readPatient(match[1]);
+    const plan = (url.searchParams.get('plan') ?? '').trim();
+    const invoice = (url.searchParams.get('invoice') ?? '').trim();
+    check(plan.length <= 1024 && invoice.length <= 1024,'Eine Angabe für die Zahnersatzplansuche ist zu lang.');
+    const page = Number(url.searchParams.get('page') ?? 1);
+    const from = ` FROM current_records c, json_each(c.data,'$.events') e
+      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType')='Z001'
+      AND (?='' OR json_extract(e.value,'$.planReference')=?)
+      AND (?='' OR json_extract(e.value,'$.fields[3]')=?)`;
+    const filters = [patient.id,plan,plan,invoice,invoice];
+    const {total} = get('SELECT count(*) AS total' + from,...filters);
+    const pageSize = 50;
+    const pages = Math.max(1,Math.ceil(total/pageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    const plans = all(`SELECT c.id,json_extract(e.value,'$.line') AS line,
+      json_extract(e.value,'$.planReference') AS planReference,
+      coalesce(json_extract(e.value,'$.fields[1]'),'') AS status,
+      coalesce(json_extract(e.value,'$.fields[3]'),'') AS invoiceNumber,
+      c.timestamp AS recorded,coalesce(json_extract(c.data,'$.exportDate'),'') AS exportDate` + from +
+      ' ORDER BY c.timestamp DESC,c.id DESC,line LIMIT ? OFFSET ?',...filters,pageSize,(page-1)*pageSize);
+    audit(account.id,'sws.prosthetic.read',patient.id);
+    return {plans,total,page,pages};
+  });
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-invoices$/, clinicalRoles, ({account,match,url}) => {
     const patient = readPatient(match[1]);
     const page = Number(url.searchParams.get('page') ?? 1);

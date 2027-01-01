@@ -4119,6 +4119,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(kind !== 'calendarblock','Verwenden Sie die Erfassung im Terminkalender.',409);
     check(!['reprocessing','instrumentuse'].includes(kind),'Verwenden Sie das Chargenbuch und den Behandlungseintrag.',409);
     check(kind !== 'tooth' || input.toothStatus === undefined,'Erfassen Sie strukturierte Befunde im Zahnschema.',409);
+    check(kind !== 'qm' || input.status !== 'Archiviert','Ein neuer QM-Eintrag kann nicht archiviert angelegt werden.',409);
     const thread = kind === 'message' && input.thread ? messageRoot(account,field(input.thread,'Nachrichtenverlauf',36,true)) : null;
     if (thread && input.patient) check(thread.patient === input.patient,'Der Nachrichtenverlauf gehört zu einer anderen Akte.',404);
     const patient = kind === 'qm' ? null : thread?.patient || readPatient(account.patient || field(input.patient,'Patientenakte',36,true)).id;
@@ -4184,6 +4185,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return transaction(db, () => {
       const previous = recordAccess(account,match[1]);
       check(previous.kind !== 'swshistory','Der übernommene SWS-Verlauf ist als Original festgeschrieben.',409);
+      check(previous.kind !== 'qm' || !qmDocumentCategories.includes(previous.data.category) || input.status !== 'Archiviert',
+        'Archivieren Sie das QM-Dokument über die Archivierungsaktion.',409);
       check(previous.kind !== 'patientinfo' || !previous.data.hkpSource,
         'Berichtigen Sie diese Besprechungsunterlage am zugehörigen Heil- und Kostenplan.',409);
       check(previous.kind !== 'laborder','Verwenden Sie die Bearbeitung bei den Laboraufträgen.',409);
@@ -4321,7 +4324,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         if (data.goal?.assessed) validateRecordedTime(data.goal.assessed);
         if (data.goal && data.status === 'Archiviert')
           check(previous.data.status === 'Erledigt','Ein Qualitätsziel kann erst nach dokumentierter Bewertung archiviert werden.',409);
-        if (previous.data.sourceReview) data.sourceReview = previous.data.sourceReview;
+        if (previous.data.sourceReview) {
+          const review = get('SELECT review_date,action FROM qm_reviews WHERE id=?',previous.data.sourceReview);
+          check(review && review.action === previous.id,'Die zugeordnete QM-Prüfung ist nicht verfügbar.',409);
+          if (data.category === 'Maßnahme') check(data.date && data.date >= review.review_date,
+            'Die Fälligkeit der Maßnahme liegt vor der zugehörigen Prüfung oder fehlt.');
+          data.sourceReview = previous.data.sourceReview;
+        }
         if (previous.data.templateOrigin) data.templateOrigin = previous.data.templateOrigin;
       }
       if (previous.kind === 'plan' && !clinicalRoles.includes(account.role)) data.document = previous.data.document || '';
@@ -9352,7 +9361,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE h.record=? ORDER BY h.review_date DESC,h.timestamp DESC,h.id`,row.id)
       .map(({results,actionData,...history}) => ({...history,results:JSON.parse(results),actionData:actionData ? JSON.parse(actionData) : null}));
     const lastDate = reviews.find(review => review.version === released?.version)?.review_date;
-    const source = row.data.sourceReview ? get('SELECT record,version,review_date FROM qm_reviews WHERE id=?',row.data.sourceReview) : null;
+    const sourceRecord = row.data.sourceReview ? get(`SELECT h.id,h.record,h.version,h.review_date,h.results,a.name AS reviewer
+      FROM qm_reviews h JOIN accounts a ON a.id=h.actor WHERE h.id=? AND h.action=?`,row.data.sourceReview,row.id) : null;
+    const source = sourceRecord ? {...sourceRecord,results:JSON.parse(sourceRecord.results)} : null;
     audit(account.id,'qm.detail.read',row.id);
     return {row,released,releases,active,reviews,acknowledgements,source,
       checklist:active ? qmChecklist(released.data) : [],

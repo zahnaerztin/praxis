@@ -4065,11 +4065,11 @@ async function qualityRecordView(id) {
   const d = row.data;
   const controlled = qmDocumentCategories.includes(d.category);
   let actions = state.recovery || d.status === 'Archiviert' ? '' : button(active && row.version === released.version ? 'Neue Fassung bearbeiten' : 'Bearbeiten','edit:' + id,'edit');
-  if (!state.recovery && controlled && admin() && d.status === 'In Prüfung') actions += button('Fassung freigeben','qm-release:' + id,'check','primary');
-  if (!state.recovery && controlled && admin() && d.status !== 'Archiviert') actions += button('Archivieren','qm-archive:' + id,'file');
+  if (!state.recovery && controlled && admin() && d.status === 'In Prüfung') actions += button('Fassung freigeben','qm-release:' + id + ':' + row.version,'check','primary');
+  if (!state.recovery && controlled && admin() && d.status !== 'Archiviert') actions += button('Archivieren','qm-archive:' + id + ':' + row.version,'file');
   let content = '<a class="text-link back" href="#quality">‹ Qualitätsmanagement</a>' + pageHead(d.title,d.category,actions);
   if (released) {
-    const releaseActions = active && !state.recovery ? button('Prüfung protokollieren','qm-review:' + id,'plan','primary') +
+    const releaseActions = active && !state.recovery ? button('Prüfung protokollieren','qm-review:' + id + ':' + released.version,'plan','primary') +
       (acknowledged ? '' : button('Kenntnisnahme bestätigen','qm-ack:' + id + ':' + released.version,'check')) : '';
     content += panel(active ? 'Gültige Fassung ' + released.version : 'Zuletzt freigegebene Fassung ' + released.version,
       '<p class="panel-copy">Freigabe durch ' + esc(released.author) + ' am ' + esc(timestamp(released.timestamp)) + (nextDue ? ' · Nächste Prüfung am ' + esc(displayDate(nextDue)) : '') +
@@ -4077,8 +4077,18 @@ async function qualityRecordView(id) {
       qmContent(released.data),'<div class="actions">' + releaseActions + '</div>');
   }
   if (!released || row.version !== released.version) content += panel(active ? 'Arbeitsfassung ' + row.version : 'Fassung ' + row.version,
-    qmContent({...d,status:qmStatus(d,active)}) + (source ? '<p class="panel-copy"><a class="text-link" href="#record/' + source.record + '">Auslösende Prüfung vom ' +
-      esc(displayDate(source.review_date)) + ' · Fassung ' + source.version + '</a></p>' : ''));
+    qmContent({...d,status:qmStatus(d,active)}));
+  if (d.category === 'Maßnahme') {
+    const sourceContent = source ? detailList([['Prüfdatum',displayDate(source.review_date)],
+      ['Prüfende Person',source.reviewer],['Geprüfte Dokumentfassung',String(source.version)]]) +
+      table(['Prüfpunkt','Ergebnis','Anmerkung'],(source.results?.items || []).map(item =>
+        [esc(item.label),status(item.outcome),esc(item.comment)]),'Keine Prüfpunkte im Protokoll enthalten.') +
+      '<div class="panel-copy actions">' + link('QM-Dokument öffnen','record/' + source.record,'file') +
+      button('Geprüfte Fassung ansehen','history:' + source.record + ':' + source.version,'clock','quiet') + '</div>' :
+      empty(d.sourceReview ? 'Das zugeordnete Prüfprotokoll ist nicht verfügbar.' :
+        'Für diese eigenständige Maßnahme ist kein auslösendes Prüfprotokoll dokumentiert.');
+    content += panel('Auslösende QM-Prüfung',sourceContent);
+  }
   if (released) content += panel('Kenntnisnahmen der Fassung ' + released.version,table(['Teammitglied','Bestätigt am'],
     acknowledgements.map(a => [esc(a.name),esc(timestamp(a.timestamp))]),'Für diese Fassung wurde noch keine Kenntnisnahme erfasst.'));
   const previousReleases = releases.filter(item => item.version !== released?.version);
@@ -10626,9 +10636,15 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   const d = row?.data || {};
   const educationForm = kind === 'consent' || kind === 'patientinfo';
   const visitNote = kind === 'note' && (d.visitAppointment || !row && extra?.kind === 'appointment');
-  const guardedForm = educationForm || visitNote || kind === 'tooth';
+  const guardedForm = educationForm || visitNote || kind === 'tooth' || kind === 'qm';
   const fixedEducationPatient = educationForm && Boolean(patientId);
   if (guardedForm && !context.canOpen()) return;
+  let qmReviewSource;
+  if (kind === 'qm' && d.sourceReview) {
+    try { qmReviewSource = (await api('/qm/' + id)).source; }
+    catch (error) { if (context.canOpen()) throw error; return; }
+    if (!context.canOpen()) return;
+  }
   if (kind === 'payer') return payerForm(row,patientId,extra);
   if (kind === 'tooth' && (!row || d.toothStatus)) return toothExam(patientId || row?.patient,extra,row,'',context);
   if (row?.kind === 'plan' && d.type === 'MKV') return mkvForm(id);
@@ -10880,13 +10896,16 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
       }
       if (status.selectedOptions[0]?.disabled) status.value = 'Entwurf';
       const closing = ['Erledigt','Archiviert'].includes(status.value);
-      date.required = goal;
+      date.required = goal || Boolean(qmReviewSource);
       date.closest('label').firstChild.textContent = controlled ? 'Erste Prüfung' : goal ? 'Prüftermin' : 'Fälligkeit';
+      if (qmReviewSource) date.min = qmReviewSource.review_date;
       evidence.required = (goal || measure) && closing;
       actual.required = goal && (closing || Boolean(assessed.value));
       assessed.required = goal && (closing || Boolean(actual.value.trim()));
       assessed.max = state.today;
     };
+    if (qmReviewSource) form.elements.date.closest('label').insertAdjacentHTML('beforeend',
+      '<small>Prüfung vom ' + esc(displayDate(qmReviewSource.review_date)) + ' · frühester Fälligkeitstag</small>');
     sync();
     form.addEventListener('change',sync);
     form.elements.goal_actual.addEventListener('input',sync);
@@ -11255,12 +11274,21 @@ async function consentVersion(id,version) {
     historyContent(row.data) + (details ? '<h3>Dokumentierter Entscheidungsstand</h3>' +
       detailList([...consentDecisionDetails(details),['Form der Entscheidung',details.channel],['Ergänzende Dokumentation',details.note]]) : ''));
 }
-async function qmReviewForm(id) {
-  const {released,active,checklist} = await api('/qm/' + id);
-  if (!active) throw new Error('Das Dokument benötigt eine gültige freigegebene Fassung.');
+async function qmReviewForm(id,visibleVersion) {
+  const context = clinicalRecordFormContext();
+  let released,active,checklist;
+  try { ({released,active,checklist} = await api('/qm/' + id)); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
+  if (!active || released?.version !== Number(visibleVersion)) {
+    modal('QM-Fassung geändert','<p>Die zuvor angezeigte freigegebene Fassung ist nicht mehr aktuell. Aktualisieren Sie die Ansicht und prüfen Sie die gültige Fassung erneut.</p>' +
+      button('Ansicht aktualisieren','qm-refresh','clock'));
+    return;
+  }
   const ref = crypto.randomUUID();
   modal('Prüfung der Fassung ' + released.version + ' protokollieren',
-    '<p class="qm-form-intro">Prüfen Sie jeden Punkt. Bei einer Abweichung wird eine Maßnahme angelegt; begründen Sie auch nicht anwendbare Punkte.</p>' +
+    '<p><strong>' + esc(released.data.title) + '</strong> · Freigegebene Fassung ' + esc(released.version) + '</p>' +
+    '<p class="qm-form-intro">Begründen Sie Abweichungen und nicht anwendbare Punkte. Bei einer Abweichung wird eine Maßnahme angelegt.</p>' +
     input('inspectionDate','Prüfdatum',state.today,'date',true) +
     checklist.map((name,i) => '<fieldset class="line-item"><legend>' + esc(name) + '</legend>' +
       select('outcome-' + i,'Prüfergebnis',[['','Bitte auswählen'],...qmReviewOutcomes],'') + area('comment-' + i,'Anmerkung','',false) + '</fieldset>').join('') +
@@ -11268,34 +11296,58 @@ async function qmReviewForm(id) {
       grid(input('measureTitle','Maßnahme','','text',true) + input('measureResponsible','Verantwortlich',released.data.responsible,'text',true) +
         input('measureDate','Fälligkeit','','date',true) + area('measureBody','Umsetzung und Ziel','')) + '</fieldset>',
     'Prüfung speichern',async form => {
+      context.checkView();
       const v = serialize(form);
       const payload = {
         id:ref,version:released.version,date:v.inspectionDate,
         results:checklist.map((_,i) => ({outcome:v['outcome-' + i],comment:v['comment-' + i]})),
         action:{title:v.measureTitle,responsible:v.measureResponsible,date:v.measureDate,body:v.measureBody},
       };
-      const result = await api('/qm/' + id + '/review','POST',payload);
+      let result;
+      try { result = await api('/qm/' + id + '/review','POST',payload); }
+      catch (error) {
+        if (error.status === 409) error.message += ' Bitte prüfen Sie die gültige Fassung erneut. Ihre Eingaben bleiben im Dialog.';
+        throw error;
+      }
       success(result.action ? 'Prüfung und Maßnahme gespeichert.' : 'Prüfung gespeichert.');
-      await render();
+      if (context.onOriginalView(form)) return () => render();
     });
   const form = dialog.querySelector('form');
+  form.elements.inspectionDate.min = visitDate(released.timestamp);
+  form.elements.inspectionDate.max = state.today;
   const sync = () => {
     const measure = checklist.some((_,i) => form.elements['outcome-' + i].value === 'Abweichung');
     setFormGroup(form.querySelector('[data-qm-measure]'),measure);
+    form.elements.measureDate.min = form.elements.inspectionDate.value;
     checklist.forEach((_,i) => { form.elements['comment-' + i].required = ['Abweichung','Nicht anwendbar'].includes(form.elements['outcome-' + i].value); });
   };
   sync();
   form.addEventListener('change',sync);
 }
-async function qmDocumentAction(id,operation) {
-  const {row} = await api('/qm/' + id);
+async function qmDocumentAction(id,operation,visibleVersion) {
+  const context = clinicalRecordFormContext();
+  let row;
+  try { ({row} = await api('/qm/' + id)); }
+  catch (error) { if (context.canOpen()) throw error; return; }
+  if (!context.canOpen()) return;
+  if (row.version !== Number(visibleVersion)) {
+    modal('QM-Fassung geändert','<p>Die angezeigte Arbeitsfassung wurde zwischenzeitlich geändert. Aktualisieren Sie die Ansicht und prüfen Sie die neue Fassung, bevor Sie fortfahren.</p>' +
+      button('Ansicht aktualisieren','qm-refresh','clock'));
+    return;
+  }
   const release = operation === 'release';
   modal(release ? 'Dokument freigeben' : 'Dokument archivieren',
-    release ? '<p>Diese Fassung wird für das Praxisteam gültig.</p>' : area('reason','Archivierungsgrund',''),
+    '<p><strong>' + esc(row.data.title) + '</strong> · Arbeitsfassung ' + esc(row.version) + '</p>' +
+    (release ? '<p>Diese Fassung wird für das Praxisteam gültig.</p>' : area('reason','Archivierungsgrund','')),
     release ? 'Freigeben' : 'Archivieren',async form => {
-      await api('/qm/' + id + '/' + operation,'POST',{...serialize(form),version:row.version});
+      context.checkView();
+      try { await api('/qm/' + id + '/' + operation,'POST',{...serialize(form),version:row.version}); }
+      catch (error) {
+        if (error.status === 409) error.message += ' Schließen Sie den Dialog, aktualisieren Sie die Ansicht und prüfen Sie die Fassung erneut.';
+        throw error;
+      }
       success(release ? 'Fassung freigegeben.' : 'Dokument archiviert.');
-      await render();
+      if (context.onOriginalView(form)) return () => render();
     });
 }
 async function invoiceAction(id,action) {
@@ -12825,7 +12877,8 @@ async function runAction(action, target) {
     case 'ebz-therapy-steps': await ebzForm(a,true); break;
     case 'ebz-therapy-withdraw': await hkpTherapyWithdraw(a,b); break;
     case 'ebz-therapy-replace': await ebzForm(a,true,'',b); break;
-    case 'qm-review': await qmReviewForm(a); break;
+    case 'qm-review': await qmReviewForm(a,b); break;
+    case 'qm-refresh': dialog.close(); await render(); break;
     case 'gkv-case-new': await gkvCaseForm(null,a,b,c); break;
     case 'gkv-case-edit': await gkvCaseForm(a); break;
     case 'eeb-test-import': eebTestForm(a,b); break;
@@ -12884,8 +12937,8 @@ async function runAction(action, target) {
         await render();
       });
       break;
-    case 'qm-release': await qmDocumentAction(a,'release'); break;
-    case 'qm-archive': await qmDocumentAction(a,'archive'); break;
+    case 'qm-release': await qmDocumentAction(a,'release',b); break;
+    case 'qm-archive': await qmDocumentAction(a,'archive',b); break;
     case 'qm-ack':
       await api('/qm/' + a + '/acknowledge','POST',{version:Number(b)});
       success('Kenntnisnahme erfasst.');

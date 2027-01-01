@@ -6,6 +6,12 @@ from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, StreamO
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_OBJECTS = 30000
+HKP_PREVIEW_TITLES = {
+    'Interne HKP-Vorschau - kein amtlicher Vordruck',
+    'Prüfexemplar 3c - kein amtlicher Vordruck',
+    'Interne A4-Feldprobe 3d - Seiten 1 und 2',
+    'Interne A4-Feldprobe 3d - Seiten 1 bis 3',
+}
 BLOCKED_KEYS = {
     "/AA", "/JS", "/JavaScript", "/EmbeddedFiles", "/EF", "/AF", "/XFA", "/RichMediaContent", "/RichMediaSettings",
 }
@@ -24,13 +30,17 @@ def is_name(value, choices):
     return isinstance(value, str) and value in choices
 
 
-def inspect_document(content):
+def inspect_document(content, reject_hkp_preview=False):
     if not content.startswith(b"%PDF-") or not content.rstrip(b" \t\r\n\x00").endswith(b"%%EOF"):
         raise ValueError("invalid PDF framing")
     reader = PdfReader(io.BytesIO(content), strict=True, xref_stream_maximum_entries=MAX_OBJECTS,
                        xref_rebuild_maximum_entries=MAX_OBJECTS)
     if reader.is_encrypted:
         return "locked"
+    if reject_hkp_preview:
+        metadata = reader.metadata
+        if metadata and (metadata.subject == 'Praxiszimmer/HKP/Pruefausgabe/v1' or metadata.title in HKP_PREVIEW_TITLES):
+            return 'hkp-preview'
     pending = [reader.trailer]
     visited = set()
     processed = 0
@@ -76,7 +86,7 @@ def main():
     if len(content) > MAX_BYTES:
         return "limit"
     try:
-        return inspect_document(content)
+        return inspect_document(content, '--reject-hkp-preview' in sys.argv[1:])
     except ActivePdf:
         return "active"
     except Exception:

@@ -8,6 +8,40 @@ import { hkpSubsidyRateChoices } from './hkp-subsidy.mjs';
 const script = fileURLToPath(new URL('./hkp-patient-form.py',import.meta.url));
 const layout3d = fileURLToPath(new URL('./hkp-3d-layout-prototype.py',import.meta.url));
 
+export function hkpPatientFormPlanIssues(form,plan) {
+  const h = plan.hkp;
+  const issues = [];
+  const positionLists = [[h.teeth,'Zahnschema'],[h.findings,'Festzuschussbefunde'],[h.bema,'BEMA-Positionen'],[h.goz,'GOZ-Positionen']];
+  for (const [items,label] of positionLists) if (!Array.isArray(items)) issues.push(label);
+  if (![h.hBema,h.hGoz,h.materials,plan.amount,plan.subsidy].every(amount => Number.isSafeInteger(amount) && amount >= 0) ||
+      plan.amount !== h.hBema + h.hGoz + h.materials || plan.subsidy > plan.amount) {
+    issues.push('Vollständige und stimmige Kosten einschließlich des Festzuschusses');
+  }
+  if (form === '3c' && (h.hGoz > 0 || h.goz?.length)) issues.push('Versorgungsart passend zu den erfassten GOZ-Leistungen');
+  if (form === '3d') {
+    if (!Number.isSafeInteger(h.regularReferenceAmount) || h.regularReferenceAmount < 0) {
+      issues.push('100-%-Vergleichswert der Regelversorgung');
+    }
+    if (Array.isArray(h.goz)) {
+      const missing = h.goz.filter(row => !Number.isSafeInteger(row?.amount) || row.amount < 0);
+      if (missing.length) {
+        issues.push('Betrag je GOZ-Zeile' + (missing.length === 1 && missing[0]?.number ? ' (GOZ ' + missing[0].number + ')' : ''));
+      } else if (h.goz.reduce((sum,row) => sum + row.amount,0) !== h.hGoz) {
+        issues.push('Summe der GOZ-Zeilen passend zum GOZ-Honorar');
+      }
+    }
+  }
+  return issues;
+}
+
+export function hkpPatientFormLayoutIssues(plan) {
+  const {findings,bema} = plan.hkp;
+  const issues = [];
+  if (findings?.length > 12) issues.push('Zusatzblatt mit ' + findings.length + ' Festzuschussbefunden, Platz für 12');
+  if (bema?.length > 24) issues.push('Zusatzblatt mit ' + bema.length + ' BEMA-Positionen, Platz für 24');
+  return issues;
+}
+
 function regularCareComparison(plan,issue) {
   const cost = plan.hkp.regularReferenceAmount;
   const tableAmount = plan.hkp.subsidyBasis?.amount;
@@ -33,15 +67,12 @@ export function renderHkpPatientForm({form,plan,patient,practice,issue,layout = 
     'Die ausgewählte Vorschau passt nicht zur Versorgungsart.',422);
   check(['overview','layout'].includes(layout),'Diese Layoutprüfung ist nicht verfügbar.',422);
   check(issue.rate == null || hkpSubsidyRateChoices.includes(issue.rate),'Der Festzuschusssatz für die Vorschau ist ungültig.',422);
-  check(Array.isArray(h.teeth) && Array.isArray(h.findings) && Array.isArray(h.bema) && Array.isArray(h.goz),
-    'Die Planpositionen für die HKP-Vorschau sind unvollständig.',422);
-  check([h.hBema,h.hGoz,h.materials,plan.amount,plan.subsidy].every(amount => Number.isSafeInteger(amount) && amount >= 0) &&
-    plan.amount === h.hBema + h.hGoz + h.materials && plan.subsidy <= plan.amount,
-    'Die Kosten für die HKP-Vorschau sind unvollständig oder widersprüchlich.',422);
-  check(form !== '3d' || (Number.isSafeInteger(h.regularReferenceAmount) && h.regularReferenceAmount >= 0 &&
-    h.goz.every(row => Number.isSafeInteger(row.amount) && row.amount >= 0) &&
-    h.goz.reduce((sum,row) => sum + row.amount,0) === h.hGoz),
-    'Für die Vorschau fehlen Einzelbeträge der GOZ-Leistungen, sie stimmen nicht mit dem GOZ-Honorar überein oder der Vergleichswert der Regelversorgung fehlt.',422);
+  const issues = hkpPatientFormPlanIssues(form,plan);
+  check(!issues.length,'Prüfen Sie die Planangaben für die HKP-Vorschau. ' + issues.join(' · '),422);
+  if (layout === 'layout') {
+    const layoutIssues = hkpPatientFormLayoutIssues(plan);
+    check(!layoutIssues.length,'Verwenden Sie für diese Angaben die interne Übersicht. ' + layoutIssues.join(' · '),422);
+  }
   if (layout === 'layout' && form === '3c') return renderHkp3cLayoutPrototype({internalReview:true,plan,patient,practice,issue});
   const comparison = form === '3d' ? regularCareComparison(plan,issue) : null;
   const payload = {form,plan,patient,practice,issue,comparison};

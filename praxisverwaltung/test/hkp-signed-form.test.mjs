@@ -73,6 +73,12 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
   await call(evidencePath,{...signedInput,date:'2027-01-02'},400);
   await call(evidencePath,{...signedInput,signer:'Vertretung'},400);
   await call(evidencePath,{...signedInput,confirmed:false},400);
+  for (const layout of ['overview','layout']) {
+    const preview = await call('hkp/' + plan.id + '/patient-form-preview',{version:accepted.version,clinician:'Test',layout});
+    const uploadedPreview = await upload(patient,preview);
+    const rejected = await call(evidencePath,{...signedInput,attachment:uploadedPreview.id},422);
+    assert.match(rejected.error,/interne HKP-Prüfausgabe/);
+  }
   const first = await call(evidencePath,signedInput);
   assert.equal(first.data.plan.version,discussed.version);
   assert.equal(first.data.acceptedVersion,accepted.version);
@@ -92,14 +98,24 @@ test('signed HKP forms preserve the discussed and accepted versions, PDF and han
   const revoked = await call(change,{action:'void',version:handed.version,reason:'Unterschrift stammte von der Vertretung.'});
   assert.equal(revoked.data.status,'Aufgehoben');
   assert.deepEqual(await call(change + '/pdf'),pdf);
-  const corrected = await call(evidencePath,{...signedInput,signer:'Vertretung',representative:'Fiktive bevollmächtigte Person'});
+  const duplicate = await upload(patient);
+  assert.notEqual(duplicate.id,file.id);
+  const corrected = await call(evidencePath,{...signedInput,attachment:duplicate.id,signer:'Vertretung',representative:'Fiktive bevollmächtigte Person'});
   assert.equal(corrected.data.representative,'Fiktive bevollmächtigte Person');
   assert.equal((await call(evidencePath)).evidence.length,2);
   const revised = await call(action,{version:accepted.version,action:'revise',reason:'Fiktive Änderung'});
   const againDiscussed = await call(action,{version:revised.version,action:'discuss',date,confirmed:true});
   const againAccepted = await call(action,{version:againDiscussed.version,action:'accept',date,confirmed:true,reference:'Neue Zustimmung'});
+  const thirdCopy = await upload(patient);
   await call(evidencePath,{...signedInput,version:againAccepted.version},409);
+  await call(evidencePath,{...signedInput,attachment:duplicate.id,version:againAccepted.version},409);
+  await call(evidencePath,{...signedInput,attachment:thirdCopy.id,version:againAccepted.version},409);
   await call(evidencePath + '/' + corrected.id,{...handoff,version:corrected.version},409);
+  const otherPlan = await call('records/plan',{...planInput,patient:other.id});
+  const otherAction = 'hkp/' + otherPlan.id + '/action';
+  const otherDiscussed = await call(otherAction,{version:otherPlan.version,action:'discuss',date,confirmed:true});
+  const otherAccepted = await call(otherAction,{version:otherDiscussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung'});
+  await call('hkp/' + otherPlan.id + '/form-evidence',{...values,attachment:foreign.id,version:otherAccepted.version});
 
   const files = unzipSync(await call('patients/' + patient.id + '/archive'));
   const archive = JSON.parse(Buffer.from(files['Akte.json']).toString('utf8'));

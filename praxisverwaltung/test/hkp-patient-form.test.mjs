@@ -42,9 +42,9 @@ test('HKP preview preserves costs and teeth and marks every page as non-official
 test('HKP preview rejects missing, inconsistent and wrong-form values',() => {
   const input = base();
   delete input.plan.hkp.goz[0].amount;
-  assert.throws(() => renderHkpPatientForm(input),/Einzelbeträge/);
+  assert.throws(() => renderHkpPatientForm(input),/Betrag je GOZ-Zeile/);
   input.plan.hkp.goz[0].amount = 1;
-  assert.throws(() => renderHkpPatientForm(input),/Einzelbeträge/);
+  assert.throws(() => renderHkpPatientForm(input),/Summe der GOZ-Zeilen/);
   input.form = '3c';
   assert.throws(() => renderHkpPatientForm(input),/Versorgungsart/);
 });
@@ -60,6 +60,15 @@ test('3c preview includes the regular-care costs without 3d comparison',() => {
   assert.match(text,/Prüfansicht zu Vordruck 3c/);
   assert.match(text,/400,00 EUR/);
   assert.doesNotMatch(text,/Vergleichswert Regelversorgung/);
+});
+
+test('supplement limits affect only the A4 layout preview',() => {
+  const input = base();
+  input.plan.hkp.findings = Array.from({length:13},() => input.plan.hkp.findings[0]);
+  input.plan.hkp.bema = Array.from({length:25},() => input.plan.hkp.bema[0]);
+  assert.throws(() => renderHkpPatientForm({...input,layout:'layout'}),
+    /Übersicht.*13 Festzuschussbefunden.*25 BEMA-Positionen/);
+  assert.match(extracted(renderHkpPatientForm(input)).join(' '),/Festzuschuss/);
 });
 
 test('comparison uses uncapped table estimate and caps it at the regular reference',() => {

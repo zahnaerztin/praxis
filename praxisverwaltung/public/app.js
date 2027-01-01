@@ -6192,29 +6192,93 @@ async function hkpSignedFormAction(id,evidenceId,action) {
   });
 }
 async function hkpPatientFormPreview(id) {
-  const {version,form:formType,manualRates} = await api('/hkp/' + id + '/patient-form-preview');
+  const context = await api('/hkp/' + id + '/patient-form-preview');
+  hkpPatientFormPreviewDialog(id,context);
+}
+function hkpPatientFormPreviewDialog(id,context,retained = null) {
+  const {version,basisVersion,form:formType,manualRates,patient,planStatus,issues,layoutIssues = []} = context;
+  if (issues.length) {
+    const labels = {practice:'Praxisprofil',patient:'Patientenakte',plan:'Heil- und Kostenplan'};
+    modal('Angaben für die Formularvorschau ergänzen',
+      '<p>Für Formular ' + esc(formType) + ' fehlen oder widersprechen sich Angaben. Ergänzen oder prüfen Sie die folgenden Punkte, bevor Sie die Vorschau erneut öffnen.</p>' +
+      issues.map(issue => '<section class="plan-part"><h3>' + esc(labels[issue.section] || 'Angaben') + '</h3><ul>' +
+        issue.fields.map(field => '<li>' + esc(field) + '</li>').join('') + '</ul>' +
+        (issue.section === 'practice' ? (admin() ? '<button type="button" class="btn quiet" data-hkp-preview-destination="practice">Praxisprofil öffnen</button>' :
+          '<p>Bitte wenden Sie sich zur Ergänzung des Praxisprofils an die Praxisleitung.</p>') :
+        issue.section === 'patient' ? '<button type="button" class="btn quiet" data-hkp-preview-destination="patient">Patientenstammdaten öffnen</button>' :
+        '<p>' + (planStatus === 'Entwurf' ? 'Bearbeiten Sie den HKP-Entwurf.' :
+          'Beginnen Sie bei Bedarf eine Überarbeitung des HKP und besprechen Sie die geänderte Fassung erneut.') + '</p>') + '</section>').join(''));
+    const form = dialog.querySelector('form');
+    form.querySelector('[data-hkp-preview-destination="practice"]')?.addEventListener('click',() => { dialog.close(); go('settings'); });
+    form.querySelector('[data-hkp-preview-destination="patient"]')?.addEventListener('click',() => { dialog.close(); go('patient/' + patient + '/data'); });
+    return;
+  }
   const manualSubsidy = manualRates.length > 0;
   const manualComparison = formType === '3d' && manualSubsidy;
   modal('Patientenformular ' + formType + ' als interne Vorschau',
     '<p>Die Vorschau dient der Prüfung der Formularangaben in der Praxis. Für die Aushändigung verwenden Sie das amtliche Formular.</p>' +
-    grid(input('clinician','Zahnärztin oder Zahnarzt',state.account.name,'text',true) +
+    '<p>Planfassung ' + esc(version) + ' · Formulargrundlage Fassung ' + esc(basisVersion) + '.</p>' +
+    (retained ? '<p>Der aktuelle Planstand wurde geladen. Prüfen Sie Antragsnummer, Festzuschusssatz, Vergleich und Vorschauart erneut.</p>' : '') +
+    grid(input('clinician','Zahnärztin oder Zahnarzt',retained?.clinician || state.account.name,'text',true) +
       input('orderNumber','Antragsnummer, falls vorhanden','') + (manualSubsidy ?
         select('rate','Geprüfter Festzuschusssatz',[['','Nicht erfasst'],...manualRates.map(rate => [rate,rate + ' %'])],'',false) : '') + (manualComparison ?
         input('comparisonSubsidy','Geprüfter Kassenanteil für die Regelversorgung (€)') : '') +
       select('layout','Vorschau',[['overview','Interne Übersicht'],
-        ['layout','Layoutprüfung für Seiten 1–' + (formType === '3d' ? '3' : '2')]],'overview')) +
-    (manualComparison ? '<p>Optionaler Betrag für den Kostenvergleich. Ist der Zuschuss des gewählten Plans auf dessen Kosten gedeckelt, braucht der Vergleich einen gesondert geprüften Betrag.</p>' : ''),
+        ...(!layoutIssues.length ? [['layout','Layoutprüfung für Seiten 1–' + (formType === '3d' ? '3' : '2')]] : [])],'overview')) +
+    (layoutIssues.length ? '<p>Die Layoutprüfung ist für diese Angaben nicht verfügbar. Die interne Übersicht können Sie weiterhin ausdrücklich auswählen.</p><ul>' +
+      layoutIssues.map(issue => '<li>' + esc(issue) + '</li>').join('') + '</ul>' : '') +
+    (manualComparison ? '<p>Optionaler Betrag für den Kostenvergleich. Ist der Zuschuss des gewählten Plans auf dessen Kosten gedeckelt, braucht der Vergleich einen gesondert geprüften Betrag.</p>' : '') +
+    '<div data-hkp-preview-reload hidden><p>Die Planfassung hat sich geändert. Laden Sie den aktuellen Stand und prüfen Sie die Angaben erneut.</p>' +
+      '<button type="button" class="btn quiet" data-hkp-preview-refresh>Aktuelle Fassung laden</button></div>',
     'Vorschau herunterladen',async form => {
-    const response = await fetch('/api/hkp/' + id + '/patient-form-preview',{
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...serialize(form),version}),
-    });
-    if (!response.ok) throw new Error((await response.json()).error);
-    const url = URL.createObjectURL(await response.blob());
+    let response;
+    try {
+      response = await fetch('/api/hkp/' + id + '/patient-form-preview',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...serialize(form),version}),
+      });
+    } catch {
+      throw new Error('Die Vorschau konnte nicht geladen werden. Prüfen Sie die Verbindung und versuchen Sie es erneut.');
+    }
+    if (response.status === 409) {
+      form.querySelector('[data-hkp-preview-reload]').hidden = false;
+      throw new Error('Die Planfassung hat sich geändert. Laden Sie die aktuelle Fassung, bevor Sie erneut eine Vorschau herunterladen.');
+    }
+    if (!response.ok) {
+      let message = '';
+      try { const result = await response.json(); message = typeof result?.error === 'string' ? result.error : ''; } catch { /* Nicht-JSON-Antwort. */ }
+      throw new Error(message || 'Die Vorschau konnte nicht erstellt werden. Versuchen Sie es erneut.');
+    }
+    if (!(response.headers.get('content-type') || '').toLowerCase().includes('application/pdf')) {
+      throw new Error('Die Vorschau konnte nicht als PDF geladen werden. Versuchen Sie es erneut.');
+    }
+    let pdf;
+    try { pdf = await response.blob(); }
+    catch { throw new Error('Das PDF konnte nicht vollständig geladen werden. Prüfen Sie die Verbindung und versuchen Sie es erneut.'); }
+    if (!pdf.size) throw new Error('Das PDF ist leer. Versuchen Sie den Download erneut.');
+    const url = URL.createObjectURL(pdf);
     const download = document.createElement('a');
     download.href = url;
     download.download = 'HKP-Formularvorschau-' + formType + (form.elements.layout?.value === 'layout' ? '-Layoutpruefung' : '') + '.pdf';
     download.click();
     setTimeout(() => URL.revokeObjectURL(url),1000);
+  });
+  const form = dialog.querySelector('form');
+  form.querySelector('[data-hkp-preview-refresh]').addEventListener('click',async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const current = await api('/hkp/' + id + '/patient-form-preview');
+      if (dialog.open && dialog.querySelector('form') === form) {
+        hkpPatientFormPreviewDialog(id,current,{clinician:form.elements.clinician.value});
+      }
+    } catch (error) {
+      if (dialog.open && dialog.querySelector('form') === form) {
+        const message = form.querySelector('.form-error');
+        message.textContent = error instanceof TypeError || error instanceof SyntaxError ? 'Der aktuelle Planstand konnte nicht geladen werden. Prüfen Sie die Verbindung und versuchen Sie es erneut.' :
+          (error.message || 'Der aktuelle Planstand konnte nicht geladen werden.');
+        message.hidden = false;
+      }
+    } finally { button.disabled = false; }
   });
 }
 async function hkpInformationForm(id) {

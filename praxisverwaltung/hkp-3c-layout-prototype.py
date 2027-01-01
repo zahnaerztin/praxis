@@ -63,6 +63,7 @@ def build(data):
     output = io.BytesIO()
     c = canvas.Canvas(output,pagesize=A4,pageCompression=1,invariant=1)
     c.setTitle('Prüfexemplar 3c - kein amtlicher Vordruck')
+    c.setSubject('Praxiszimmer/HKP/Pruefausgabe/v1')
     c.setAuthor('Praxiszimmer')
     c.setLineWidth(.6)
     # Light bands in the published sample separate the section headings and tooth numbers.

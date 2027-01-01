@@ -38,7 +38,7 @@ import { applyPayerEvent,hkpApprovalEnd,payerChannels,payerOptions } from './pay
 import { estimateHkpSubsidy,hkpSubsidyRateChoices } from './hkp-subsidy.mjs';
 import { prepareContinuationFeeReview } from './hkp-continuation-fees.mjs';
 import { bemaPartialPercentNote,bemaPartialPercentOptions,requiresBemaMetalBaseTryIn } from './hkp-partial-codes.mjs';
-import { renderHkpPatientForm } from './hkp-patient-form.mjs';
+import { hkpPatientFormLayoutIssues,hkpPatientFormPlanIssues,renderHkpPatientForm } from './hkp-patient-form.mjs';
 import { renderHkpPatientSupplement } from './hkp-patient-supplement.mjs';
 import { calculatePartialSubsidy } from './hkp-partial-subsidy.mjs';
 import { paymentAccount,paymentQrSvg,sepaPayment } from './sepa-payment.mjs';
@@ -5879,6 +5879,23 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Halten Sie zuerst die Zustimmung zu dieser Planfassung fest.',409);
     return {plan,basis,form:basis.data.hkp.care === 'Regelversorgung' ? '3c' : '3d'};
   }
+  async function inspectHkpOriginalPdf(patient,id) {
+    const file = patientAttachment(patient,id);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',id)?.content;
+    check(bytes,'Die PDF-Datei ist nicht mehr verfügbar.',409);
+    check(activeDocumentChecks < 2,'Es laufen bereits zwei PDF-Prüfungen. Versuchen Sie es erneut.',429);
+    activeDocumentChecks++;
+    try {
+      const pages = await inspectPortalPdf(bytes,{rejectHkpPreview:true});
+      return {id:file.id,version:file.version,digest:sha(bytes),pages};
+    } finally { activeDocumentChecks--; }
+  }
+  function verifyHkpOriginalPdf(patient,checked) {
+    const file = patientAttachment(patient,checked.id);
+    const bytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
+    check(file.version === checked.version && bytes && sha(bytes) === checked.digest,
+      'Die PDF-Datei wurde zwischenzeitlich geändert.',409);
+  }
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/form-evidence$/, clinicalRoles, ({account,match}) => {
     const plan = hkpInformationPlan(account,match[1]);
     audit(account.id,'hkp.form-evidence.read',plan.id);
@@ -5895,30 +5912,20 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const {plan:original,basis,form} = hkpFormSigningBasis(account,match[1],input.version);
     check(input.form === form,'Diese Planfassung benötigt Formular ' + form + '.',409);
     check(date >= (basis.data.hkp.discussion?.date || basis.data.date),'Die Unterschrift liegt vor der Besprechung.');
-    const file = patientAttachment(original.patient,attachment);
-    const bytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
-    check(bytes,'Die PDF-Datei ist nicht mehr verfügbar.',409);
-    check(activeDocumentChecks < 2,'Es laufen bereits zwei PDF-Prüfungen. Versuchen Sie es erneut.',429);
-    let pages;
-    activeDocumentChecks++;
-    try { pages = await inspectPortalPdf(bytes); }
-    finally { activeDocumentChecks--; }
-    const digest = sha(bytes);
+    const signedFile = await inspectHkpOriginalPdf(original.patient,attachment);
     return transaction(db,() => {
       const {plan} = hkpFormSigningBasis(account,match[1],original.version);
       const history = hkpFormEvidenceRows(plan);
       check(!history.some(row => row.data.acceptedVersion === plan.version && row.data.status === 'Dokumentiert'),
         'Für diese Fassung ist bereits ein unterschriebenes Formular dokumentiert.',409);
       check(!get(`SELECT 1 FROM current_records WHERE kind='hkpform' AND patient=?
-        AND json_extract(data,'$.signedFile.id')=? AND (json_extract(data,'$.plan.id')<>? OR json_extract(data,'$.plan.version')<>?) LIMIT 1`,
-      plan.patient,attachment,plan.id,basis.version),'Diese Datei ist bereits mit einer anderen HKP-Fassung verbunden.',409);
-      const currentFile = patientAttachment(plan.patient,file.id);
-      const currentBytes = get('SELECT content FROM attachments WHERE record=?',file.id)?.content;
-      check(currentFile.version === file.version && currentBytes && sha(currentBytes) === digest,
-        'Die PDF-Datei wurde zwischenzeitlich geändert.',409);
+        AND (json_extract(data,'$.signedFile.id')=? OR json_extract(data,'$.signedFile.digest')=?)
+        AND (json_extract(data,'$.plan.id')<>? OR json_extract(data,'$.plan.version')<>?) LIMIT 1`,
+      plan.patient,attachment,signedFile.digest,plan.id,basis.version),'Diese Datei ist bereits mit einer anderen HKP-Fassung verbunden.',409);
+      verifyHkpOriginalPdf(plan.patient,signedFile);
       const evidence = saveRecord('hkpform',plan.patient,{title:'Unterschriebene Patienteninformation · Formular ' + form,
         status:'Dokumentiert',date,signer,representative,form,plan:{id:plan.id,version:basis.version},acceptedVersion:plan.version,
-        signedFile:{id:file.id,version:file.version,digest,pages}},account.id);
+        signedFile},account.id);
       audit(account.id,'hkp.form-evidence.record',plan.id + ':' + evidence.id);
       return evidence;
     });
@@ -6685,27 +6692,37 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         supplement:row.data.hkpSupplement,copy:row.data.copy,date:row.data.date,
       }))};
   });
-  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/patient-form-preview$/, clinicalRoles, ({account,match}) => {
-    const plan = hkpInformationPlan(account,match[1]);
+  function hkpPatientFormContext(plan) {
     const basis = plan.data.status === 'Entwurf' ? plan : hkpDiscussionBasis(plan);
     check(basis,'Für die Formularvorschau wird eine aktuelle Entwurfs- oder Besprechungsfassung benötigt.',409);
-    const hkp = basis.data.hkp;
-    return {version:plan.version,form:hkp.care === 'Regelversorgung' ? '3c' : '3d',
-      manualRates:hkp.subsidyBasis ? [] : hkpSubsidyRateChoices.map(String)};
+    const form = basis.data.hkp.care === 'Regelversorgung' ? '3c' : '3d';
+    const patient = readPatient(plan.patient);
+    const practice = profile();
+    const person = patient.details;
+    const absent = fields => fields.filter(([value]) => !value?.trim()).map(([,label]) => label);
+    const issues = [
+      {section:'practice',fields:absent([[practice.name,'Praxisname'],[practice.street,'Straße und Hausnummer der Praxis'],
+        [practice.city,'Postleitzahl und Ort der Praxis']])},
+      {section:'patient',fields:absent([[person.street,'Straße und Hausnummer'],[person.city,'Postleitzahl und Ort'],
+        [person.birth,'Geburtsdatum'],[person.member,'Versichertennummer'],[person.payer,'Krankenkasse']])},
+      {section:'plan',fields:hkpPatientFormPlanIssues(form,basis.data)},
+    ].filter(issue => issue.fields.length);
+    return {basis,form,patient,practice,issues};
+  }
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/patient-form-preview$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpInformationPlan(account,match[1]);
+    const {basis,form,issues} = hkpPatientFormContext(plan);
+    return {version:plan.version,basisVersion:basis.version,form,patient:plan.patient,planStatus:plan.data.status,issues,
+      layoutIssues:hkpPatientFormLayoutIssues(basis.data),
+      manualRates:basis.data.hkp.subsidyBasis ? [] : hkpSubsidyRateChoices.map(String)};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/patient-form-preview$/, clinicalRoles, async ({req,res,account,match}) => {
     const input = await requestBody(req);
     const plan = hkpInformationPlan(account,match[1]);
     check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
-    const basis = plan.data.status === 'Entwurf' ? plan : hkpDiscussionBasis(plan);
-    check(basis,'Für die Formularvorschau wird eine aktuelle Entwurfs- oder Besprechungsfassung benötigt.',409);
+    const {basis,form,patient,practice,issues} = hkpPatientFormContext(plan);
+    check(!issues.length,'Prüfen Sie die Angaben für die Formularvorschau. ' + issues.flatMap(issue => issue.fields).join(' · '),422);
     const hkp = basis.data.hkp;
-    const form = hkp.care === 'Regelversorgung' ? '3c' : '3d';
-    const patient = readPatient(plan.patient);
-    const practice = profile();
-    check(practice.name && practice.street && practice.city && patient.details.street && patient.details.city &&
-      patient.details.birth && patient.details.member && patient.details.payer,
-    'Ergänzen Sie die Anschriften sowie Geburtsdatum, Versichertennummer und Krankenkasse vor der Formularvorschau.',422);
     const issue = {
       date:localDay(),orderNumber:field(input.orderNumber,'Antragsnummer',30),
       clinician:field(input.clinician,'Zahnärztin oder Zahnarzt',180,true),
@@ -6732,11 +6749,16 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const copy = field(input.copy,'Extern erstelltes Original-PDF',36);
     check(input.confirmed === true,'Bestätigen Sie den geprüften Text und die Zuordnung zur betroffenen Person.');
     check(!copy || input.copyReviewed === true,'Bestätigen Sie den Abgleich des ausgefüllten Originalformulars mit dieser Planfassung.');
+    const original = hkpInformationPlan(account,match[1]);
+    check(original.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
+    check(hkpDiscussionBasis(original),'Für die Besprechungsunterlage wird eine aktuell besprochene Planfassung benötigt.',409);
+    const checkedCopy = copy ? await inspectHkpOriginalPdf(original.patient,copy) : null;
     return transaction(db,() => {
       const plan = hkpInformationPlan(account,match[1]);
       check(plan.version === input.version,'Der Heil- und Kostenplan wurde zwischenzeitlich geändert.',409);
       const basis = hkpDiscussionBasis(plan);
       check(basis,'Für die Besprechungsunterlage wird eine aktuell besprochene Planfassung benötigt.',409);
+      if (checkedCopy) verifyHkpOriginalPdf(plan.patient,checkedCopy);
       const previous = hkpInformationRows(plan).find(row => row.data.hkpSource.version === basis.version);
       if (previous && JSON.stringify(previous.data.hkpSupplement) === JSON.stringify(hkpSupplement) && previous.data.copy === copy) return previous;
       check(!previous || input.informationVersion === previous.version,

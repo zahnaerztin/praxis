@@ -213,6 +213,7 @@ def build(data):
     output = io.BytesIO()
     canvas = Canvas(output, pagesize=A4, invariant=True)
     canvas.setTitle('Interne A4-Feldprobe 3d - Seiten 1 bis 3')
+    canvas.setSubject('Praxiszimmer/HKP/Pruefausgabe/v1')
     draw_first_page(canvas,data)
     header(canvas,data,'Formular 3d · Feldprobe Seite 2')
 

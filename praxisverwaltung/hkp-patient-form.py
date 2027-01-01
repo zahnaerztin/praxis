@@ -69,7 +69,8 @@ def build(data):
     h, details = plan['hkp'], person['details']
     output = io.BytesIO()
     doc = SimpleDocTemplate(output, pagesize=A4, leftMargin=45, rightMargin=45, topMargin=54, bottomMargin=48,
-                            title='Interne HKP-Vorschau - kein amtlicher Vordruck', author='Praxiszimmer')
+                            title='Interne HKP-Vorschau - kein amtlicher Vordruck', author='Praxiszimmer',
+                            subject='Praxiszimmer/HKP/Pruefausgabe/v1')
     story = [p('Prüfansicht zu Vordruck ' + form, HEAD),
              p('Diese Übersicht ersetzt weder den amtlichen Vordruck noch seine Erläuterungen. Nicht zur Unterschrift oder Weitergabe verwenden.', WARN),
              p('Praxis und versicherte Person', HEAD)]

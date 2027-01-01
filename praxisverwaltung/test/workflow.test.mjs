@@ -1027,7 +1027,23 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const path = 'hkp/' + plan.id;
   const previewPath = path + '/patient-form-preview';
   const previewValues = {clinician:'Dr. Test'};
-  await team(previewPath,{...previewValues,version:plan.version},422);
+  const initialPreview = await team(previewPath);
+  assert.equal(initialPreview.patient,own.id);
+  assert.equal(initialPreview.basisVersion,plan.version);
+  assert.equal(initialPreview.planStatus,'Entwurf');
+  assert.deepEqual(initialPreview.issues,[{section:'plan',fields:[
+    '100-%-Vergleichswert der Regelversorgung','Betrag je GOZ-Zeile (GOZ 2200)',
+  ]}]);
+  const missingPlan = await team(previewPath,{...previewValues,version:plan.version},422);
+  assert.match(missingPlan.error,/Betrag je GOZ-Zeile/);
+  const sparse = await team('patients',{first:'Fiktive',last:'Vorschau',birth:'1990-01-01',insurance:'Gesetzlich'});
+  const sparsePlan = await team('records/plan',{...hkpInput,patient:sparse.id});
+  const sparsePath = 'hkp/' + sparsePlan.id + '/patient-form-preview';
+  const sparsePreview = await team(sparsePath);
+  assert.deepEqual(sparsePreview.issues[0],{section:'patient',fields:[
+    'Straße und Hausnummer','Postleitzahl und Ort','Versichertennummer','Krankenkasse',
+  ]});
+  await portal(sparsePath,undefined,403);
   const ready = await team('records/' + plan.id,{...hkpInput,version:plan.version,regularReferenceAmount:'450',
     bema:[...hkpInput.bema,{number:'96a',count:'1'}],
     goz:hkpInput.goz.map(item => ({...item,amount:'400'})),additionalDetails:{codes:['08'],upperAge:'7'}},200,'PUT');
@@ -1043,6 +1059,8 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   assert.match(previewText.stdout,/450,00/);
   assert.match(previewText.stdout,/400,00/);
   const previewOptions = await team(previewPath);
+  assert.equal(previewOptions.version,ready.version);
+  assert.deepEqual(previewOptions.issues,[]);
   assert.deepEqual(previewOptions.manualRates,['50','60','65','70','75','100']);
   const layout = await team(previewPath,{...previewValues,version:ready.version,layout:'layout',rate:'65',comparisonSubsidy:'315,25'});
   const layoutText = spawnSync(pdfPython(),['-I','-B','-c',
@@ -1067,6 +1085,9 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const attached = {title:'Fiktives Originalformular',filename:'fiktives-original.pdf',content:pdf.stdout.toString('base64')};
   const ownCopy = await team('records/attachment',{...attached,patient:own.id});
   const wrong = await team('records/attachment',{...attached,patient:other.id});
+  const reviewPdf = await team('records/attachment',{...attached,patient:own.id,content:layout.toString('base64')});
+  const reviewCopy = await team(infoPath,{...values,version:discussed.version,copy:reviewPdf.id,copyReviewed:true},422);
+  assert.match(reviewCopy.error,/interne HKP-Prüfausgabe/);
   await team(infoPath,{...values,version:discussed.version,copy:wrong.id,copyReviewed:true},400);
   await team(infoPath,{...values,version:discussed.version,copy:ownCopy.id},400);
   const input = {...values,version:discussed.version,copy:ownCopy.id,copyReviewed:true};

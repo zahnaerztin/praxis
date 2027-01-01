@@ -1,6 +1,6 @@
 // Lokale, rein strukturelle Bestandsprüfung nach SWS 2.0, Abschnitte 0.3, 0.6 und 0.8.
 // Die Bytes werden nicht als Patienteninformationen dekodiert oder zurückgegeben.
-export const swsPreviewMaxBytes = 16 * 1024 * 1024;
+export const swsPreviewMaxBytes = 128 * 1024 * 1024;
 
 const countDefinitions = [
   ['B001', 'Banken'], ['C001', 'Behandler'], ['D001', 'Textbausteine'],
@@ -57,49 +57,18 @@ function splitFields(value, separator, escape) {
   return { fields, invalidEscape };
 }
 
-export function inspectSwsSource(bytes, name) {
-  if (!(bytes instanceof Uint8Array)) throw new TypeError('Die Datei muss als Bytefolge vorliegen.');
-  if (bytes.length > swsPreviewMaxBytes) throw new Error('Die Datei überschreitet die Größe für die lokale Prüfung.');
-  if (bytes.length === 0) throw new Error('Die Datei ist leer.');
-
-  const warnings = [];
-  const warn = (message) => { if (!warnings.includes(message)) warnings.push(message); };
+function createInspector(name) {
+  const recordWarnings = new Set();
+  const warn = message => recordWarnings.add(message);
   const filename = typeof name === 'string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
-  if (!filename) warn('Der Dateiname entspricht nicht dem erwarteten Muster SWS-KART.nnn.');
   const counts = countDefinitions.map(([code, label]) => ({ code, label, observed: 0, declared: null }));
   const countMap = new Map(counts.map((entry) => [entry.code, entry]));
   const seen = new Map();
-  const lines = [];
-  let start = 0;
   let tooLong = false;
   let controlCharacters = false;
   let mixedNewlines = false;
   let newlineStyle = null;
-  for (let i = 0; i <= bytes.length; i++) {
-    if (i !== bytes.length && bytes[i] !== 10) continue;
-    if (i === bytes.length && start === i) break;
-    let end = i;
-    if (i < bytes.length) {
-      const crlf = end > start && bytes[end - 1] === 13;
-      if (crlf) end--;
-      const style = crlf ? 'CRLF' : 'LF';
-      if (newlineStyle && newlineStyle !== style) mixedNewlines = true;
-      newlineStyle = style;
-    }
-    if (end - start > 1024) tooLong = true;
-    if (!controlCharacters) {
-      for (let j = start; j < end; j++) {
-        if (bytes[j] < 32) { controlCharacters = true; break; }
-      }
-    }
-    lines.push([start, end]);
-    if (lines.length > 200000) throw new Error('Die Datei enthält zu viele Zeilen für die lokale Prüfung.');
-    start = i + 1;
-  }
-  if (tooLong) warn('Mindestens ein Satz ist länger als 1024 Bytes.');
-  if (controlCharacters) warn('Die Datei enthält unzulässige Steuerzeichen innerhalb eines Satzes.');
-  if (mixedNewlines) warn('Die Datei verwendet unterschiedliche Zeilentrenner.');
-
+  let lineCount = 0;
   let separator = '^';
   let escape = '\\';
   let encoding = null;
@@ -115,10 +84,17 @@ export function inspectSwsSource(bytes, name) {
   let fieldConvention = null;
   let inconsistentConvention = false;
 
-  for (const [lineStart, lineEnd] of lines) {
-    if (lineEnd - lineStart < 4) { malformedLines++; lastCode = null; continue; }
-    const code = byteString(bytes, lineStart, lineStart + 4);
-    if (!/^[A-Z]\d{3}$/.test(code)) { malformedLines++; lastCode = null; continue; }
+  function record(bytes, lineLength, controls, style) {
+    lineCount++;
+    if (lineLength > 1024) tooLong = true;
+    if (controls > 0) controlCharacters = true;
+    if (style) {
+      if (newlineStyle && newlineStyle !== style) mixedNewlines = true;
+      newlineStyle = style;
+    }
+    if (lineLength < 4) { malformedLines++; lastCode = null; return; }
+    const code = byteString(bytes, 0, 4);
+    if (!/^[A-Z]\d{3}$/.test(code)) { malformedLines++; lastCode = null; return; }
     lastCode = code;
     seen.set(code, (seen.get(code) || 0) + 1);
     if (countMap.has(code)) countMap.get(code).observed++;
@@ -126,13 +102,13 @@ export function inspectSwsSource(bytes, name) {
     else if (dataStarted && code !== 'X006') headerAfterData = true;
 
     // Lange Sätze nur zählen, niemals als Zeichenkette oder Felder aufbauen.
-    if (lineEnd - lineStart > 1024) continue;
-    if (!headerPayloads.has(code)) continue;
+    if (lineLength > 1024) return;
+    if (!headerPayloads.has(code)) return;
 
     // In der Spezifikation ist die Trennung von Satzart und erstem Feld nicht
     // anhand einer vollständigen Beispieldatei illustriert. Die Vorprüfung
     // akzeptiert mehrere Schreibweisen und meldet gemischte Kopfzeilen.
-    let payload = byteString(bytes, lineStart + 4, lineEnd);
+    let payload = byteString(bytes, 4, lineLength);
     let convention = 'direct';
     const characterParameter = code === 'X001' || code === 'X002';
     if (payload.startsWith(separator) && !(characterParameter && payload.length === 1)) { payload = payload.slice(1); convention = 'separator'; }
@@ -170,31 +146,92 @@ export function inspectSwsSource(bytes, name) {
       declared = fields.map(safeNumber);
     }
   }
-  if (malformedLines) warn('Mindestens eine Zeile enthält keine gültige Satzkennung.');
-  if (invalidEscapes) warn('Mindestens ein Escape-Zeichen ist nicht eindeutig verwendet.');
-  if (headerAfterData) warn('Parameterdatensätze stehen teilweise nach Datenblöcken.');
-  if (inconsistentConvention) warn('Die Trennung zwischen Satzkennung und Feldern ist uneinheitlich.');
-  for (const code of requiredHeader) {
-    if (!seen.has(code)) warn(`Der Parameterdatensatz ${code} fehlt.`);
+  function finish() {
+    const warnings = [];
+    if (!filename) warnings.push('Der Dateiname entspricht nicht dem erwarteten Muster SWS-KART.nnn.');
+    if (tooLong) warnings.push('Mindestens ein Satz ist länger als 1024 Bytes.');
+    if (controlCharacters) warnings.push('Die Datei enthält unzulässige Steuerzeichen innerhalb eines Satzes.');
+    if (mixedNewlines) warnings.push('Die Datei verwendet unterschiedliche Zeilentrenner.');
+    if (malformedLines) warn('Mindestens eine Zeile enthält keine gültige Satzkennung.');
+    if (invalidEscapes) warn('Mindestens ein Escape-Zeichen ist nicht eindeutig verwendet.');
+    if (headerAfterData) warn('Parameterdatensätze stehen teilweise nach Datenblöcken.');
+    if (inconsistentConvention) warn('Die Trennung zwischen Satzkennung und Feldern ist uneinheitlich.');
+    for (const code of requiredHeader) {
+      if (!seen.has(code)) warn(`Der Parameterdatensatz ${code} fehlt.`);
+    }
+    for (const code of [...requiredHeader, 'X001', 'X002']) {
+      if ((seen.get(code) || 0) > 1) warn(`Der Parameterdatensatz ${code} kommt mehrfach vor.`);
+    }
+    if (seen.has('X000') && !encoding) warn('Der angegebene Zeichensatz wird nicht unterstützt oder ist ungültig.');
+    if (encoding === 'C850' || encoding === 'C437') warn('Der angegebene Zeichensatz ist in der Spezifikation als veraltet gekennzeichnet.');
+    if (stamp !== null && filename && stamp !== safeNumber(filename[1])) warn('Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');
+    if (!seen.has('X006')) warn('Der abschließende Zählsatz X006 fehlt. Der Abgleich mit den Exportzahlen ist damit nicht möglich.');
+    else {
+      if (seen.get('X006') > 1) warn('Der Zählsatz X006 kommt mehrfach vor.');
+      if (lastCode !== 'X006') warn('Der Zählsatz X006 ist nicht der letzte Satz.');
+      if (!declared || declared.length !== counts.length || declared.some(value => value === null)) warn('Der Zählsatz X006 ist unvollständig oder ungültig.');
+      counts.forEach((entry, index) => {
+        entry.declared = declared?.[index] ?? null;
+        if (entry.declared !== null && entry.declared !== entry.observed) warn('Mindestens eine deklarierte Anzahl stimmt nicht mit den gezählten Sätzen überein.');
+      });
+    }
+    const patientIdentifiers = seen.get('S000') || 0;
+    const birthDateRecords = seen.get('S002') || 0;
+    const patientNameRecords = seen.get('S001') || 0;
+    if (patientIdentifiers !== patientNameRecords || birthDateRecords !== patientNameRecords) {
+      warn('Die Anzahlen der Sätze S000, S001 und S002 unterscheiden sich.');
+    }
+    return {version,encoding,exportDate,stamp,counts,warnings:[...warnings,...recordWarnings],
+      lines:lineCount,patientIdentifiers,birthDateRecords};
   }
-  for (const code of [...requiredHeader, 'X001', 'X002']) {
-    if ((seen.get(code) || 0) > 1) warn(`Der Parameterdatensatz ${code} kommt mehrfach vor.`);
+  return { record, finish };
+}
+
+// Nur der Anfang des laufenden Satzes wird benötigt. Länge und Steuerzeichen
+// werden auch bei längeren Sätzen über alle eingehenden Bytes hinweg gezählt.
+function createLineReader(inspector) {
+  const line = new Uint8Array(1025);
+  let length = 0, controls = 0, last = null;
+  return {
+    write(chunk) {
+      for (const byte of chunk) {
+        if (byte === 10) {
+          const crlf = length > 0 && last === 13;
+          inspector.record(line, length - (crlf ? 1 : 0), controls - (crlf ? 1 : 0), crlf ? 'CRLF' : 'LF');
+          length = 0; controls = 0; last = null;
+        } else {
+          if (length < line.length) line[length] = byte;
+          length++;
+          if (byte < 32) controls++;
+          last = byte;
+        }
+      }
+    },
+    finish() {
+      if (length) inspector.record(line, length, controls, null);
+      return inspector.finish();
+    }
+  };
+}
+
+export function inspectSwsSource(bytes, name) {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError('Die Datei muss als Bytefolge vorliegen.');
+  if (bytes.length > swsPreviewMaxBytes) throw new Error('Die Datei überschreitet die Größe für die lokale Prüfung.');
+  if (bytes.length === 0) throw new Error('Die Datei ist leer.');
+  const reader = createLineReader(createInspector(name));
+  reader.write(bytes);
+  return reader.finish();
+}
+
+export async function inspectSwsSourceStream(chunks, name) {
+  const reader = createLineReader(createInspector(name));
+  let size = 0;
+  for await (const chunk of chunks) {
+    if (!(chunk instanceof Uint8Array)) throw new TypeError('Die Datei muss als Bytefolge vorliegen.');
+    size += chunk.length;
+    if (size > swsPreviewMaxBytes) throw new Error('Die Datei überschreitet die Größe für die lokale Prüfung.');
+    reader.write(chunk);
   }
-  if (seen.has('X000') && !encoding) warn('Der angegebene Zeichensatz wird nicht unterstützt oder ist ungültig.');
-  if (encoding === 'C850' || encoding === 'C437') warn('Der angegebene Zeichensatz ist in der Spezifikation als veraltet gekennzeichnet.');
-  if (stamp !== null && filename && stamp !== safeNumber(filename[1])) warn('Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');
-  if (!seen.has('X006')) warn('Der abschließende Zählsatz X006 fehlt; die Vollständigkeit ist nicht überprüfbar.');
-  else {
-    if (seen.get('X006') > 1) warn('Der Zählsatz X006 kommt mehrfach vor.');
-    if (lastCode !== 'X006') warn('Der Zählsatz X006 ist nicht der letzte Satz.');
-    if (!declared || declared.length !== counts.length || declared.some((value) => value === null)) warn('Der Zählsatz X006 ist unvollständig oder ungültig.');
-    counts.forEach((entry, index) => {
-      entry.declared = declared?.[index] ?? null;
-      if (entry.declared !== null && entry.declared !== entry.observed) warn('Mindestens eine deklarierte Anzahl stimmt nicht mit den gezählten Sätzen überein.');
-    });
-  }
-  if ((seen.get('S000') || 0) !== (seen.get('S001') || 0) || (seen.get('S002') || 0) !== (seen.get('S001') || 0)) {
-    warn('Die Anzahlen der Sätze S000, S001 und S002 unterscheiden sich.');
-  }
-  return { version, encoding, exportDate, stamp, counts, warnings, lines: lines.length, patientIdentifiers: seen.get('S000') || 0, birthDateRecords: seen.get('S002') || 0 };
+  if (size === 0) throw new Error('Die Datei ist leer.');
+  return reader.finish();
 }

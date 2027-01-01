@@ -109,6 +109,7 @@ const staticFiles = new Map([
   ['/', ['index.html','text/html; charset=utf-8']],
   ['/app.js',['app.js','text/javascript; charset=utf-8']],
   ['/sws-preview.mjs',['sws-preview.mjs','text/javascript; charset=utf-8']],
+  ['/sws-preview-worker.mjs',['sws-preview-worker.mjs','text/javascript; charset=utf-8']],
   ['/odontogram.js',['odontogram.js','text/javascript; charset=utf-8']],
   ['/odontogram-3d.js',['odontogram-3d.js','text/javascript; charset=utf-8']],
   ['/stl-geometry.js',['stl-geometry.js','text/javascript; charset=utf-8']],

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inspectSwsSource, swsPreviewMaxBytes } from '../public/sws-preview.mjs';
+import { inspectSwsSource, inspectSwsSourceStream, swsPreviewMaxBytes } from '../public/sws-preview.mjs';
 
 // Konstruiertes Prüfmaterial; keine Herstellerdatei und kein Konformitätsnachweis.
 const patientName = 'TestpersonGeheimname';
@@ -117,4 +117,57 @@ test('überlanger X006-Satz gibt seinen Inhalt nicht aus', () => {
   const longEnd = `X006 ${patientName}${'a'.repeat(1020)}`;
   const result = inspect([...head, ...patients, longEnd]);
   assertWarning(result, 'Mindestens ein Satz ist länger als 1024 Bytes.');
+});
+
+test('Streaming-Vorprüfung entspricht der synchronen Prüfung bei byteweisem CRLF und Mehrbytezeichen', async () => {
+  const file = bytes([...head, 'D002 Übung🦷', ...patients, end], '\r\n');
+  async function* oneByte() { for (const byte of file) yield Uint8Array.of(byte); }
+  const result = await inspectSwsSourceStream(oneByte(), 'SWS-KART.001');
+  assert.deepEqual(result, inspectSwsSource(file, 'SWS-KART.001'));
+  assertPrivate(result);
+});
+
+test('Streaming-Vorprüfung verwirft überlange Satzinhalte und zählt folgende Sätze', async () => {
+  const file = bytes([...head, `D002 ${patientName}${'a'.repeat(1500)}`, ...patients, end], '\r\n');
+  async function* chunks() { for (let i=0; i<file.length; i+=13) yield file.subarray(i,i+13); }
+  const result = await inspectSwsSourceStream(chunks(), 'SWS-KART.001');
+  assert.deepEqual(result, inspectSwsSource(file, 'SWS-KART.001'));
+  assertWarning(result, 'Mindestens ein Satz ist länger als 1024 Bytes.');
+  assert.equal(result.counts.find(item => item.code === 'S001').observed, 2);
+});
+
+test('Streaming-Vorprüfung verarbeitet mehr als 16 MiB ohne vollständige Dateikopie', async () => {
+  const prefix = bytes(head);
+  const block = bytes(Array(1024).fill('D002 ' + 'x'.repeat(1000)));
+  const suffix = bytes([...patients, end]);
+  const repeats = 17;
+  assert.ok(prefix.length + repeats * block.length + suffix.length > 16 * 1024 * 1024);
+  async function* chunks() {
+    yield prefix;
+    for (let i=0; i<repeats; i++) yield block;
+    yield suffix;
+  }
+  const result = await inspectSwsSourceStream(chunks(), 'SWS-KART.001');
+  assert.equal(result.counts.find(item => item.code === 'S001').observed, 2);
+  assert.deepEqual(result.warnings, []);
+  assertPrivate(result);
+});
+
+test('Streaming-Vorprüfung begrenzt die Dateigröße auf 128 MiB', async () => {
+  assert.equal(swsPreviewMaxBytes, 128 * 1024 * 1024);
+  const block = bytes(Array(1024).fill('D002 ' + 'x'.repeat(1018)));
+  async function* chunks() {
+    let remaining = swsPreviewMaxBytes;
+    while (remaining > 0) {
+      const length = Math.min(remaining, block.length);
+      yield block.subarray(0,length);
+      remaining -= length;
+    }
+    yield Uint8Array.of(10);
+  }
+  await assert.rejects(() => inspectSwsSourceStream(chunks(), 'SWS-KART.001'), error => {
+    assert.equal(error.message, 'Die Datei überschreitet die Größe für die lokale Prüfung.');
+    assertPrivate(error.message);
+    return true;
+  });
 });

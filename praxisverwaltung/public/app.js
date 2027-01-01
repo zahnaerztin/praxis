@@ -9823,7 +9823,7 @@ function migrationPeriodFilter(from,to) {
 function swsPreviewPanel() {
   return panel('Systemwechseldatei vorprüfen','<div class="panel-copy" id="sws-preview">' +
     '<p>Wählen Sie eine Datei SWS-KART.nnn aus dem Exportordner SWSEXP. Die Vorprüfung zeigt die vorhandenen Satzarten ' +
-    'und vergleicht ihre Anzahl mit den Angaben im Export. Die Datei darf höchstens 16 MiB groß sein und bleibt in diesem Browser.</p>' +
+    'und vergleicht ihre Anzahl mit den Angaben im Export. Die Datei darf höchstens 128 MiB groß sein und bleibt in diesem Browser.</p>' +
     '<form><label>Systemwechseldatei<input type="file" required></label>' +
     '<div class="actions"><button class="btn" type="submit">Datei vorprüfen</button></div></form>' +
     '<p role="alert" data-sws-error hidden></p><div data-sws-result aria-live="polite"></div>' +
@@ -9853,13 +9853,27 @@ function setupSwsPreview(screen) {
     error.hidden = true;
     result.textContent = 'Datei wird vorgeprüft …';
     try {
-      const {inspectSwsSource,swsPreviewMaxBytes} = await import('./sws-preview.mjs');
-      if (file.size > swsPreviewMaxBytes) throw new Error('Die Datei darf höchstens 16 MiB groß sein.');
-      let bytes;
-      try { bytes = new Uint8Array(await file.arrayBuffer()); }
-      catch { throw new Error('Die Datei konnte nicht gelesen werden. Wählen Sie sie erneut aus.'); }
+      const report = await new Promise((resolve,reject) => {
+        const worker = new Worker('./sws-preview-worker.mjs',{type:'module'});
+        function settle(callback,value) {
+          worker.terminate();
+          window.removeEventListener('hashchange',cancel);
+          callback(value);
+        }
+        function cancel() { settle(reject,new DOMException('Vorprüfung abgebrochen.','AbortError')); }
+        window.addEventListener('hashchange',cancel,{once:true});
+        worker.addEventListener('message',({data}) => {
+          if (data.error) settle(reject,new Error(data.error));
+          else settle(resolve,data.report);
+        },{once:true});
+        worker.addEventListener('error',() => {
+          settle(reject,new Error('Die lokale Vorprüfung konnte nicht gestartet werden.'));
+        },{once:true});
+        try { worker.postMessage({file}); }
+        catch { settle(reject,new Error('Die Datei konnte nicht geöffnet werden. Wählen Sie sie erneut aus.')); }
+      });
       if (!screen.isConnected) return;
-      const {version,encoding,exportDate,stamp,counts,warnings} = inspectSwsSource(bytes,file.name);
+      const {version,encoding,exportDate,stamp,counts,warnings} = report;
       const rows = counts.map(({code,label,observed,declared}) => [
         esc(code),esc(label),esc(observed),declared == null ? '–' : esc(declared) +
           (declared !== observed ? ' ' + status('Abweichung') : ''),
@@ -9871,8 +9885,8 @@ function setupSwsPreview(screen) {
         ['Schnittstellenversion',version],['Zeichensatz',encoding],['Exportdatum',displayDate(exportDate)],['Stempelnummer',String(stamp)],
       ]) + findings + table(['Satzart','Inhalt','Gezählt','Laut Export'],rows,'Keine Satzarten gefunden.','Satzarten der Systemwechseldatei');
     } catch (problem) {
-      if (!screen.isConnected) return;
       result.replaceChildren();
+      if (!screen.isConnected || problem.name === 'AbortError') return;
       error.textContent = problem.message || 'Die Datei konnte nicht vorgeprüft werden.';
       error.hidden = false;
     } finally {

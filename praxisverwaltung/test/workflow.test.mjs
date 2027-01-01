@@ -4678,12 +4678,18 @@ test('external eEB evidence only changes a case after scoped verification and pr
   await upload(foreign,xml,filename,422);
   const stored = await upload(parent,xml);
   assert.deepEqual(await upload(parent,xml),{id:stored.id,existing:true});
+  const partialBundle = randomUUID();
+  const partialXml = eebFixture({...identity,bundle:partialBundle,from:'2026-12-01',until:date})
+    .replace('<end value="' + date + '"/>','');
+  const partialProof = await upload(parent,partialXml,'EEEB0_BES_' + partialBundle + '.p7s');
   await office('gkv/cases/' + parent.id + '/eeb-tests?version=1',xml,409,'POST',{'X-Praxis-EEB-Test':'1'});
   const notPromotable = randomUUID();
   const testXml = eebFixture({...identity,bundle:notPromotable,legacy:true,from:'2026-12-01',until:date});
   await office('gkv/cases/' + parent.id + '/eeb-tests?version=1',testXml,200,'POST',{'X-Praxis-EEB-Test':'1'});
   await upload(parent,testXml,'EEEB0_BES_' + notPromotable + '.p7s',409);
-  const parsed = (await office(path(parent.id)))[0];
+  const entries = await office(path(parent.id));
+  const parsed = entries.find(entry => entry.id === stored.id);
+  assert.match(entries.find(entry => entry.id === partialProof.id).proofIssue,/Leistungszeitraum ist unvollständig/);
   assert.deepEqual(parsed.period,{from:'2026-12-01',until:date});
   assert.equal(parsed.sourceFilename,filename);
   assert.equal((await office('records/' + parent.id)).data.proof,'Nachweis ausstehend');
@@ -4699,6 +4705,7 @@ test('external eEB evidence only changes a case after scoped verification and pr
   const action = path(parent.id) + '/action';
   const confirm = {action:'apply',version:parent.version,document:stored.id,confirmed:true,ik:'100000001',mainIkConfirmed:true,
     receivedOn:'2026-12-02',coverageFrom:'2026-12-01',coverageUntil:date,reference:'Fiktive externe Signaturprüfung und KIM-Eingang'};
+  await office(action,{...confirm,document:partialProof.id},409);
   await office(action,{...confirm,confirmed:false},400);
   await office(action,{...confirm,mainIkConfirmed:false},400);
   await office(action,{...confirm,coverageFrom:'2026-11-30'},422);

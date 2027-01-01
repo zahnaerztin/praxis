@@ -2082,7 +2082,7 @@ function gkvSubmissionPanel(id,submissions) {
     (submissions.length ? submissions.map(({scope,events,options,openQuery,id:submission}) => {
       const head = events.at(-1);
       return '<details class="qm-review"><summary>' + esc(scope.department + ' · ' + displayDate(scope.from) + ' bis ' + displayDate(scope.until)) +
-        ' · ' + esc(gkvSubmissionStatus[head.data.action]) + (openQuery ? ' · Rückfrage offen' : '') + '</summary>' +
+        ' · ' + esc(gkvSubmissionStatus[head.data.action]) + (openQuery && head.id !== openQuery.id ? ' · Rückfrage offen' : '') + '</summary>' +
         detailList([['Externe Abrechnungsdatei',scope.file],['Positionen der Prüffassung',String(scope.positions)],
           ['Fälle der Prüffassung',String(scope.cases)],['BEMA-Punkte der Prüffassung',gkvPoints(scope.pointsTimesTwo)]]) +
         (openQuery ? '<div class="payer-query"><strong>Offene Rückfrage vom ' + esc(displayDate(openQuery.data.date)) + '</strong>' +

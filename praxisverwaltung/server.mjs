@@ -12382,25 +12382,41 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const {attachment,...envelope} = readEbzTestEnvelope(bytes);
     return {...envelope,attachmentSize:attachment.length,attachmentDigest:sha(attachment)};
   });
-  route('POST', /^\/api\/ebz\/([0-9a-f-]+)\/test-delivery-reports$/, clinicalRoles, async ({req,account,match}) => {
+  const ebzFeedbackReviewKey = (digest,entryId,dispatchId) => sha(JSON.stringify([digest,entryId,dispatchId || null]));
+  function ebzFeedbackReview(entryId,feedback,dispatchId,digest,existing) {
+    const {id,order_number,plan_version,patient,title,simulated_date,message_type} = get(ebzSummary + ' WHERE e.id=?',entryId);
+    const dispatch = dispatchId ? get('SELECT id,message_id,simulated_date FROM ebz_test_dispatches WHERE id=?',dispatchId) : null;
+    return {entry:{id,order_number,plan_version,patient,title,simulated_date,message_type},feedback,dispatch,existing,
+      reviewKey:ebzFeedbackReviewKey(digest,entryId,dispatchId)};
+  }
+  function confirmEbzFeedbackReview(req,digest,entryId,dispatchId) {
+    check(req.headers['x-praxis-ebz-preview'] === ebzFeedbackReviewKey(digest,entryId,dispatchId),
+      'Die Datei oder die zugehörige Testübergabe hat sich geändert. Prüfen Sie die Vorschau erneut.',409);
+  }
+  route('POST', /^\/api\/ebz\/(?:([0-9a-f-]+)\/test-delivery-reports(?:\/(preview))?|test-delivery-reports\/(preview))$/,
+    clinicalRoles, async ({req,account,match}) => {
     check(req.headers['content-type']?.split(';')[0] === 'message/rfc822','Laden Sie einen EML-Zustellbericht hoch.',415);
     check(req.headers['x-praxis-ebz-test'] === '1','Bestätigen Sie den Einsatz ausschließlich fiktiver Testdaten.');
     const bytes = await requestBytes(req,ebzDsnLimit);
     const report = readEbzTestDsn(bytes);
     const digest = sha(bytes);
+    const preview = Boolean(match[2] || match[3]);
     return transaction(db, () => {
-      check(!withdrawnTherapyExport(match[1]),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       const dispatch = get('SELECT id,export,simulated_date FROM ebz_test_dispatches WHERE message_id=? AND revoked_at IS NULL',report.inReplyTo);
       check(dispatch,'Zur KIM-Message-ID ist keine aktive Testübergabe dokumentiert.',404);
-      check(dispatch.export === match[1],'Der Zustellbericht gehört zu einem anderen Testvorgang.',422);
+      check(!match[1] || dispatch.export === match[1],'Der Zustellbericht gehört zu einem anderen Testvorgang.',422);
+      check(!withdrawnTherapyExport(dispatch.export),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       check(localDay(new Date(report.reportedAt)) >= dispatch.simulated_date,'Der Zustellbericht liegt zeitlich vor der Testübergabe.',422);
       const existing = get('SELECT id,dispatch FROM ebz_test_delivery_reports WHERE digest=?',digest);
       if (existing) {
         check(existing.dispatch === dispatch.id,'Der Zustellbericht ist bereits einer anderen Testübergabe zugeordnet.',409);
-        return {id:existing.id,existing:true};
+      } else {
+        check(!report.messageId || !get('SELECT 1 FROM ebz_test_delivery_reports WHERE notice_message_id=?',report.messageId),
+          'Es liegt bereits ein anderer Zustellbericht mit derselben Berichtskennung vor.',409);
       }
-      check(!report.messageId || !get('SELECT 1 FROM ebz_test_delivery_reports WHERE notice_message_id=?',report.messageId),
-        'Es liegt bereits ein anderer Zustellbericht mit derselben Berichtskennung vor.',409);
+      if (preview) return ebzFeedbackReview(dispatch.export,report,dispatch.id,digest,Boolean(existing));
+      if (req.headers['x-praxis-ebz-preview'] !== undefined) confirmEbzFeedbackReview(req,digest,dispatch.export,dispatch.id);
+      if (existing) return {id:existing.id,existing:true};
       const id = randomUUID();
       run(`INSERT INTO ebz_test_delivery_reports (id,dispatch,actor,imported_at,reported_at,notice_message_id,digest,report,eml)
         VALUES (?,?,?,?,?,?,?,?,?)`,id,dispatch.id,account.id,now(),report.reportedAt,report.messageId,digest,JSON.stringify(report),bytes);
@@ -12434,15 +12450,26 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       'Die KIM-Message-ID passt zu keiner aktiven Testübergabe dieses Antrags.',422);
     return {request:numbered,dispatch:null};
   }
-  route('POST', /^\/api\/ebz\/replies$/, clinicalRoles, async ({ req,account }) => {
+  route('POST', /^\/api\/ebz\/(?:([0-9a-f-]+)\/)?replies(?:\/(preview))?$/, clinicalRoles, async ({req,account,match}) => {
     check(req.headers['content-type']?.split(';')[0] === 'application/xml','Wählen Sie eine EBZ-XML-Testdatei.',415);
+    const [,expected,preview] = match;
+    if (expected || preview) {
+      check(req.headers['x-praxis-ebz-test'] === '1','Bestätigen Sie den Einsatz ausschließlich fiktiver Testdaten.');
+    }
     const bytes = await requestBytes(req,ebzUploadLimit);
     const message = readEbzTestReply(bytes);
     const digest = sha(bytes);
     return transaction(db, () => {
-      const existing = get('SELECT id,export FROM ebz_test_replies WHERE digest=?',digest);
-      if (existing) return {id:existing.id,entry:existing.export,existing:true};
+      const existing = get('SELECT id,export,message FROM ebz_test_replies WHERE digest=?',digest);
+      if (existing) {
+        check(!expected || existing.export === expected,'Die Test-Rückmeldung gehört zu einem anderen Testvorgang.',409);
+        const saved = JSON.parse(existing.message);
+        if (preview) return ebzFeedbackReview(existing.export,saved,saved.dispatchId,digest,true);
+        if (expected) confirmEbzFeedbackReview(req,digest,existing.export,saved.dispatchId);
+        return {id:existing.id,entry:existing.export,existing:true};
+      }
       const {request,dispatch:matchedDispatch} = resolveEbzTestReply(message);
+      check(!expected || request.id === expected,'Die Test-Rückmeldung gehört zu einem anderen Testvorgang.',409);
       let dispatch = matchedDispatch;
       check(!withdrawnTherapyExport(request.id),'Dieser Testexport wurde intern zurückgestellt; eine externe Übermittlung muss manuell geklärt werden.',409);
       const originalHeader = readEbzTestExportHeader(request.xml);
@@ -12556,6 +12583,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(message.date >= request.simulated_date && (!message.decided || message.decided >= request.simulated_date),
         'Die Test-Rückmeldung liegt zeitlich vor dem Testantrag.',422);
       if (dispatch) message.dispatchId = dispatch.id;
+      if (preview) return ebzFeedbackReview(request.id,message,dispatch?.id,digest,false);
+      if (expected) confirmEbzFeedbackReview(req,digest,request.id,dispatch?.id);
       const id = randomUUID();
       run(`INSERT INTO ebz_test_replies (id,export,actor,imported_at,digest,kind,message,xml) VALUES (?,?,?,?,?,?,?,?)`,
         id,request.id,account.id,now(),digest,message.type,JSON.stringify(message),bytes);

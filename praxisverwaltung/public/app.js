@@ -5201,7 +5201,8 @@ async function payers(filter = '') {
         esc(row.plan_version) + '</small>',esc(row.patient),
       esc(row.order_number),esc(row.schema_version),esc(displayDate(row.simulated_date)),esc(row.dispatch_count),esc(row.reply_count),
     ]),'EBZ-Testdateien lassen sich aus dem HKP, dem PAR-Erstbefund oder einer UPT-Erhebung erstellen.'),state.recovery ? '' :
-      button('KIM-Testhülle prüfen','ebz-envelope-check','file') + button('Test-Rückmeldung importieren','ebz-import','plus')) : '') +
+      button('KIM-Testhülle prüfen','ebz-envelope-check','file') + button('Test-Zustellbericht importieren','ebz-dsn','plus') +
+      button('Test-Rückmeldung importieren','ebz-import','plus')) : '') +
     panel('Anbindungen','<div class="connection-list payer-connections"><div><strong>easyTI / KIM</strong><span class="status amber">Ohne Anbindung</span><p>Für die Integration ist ein easyTI-Partnerzugang erforderlich.</p></div><div><strong>EBZ-Übermittlung und KZV-Abrechnung</strong><span class="status amber">Ohne Anbindung</span><p>Testanträge und Test-Rückmeldungen können lokal verarbeitet werden.</p></div>' +
       '<div><strong>Elektronische Ersatzbescheinigung</strong><p>Praxis-QR-Code für die Kassen-App bereitstellen.</p>' + link('Praxis-QR-Code öffnen','eeb','file') + '</div></div>');
 }
@@ -5343,7 +5344,7 @@ async function ebzDetail(id) {
       (kfoCourse?.correctionEligible && !state.recovery ? button('Nach Absprache berichtigen',
         (kfoCourse.paperId ? (kfoCourse.kind === 'additional' ? 'kfo-paper-additional:' : 'kfo-paper-course:') :
           (kfoCourse.kind === 'additional' ? 'kfo-additional:' : 'kfo-course:')) + (kfoCourse.paperId || entry.plan) + ':' + entry.id,'edit') : '') +
-      (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
+      (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import:' + entry.id,'plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
         [kbr || cpt || pmb ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
@@ -5584,23 +5585,6 @@ async function ebzHkpAmendmentForm(id) {
   form.elements.confirmed.required = true;
   form.elements.synthetic.required = true;
 }
-function ebzDeliveryReportForm(id) {
-  modal('EBZ-Test-Zustellbericht importieren',
-    '<p>Wählen Sie die unveränderte EML-Datei aus der KIM-Testumgebung. Die ursprüngliche KIM-Message-ID im Bericht muss zur dokumentierten Testübergabe passen.</p>' +
-    '<label>EML-Datei<input type="file" name="file" accept=".eml,message/rfc822" required></label>' +
-    boolField('synthetic','Die Datei enthält ausschließlich fiktive Testdaten.'),'Test-Zustellbericht importieren',async form => {
-    const data = new FormData(form);
-    if (!data.has('synthetic')) throw new Error('Bestätigen Sie den Einsatz ausschließlich fiktiver Testdaten.');
-    const file = data.get('file');
-    if (!file?.size || file.size > 2 * 1024 * 1024) throw new Error('Wählen Sie einen EML-Zustellbericht bis 2 MiB.');
-    const result = await api('/ebz/' + id + '/test-delivery-reports','POST',file,{
-      'Content-Type':'message/rfc822','X-Praxis-EBZ-Test':'1',
-    });
-    success(result.existing ? 'Der Test-Zustellbericht ist bereits erfasst.' : 'Test-Zustellbericht zugeordnet.');
-    await render();
-  });
-  dialog.querySelector('[name="synthetic"]').required = true;
-}
 async function ebzDispatchForm(id) {
   const {entry,amendmentDispatchProblem,hkpNoticeDispatchProblem,hkpExtension,hkpExpiryDate} = await api('/ebz/' + id);
   const problem = amendmentDispatchProblem || hkpNoticeDispatchProblem;
@@ -5654,21 +5638,63 @@ function ebzEnvelopeCheckForm() {
     },{focusErrors:true});
   dialog.querySelector('[name="synthetic"]').required = true;
 }
-function ebzImportForm() {
-  modal('EBZ-Test-Rückmeldung importieren',
-    '<p>Wählen Sie eine unverschlüsselte XML-Testdatei mit der Kennung TEBZ0. Bei technischen Fehlern ohne Antragsnummer erfolgt die Zuordnung über die dokumentierte KIM-Message-ID.</p>' +
-    '<label>XML-Datei<input type="file" name="file" accept=".xml,application/xml,text/xml" required></label>' +
-    boolField('synthetic','Die Datei enthält ausschließlich fiktive Testdaten.'),'Testdatei importieren',async form => {
-    const formData = new FormData(form);
-    const file = formData.get('file');
-    if (!formData.has('synthetic')) throw new Error('Bestätigen Sie, dass die Datei ausschließlich fiktive Testdaten enthält.');
-    if (!file?.size || file.size > 256 * 1024) throw new Error('Wählen Sie eine XML-Datei bis 256 KiB.');
-    const result = await api('/ebz/replies','POST',file);
-    success(result.existing ? 'Diese Testdatei ist bereits erfasst.' : 'Test-Rückmeldung dem Antrag zugeordnet.');
-    if (location.hash === '#ebz/' + result.entry) await render();
-    else go('ebz/' + result.entry);
-  });
+function ebzFeedbackPreviewForm(kind,id = '') {
+  const dsn = kind === 'dsn';
+  const resource = dsn ? 'test-delivery-reports' : 'replies';
+  const contentType = dsn ? 'message/rfc822' : 'application/xml';
+  const limit = dsn ? 2 * 1024 * 1024 : 256 * 1024;
+  const path = '/ebz/' + (id ? id + '/' : '') + resource + '/preview';
+  modal(dsn ? 'EBZ-Test-Zustellbericht prüfen' : 'EBZ-Test-Rückmeldung prüfen',
+    (dsn ? '<p>Wählen Sie die unveränderte EML-Datei aus der KIM-Testumgebung. Die ursprüngliche KIM-Message-ID wird mit den dokumentierten Testübergaben abgeglichen.</p>' :
+      '<p>Wählen Sie eine unverschlüsselte XML-Testdatei mit der Kennung TEBZ0. Technische Fehler ohne Antragsnummer werden über die dokumentierte KIM-Message-ID zugeordnet.</p>') +
+    '<p>Vor der Zuordnung sehen Sie den gefundenen Testvorgang und müssen ihn bestätigen.</p>' +
+    (dsn ? '<label>EML-Datei (höchstens 2 MiB)<input type="file" name="file" accept=".eml,message/rfc822" required></label>' :
+      '<label>XML-Datei (höchstens 256 KiB)<input type="file" name="file" accept=".xml,application/xml,text/xml" required></label>') +
+    boolField('synthetic','Die Datei enthält ausschließlich fiktive Testdaten.'),'Vorschau anzeigen',async form => {
+      if (!form.elements.synthetic.checked) throw new Error('Bestätigen Sie, dass die Datei ausschließlich fiktive Testdaten enthält.');
+      const file = form.elements.file.files[0];
+      if (!file?.size || file.size > limit) throw new Error(dsn ? 'Wählen Sie einen EML-Zustellbericht bis 2 MiB.' : 'Wählen Sie eine XML-Datei bis 256 KiB.');
+      const review = await api(path,'POST',file,{'Content-Type':contentType,'X-Praxis-EBZ-Test':'1'});
+      return () => ebzFeedbackConfirm(kind,file,review);
+    },{focusErrors:true});
   dialog.querySelector('[name="synthetic"]').required = true;
+}
+function ebzFeedbackConfirm(kind,file,review) {
+  const dsn = kind === 'dsn';
+  const {entry,feedback,dispatch,existing,reviewKey} = review;
+  const recipientRows = dsn ? (feedback.recipients || []).map(recipient => [
+    esc(recipient.recipient || '–'),esc(dsnActions[recipient.action] || recipient.action),
+    esc(recipient.status),esc(recipient.diagnostic),
+  ]) : [];
+  const errorRows = !dsn ? (feedback.errors || []).map(error => [esc(error.code),esc(error.text),esc(error.path)]) : [];
+  modal(existing ? 'Bereits erfasster Testvorgang' : 'Zuordnung der Testdatei bestätigen',
+    '<p>' + (existing ? 'Diese Testdatei wurde bereits zugeordnet. Sie können den zugehörigen Vorgang öffnen.' :
+      'Prüfen Sie den gefundenen Testvorgang und die Rückmeldung. Erst nach Ihrer Bestätigung wird die Datei zugeordnet und gespeichert.') + '</p>' +
+    detailList([['Testperson',entry.patient],['Testvorgang',entry.title],['Antrags- oder Mitteilungsnummer',entry.order_number],
+      ['Fassung',String(entry.plan_version)],['Testdatum',displayDate(entry.simulated_date)],['Nachrichtentyp des Vorgangs',entry.message_type]]) +
+    (dsn ? detailList([['KIM-Message-ID des Ausgangs',feedback.inReplyTo],['Message-ID des Berichts',feedback.messageId],
+      ['Zeitpunkt des Berichts',feedback.reportedAt]]) +
+      table(['Empfänger','Zustellaktion','Statuscode','Diagnose'],recipientRows,'Keine Empfängerangaben.') :
+      detailList([['Art der Rückmeldung',feedback.type],['Erstellt',displayDate(feedback.date)],
+        ...(feedback.decided ? [['Entscheidungsdatum',displayDate(feedback.decided)]] : []),
+        ['Ergebnis',feedback.outcome],...(feedback.orderNumber ? [['Nummer laut Rückmeldung',feedback.orderNumber]] : []),
+        ...(feedback.messageId ? [['KIM-Message-ID laut Rückmeldung',feedback.messageId]] : []),
+        ...(feedback.expectedPayerId ? [['IK laut Testantrag',feedback.expectedPayerId],['IK laut Rückmeldung',feedback.payerId]] : [])]) +
+      (errorRows.length ? table(['Fehlernummer','Fehlertext','Feldverweis'],errorRows) : '')) +
+    (dispatch ? detailList([['Zugeordnete Testübergabe',dispatch.message_id],['Simuliertes Versanddatum',displayDate(dispatch.simulated_date)]]) : '') +
+    (existing ? '' : boolField('confirmed','Ich habe den Testvorgang und die Zuordnung der Datei geprüft.')),
+    existing ? 'Vorgang öffnen' : 'Zuordnung bestätigen',async form => {
+      if (!existing) {
+        if (!form.elements.confirmed.checked) throw new Error('Bestätigen Sie die geprüfte Zuordnung.');
+        await api('/ebz/' + entry.id + '/' + (dsn ? 'test-delivery-reports' : 'replies'),'POST',file,{
+          'Content-Type':dsn ? 'message/rfc822' : 'application/xml',
+          'X-Praxis-EBZ-Test':'1','X-Praxis-EBZ-Preview':reviewKey,
+        });
+        success(dsn ? 'Test-Zustellbericht zugeordnet.' : 'Test-Rückmeldung zugeordnet.');
+      }
+      return () => location.hash === '#ebz/' + entry.id ? render() : go('ebz/' + entry.id);
+    },{focusErrors:true});
+  if (!existing) dialog.querySelector('[name="confirmed"]').required = true;
 }
 const messageStages = {open:'Offen',waiting:'Wartet',done:'Erledigt'};
 const messageDue = thread => Boolean(thread.work?.stage !== 'done' && thread.work?.due && thread.work.due <= state.today);
@@ -15307,11 +15333,11 @@ async function runAction(action, target) {
       success('Kenntnisnahme erfasst.');
       await render();
       break;
-    case 'ebz-import': ebzImportForm(); break;
+    case 'ebz-import': ebzFeedbackPreviewForm('xml',a); break;
     case 'ebz-envelope-check': ebzEnvelopeCheckForm(); break;
     case 'ebz-dispatch': await ebzDispatchForm(a); break;
     case 'ebz-dispatch-revoke': revokeEbzDispatchForm(a,b); break;
-    case 'ebz-dsn': ebzDeliveryReportForm(a); break;
+    case 'ebz-dsn': ebzFeedbackPreviewForm('dsn',a); break;
     case 'ebz-hkp-extension': await ebzHkpExtensionForm(a,b); break;
     case 'ebz-hkp-amendment': await ebzHkpAmendmentForm(a); break;
     case 'ebz-plan': {

@@ -221,6 +221,8 @@ function failure(node) {
     check(item.Fehlernummer !== '99998' || item.Fehlertext,'Für den Fehler 99998 fehlt der Fehlertext.');
     return {code:item.Fehlernummer,text:item.Fehlertext || '',path:item.XPath || ''};
   });
+  check(!errors.some(error => error.code === '01001') || errors.some(error => error.text.trim()),
+    'Bei einem XML-Schemafehler muss die Fehlernachricht den Fehlertext des XML-Parsers enthalten.');
   const noOrderNumber = new Set(['01201','01202','01307','01309','01310','01311','01313']);
   check(!data.Antragsnummer_Mitteilungsnummer || !errors.some(error => noOrderNumber.has(error.code)),
     'Bei diesem technischen Fehler darf keine Antrags- oder Mitteilungsnummer übermittelt werden.');

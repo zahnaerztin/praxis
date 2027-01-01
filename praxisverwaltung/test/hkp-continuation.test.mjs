@@ -101,6 +101,8 @@ test('continuation binds external settlement, exact historical basis, remaining 
   const feeContext = await team(feePath);
   assert.equal(feeContext.origin.id,draftId);
   assert.equal(feeContext.origin.items[0].code,'22');
+  assert.deepEqual(feeContext.origin.items[0].previousPercentOptions,[50,75]);
+  assert.deepEqual(feeContext.origin.items[1].previousPercentOptions,[]);
   const feeInput = {version:followAccepted.version,payer:followPayer.id,payerVersion:followApproval.version,
     note:'Ursprüngliches Honorar und Rest fachlich abgeglichen',confirmed:true,positions:[
       {sourceIndex:0,fullAmount:'400',previousPercent:'50',remainingAmount:'199,99',reference:'Fiktiver Nachweis Punktwert und Behandlungsstand'},

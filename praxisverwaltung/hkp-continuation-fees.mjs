@@ -1,5 +1,5 @@
 import { check, decimal, field, one } from './domain.mjs';
-import { bemaPartialBases,gozPartialBases } from './hkp-partial-codes.mjs';
+import { bemaPartialBases,bemaPartialDeferredBases,bemaPartialPercentOptions,gozPartialBases } from './hkp-partial-codes.mjs';
 const ancillary = new Set(['Labor','Material','Auslage']);
 
 /**
@@ -65,10 +65,14 @@ export function prepareContinuationFeeReview(invoice,input) {
           'Diese GOZ-Teilleistung benötigt eine zugeordnete Grundleistung und einen einzelnen Zahn.');
         previousPercent = gozPartialBases[code].percent;
       } else if (item.type === 'BEMA') {
+        check(!bemaPartialDeferredBases[code]?.includes(basis),
+          'BEMA 99c zu 98f benötigt eine gesonderte Prüfung der Interimsversorgung und der Abgrenzung zu 98g. Der Nachweis ist hier noch nicht strukturiert erfassbar.',409);
         check(Object.hasOwn(bemaPartialBases,code) && bemaPartialBases[code].includes(basis) &&
           (/^[1-4][1-8]$/.test(item.tooth || '') || /^99[BC]$/.test(code) && /^(?:OK|UK)$/.test(item.tooth || '')),
         'Diese BEMA-Teilleistung benötigt eine passende Grundleistung und eine eindeutige Region.');
         previousPercent = Number(one(String(value.previousPercent),['50','75'],'Geprüfter BEMA-Honorarstand'));
+        check(bemaPartialPercentOptions(code,basis).includes(previousPercent),
+          'Der geprüfte Honorarstand passt nicht zur BEMA-Teilleistung und ihrer Grundleistung.',409);
       } else check(false,'Für diese Teilleistungsart ist eine gesonderte fachliche Prüfung erforderlich.');
       // Auf einen Cent begrenzte Abweichung erkennt fehlerhafte Zuordnungen,
       // ohne eine verbindliche kaufmännische Rundung für die Abrechnung zu setzen.

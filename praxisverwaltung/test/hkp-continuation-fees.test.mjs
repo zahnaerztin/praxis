@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareContinuationFeeReview } from '../hkp-continuation-fees.mjs';
+import { bemaPartialBases,bemaPartialPercentOptions } from '../hkp-partial-codes.mjs';
 
 const invoice = {id:'invoice-1',kind:'invoice',patient:'patient-1',version:3,data:{status:'Freigegeben',number:'2026-001',
   hkpBilling:{plan:'plan-1',planVersion:4,partialReview:{id:'review-1',version:1}},items:[
@@ -59,4 +60,48 @@ test('a previously billed BEMA 99a is documented with zero remainder without blo
   assert.equal(result.positions[3].feeScope,'Anatomische Abformung nach BEMA 99a');
   assert.equal(result.remainingTotal,7500);
   assert.throws(() => prepareContinuationFeeReview(with99a,{...input,positions:[...input.positions,{...position99a,remainingAmount:'1'}]}));
+});
+
+test('BEMA 99b and 99c honour the verified fee share, keeping 98f as a documented clarification', () => {
+  const evaluate = (code,basis,percent) => {
+    const item = {type:'BEMA',code,partialBasis:basis,tooth:'OK',date:'2026-06-01',quantity:100,
+      amount:percent * 100,completion:'Teilleistung'};
+    return prepareContinuationFeeReview({...invoice,data:{...invoice.data,items:[item]}},{confirmed:true,note:'Fachlich geprüft',
+      positions:[{sourceIndex:0,fullAmount:'100',previousPercent:String(percent),remainingAmount:String(100-percent),
+        reference:'Ausgangsposition und Behandlungsstand geprüft'}]});
+  };
+  for (const basis of ['96A','96B','96C','97A','97B']) {
+    assert.deepEqual(bemaPartialPercentOptions('99b',basis.toLowerCase()),[50]);
+    assert.equal(evaluate('99b',basis,50).remainingTotal,5000);
+    assert.throws(() => evaluate('99b',basis,75),/Honorarstand passt nicht/);
+    assert.deepEqual(bemaPartialPercentOptions('99c',basis),[75]);
+    assert.equal(evaluate('99c',basis,75).remainingTotal,2500);
+    assert.throws(() => evaluate('99c',basis,50),/Honorarstand passt nicht/);
+  }
+  for (const basis of ['98E','98G','98H/1','98H/2']) {
+    assert.deepEqual(bemaPartialPercentOptions('99b',basis),[50,75]);
+    assert.equal(evaluate('99b',basis,50).remainingTotal,5000);
+    assert.equal(evaluate('99b',basis,75).remainingTotal,2500);
+    assert.deepEqual(bemaPartialPercentOptions('99c',basis),[75]);
+    assert.throws(() => evaluate('99c',basis,50),/Honorarstand passt nicht/);
+  }
+  assert.deepEqual(bemaPartialPercentOptions('22','20a'),[50,75]);
+  assert.deepEqual(bemaPartialPercentOptions('94a','92'),[75]);
+  assert.deepEqual(bemaPartialPercentOptions('94a','91a'),[50,75]);
+  assert.deepEqual(bemaPartialPercentOptions('94b','93a'),[50,75]);
+  assert.deepEqual(bemaPartialPercentOptions('94b','93b'),[50,75]);
+  const bridge = percent => {
+    const item = {type:'BEMA',code:'94a',partialBasis:'92',tooth:'16',date:'2026-06-01',quantity:100,
+      amount:percent * 100,completion:'Teilleistung'};
+    return prepareContinuationFeeReview({...invoice,data:{...invoice.data,items:[item]}},{confirmed:true,note:'Fachlich geprüft',
+      positions:[{sourceIndex:0,fullAmount:'100',previousPercent:String(percent),remainingAmount:String(100-percent),
+        reference:'Funktionsprüfung und weitere Maßnahmen geprüft'}]});
+  };
+  assert.equal(bridge(75).remainingTotal,2500);
+  assert.throws(() => bridge(50),/Honorarstand passt nicht/);
+  assert.deepEqual(bemaPartialPercentOptions('99a','96a'),[]);
+  assert.deepEqual(bemaPartialPercentOptions('99c','98f'),[]);
+  assert.deepEqual(bemaPartialPercentOptions('unbekannt','96a'),[]);
+  assert.equal(bemaPartialBases['99C'].includes('98F'),false);
+  assert.throws(() => evaluate('99c','98f',75),/Interimsversorgung.*98g/);
 });

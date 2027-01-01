@@ -7368,6 +7368,7 @@ async function hkpFeeReviewForm(id) {
   const selectedApproval = approvalOptions.some(([key]) => key === previousApproval) ? previousApproval :
     approvalOptions.length === 1 ? approvalOptions[0][0] : '';
   const positions = record.origin.items.map((item,index) => ({item,index})).filter(({item}) => !['Labor','Material','Auslage'].includes(item.type));
+  const bemaFraction = item => item.type === 'BEMA' && item.completion === 'Teilleistung' && item.code.toUpperCase() !== '99A';
   const rows = positions.map(({item,index}) => {
     const done = item.completion === 'Vollständig' || item.type === 'BEMA' && item.code.toUpperCase() === '99A';
     const saved = previousPositions.get(index);
@@ -7378,8 +7379,11 @@ async function hkpFeeReviewForm(id) {
       (item.type === 'BEMA' && item.code.toUpperCase() === '99A' ?
         '<p>Die berechnete anatomische Abformung wird hier mit Rest 0 dokumentiert; dies sagt nichts über das übrige Prothesenhonorar aus.</p>' : '') + grid(
         input('fullAmount','Geprüftes volles Honorar dieser Position (€)',decimal(done ? item.amount : saved?.fullAmount),'text',true) +
-        (item.type === 'BEMA' && !done ? select('previousPercent','Geprüfter BEMA-Honorarstand',[['','Bitte auswählen'],['50','50 %'],['75','75 %']],
-          saved?.previousPercent == null ? '' : String(saved.previousPercent)) : '') +
+        (bemaFraction(item) && item.previousPercentOptions.length ? select('previousPercent','Geprüfter BEMA-Honorarstand',
+          [['','Bitte auswählen'],...item.previousPercentOptions.map(percent => [String(percent),percent + ' %'])],
+          item.previousPercentOptions.includes(saved?.previousPercent) ? String(saved.previousPercent) : '') : '') +
+        (bemaFraction(item) && (item.previousPercentNote || !item.previousPercentOptions.length) ?
+          '<p>' + esc(item.previousPercentNote || 'Prüfen Sie den Honorarstand für diese Kombination gesondert.') + '</p>' : '') +
         input('remainingAmount','Geprüftes Resthonorar (€)',decimal(done ? 0 : saved?.remainingAmount),'text',true) +
         area('reference','Nachweis und fachlicher Prüfvermerk',saved?.reference)) + '</fieldset>';
   }).join('');
@@ -7401,6 +7405,9 @@ async function hkpFeeReviewForm(id) {
     });
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
+  if (positions.some(({item}) => bemaFraction(item) && !item.previousPercentOptions.length)) {
+    form.querySelector('button[type="submit"]').disabled = true;
+  }
   form.querySelectorAll('[data-fee-reviewed-in-full]').forEach(row => {
     row.querySelector('[name="fullAmount"]').readOnly = true;
     row.querySelector('[name="remainingAmount"]').readOnly = true;

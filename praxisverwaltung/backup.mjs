@@ -835,7 +835,15 @@ function summary(db) {
       i.kind IS NOT 'invoice' OR i.patient IS NOT r.patient OR iv.record IS NULL OR
       json_extract(fv.data,'$.hkp.continuation.invoice.id') IS NOT i.id OR
       json_extract(fv.data,'$.hkp.continuation.invoice.version') IS NOT iv.version OR
+      json_extract(iv.data,'$.hkpBilling.plan') IS NOT json_extract(v.data,'$.plan.id') OR
+      json_extract(iv.data,'$.hkpBilling.planVersion') IS NOT json_extract(v.data,'$.plan.version') OR
+      json_extract(fv.data,'$.hkp.continuation.plan.id') IS NOT json_extract(v.data,'$.plan.id') OR
+      json_extract(fv.data,'$.hkp.continuation.plan.version') IS NOT json_extract(v.data,'$.plan.version') OR
+      json_extract(fv.data,'$.hkp.continuation.review.id') IS NOT json_extract(v.data,'$.review.id') OR
+      json_extract(fv.data,'$.hkp.continuation.review.version') IS NOT json_extract(v.data,'$.review.version') OR
       p.kind IS NOT 'payer' OR p.patient IS NOT r.patient OR pv.record IS NULL OR
+      json_extract(pv.data,'$.plan') IS NOT f.id OR json_extract(pv.data,'$.planBasis.version') IS NOT fv.version OR
+      json_extract(pv.data,'$.event.recordedVersion') IS NOT pv.version OR
       json_extract(pv.data,'$.event.hkpDecision.planVersion') IS NOT fv.version OR
       json_extract(pv.data,'$.event.hkpDecision.status') IS NOT 'Genehmigt') LIMIT 1`).get();
   assert(!invalidFeeReview,'Ein Resthonorar-Prüfstand verweist nicht auf gesicherte Folgeplan-, Teilrechnungs- und Bescheidfassungen.');

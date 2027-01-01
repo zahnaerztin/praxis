@@ -8,6 +8,33 @@ export const bemaPartialBases = {
   '94B':['93A','93B'],
   '99A':denture,'99B':denture,'99C':denture,
 };
+// Die amtlich genannte Kombination 99c/98f benötigt u. a. den Nachweis der
+// Interimsversorgung und den Ausschluss einer mit 98g abgegoltenen Leistung.
+// Diese Tatsachen sind im derzeitigen Rechnungsmodell nicht strukturiert belegt.
+export const bemaPartialDeferredBases = {'99C':['98F']};
+
+// Zulässige fachlich zu bestätigende Anteile; kein Gebührenbetrag und keine
+// automatische Feststellung des tatsächlichen Behandlungsfortschritts.
+export function bemaPartialPercentOptions(code,basis) {
+  code = String(code || '').toUpperCase();
+  basis = String(basis || '').toUpperCase();
+  if (code === '99A' || !Object.hasOwn(bemaPartialBases,code) || !bemaPartialBases[code].includes(basis)) return [];
+  if (code === '99B' && /^(?:96[ABC]|97[AB])$/.test(basis)) return [50];
+  if (code === '94A' && basis === '92') return [75];
+  if (code === '99C') return [75];
+  return [50,75];
+}
+export function bemaPartialPercentNote(code,basis) {
+  const partial = String(code || '').toUpperCase();
+  const base = String(basis || '').toUpperCase();
+  if (bemaPartialDeferredBases[partial]?.includes(base)) {
+    return 'Prüfen Sie die Interimsversorgung und die Abgrenzung zu BEMA 98g für diese Position gesondert.';
+  }
+  if (partial === '99B' && /^(?:98E|98G|98H\/[12])$/.test(base)) {
+    return 'Dokumentieren Sie bei einem Honorarstand von 75 % die Einprobe der Metallbasis im Prüfvermerk.';
+  }
+  return '';
+}
 export const gozPartialBases = {
   '2230':{percent:50,bases:['2200','2210','2220']},
   '2240':{percent:75,bases:['2200','2210','2220']},

@@ -204,6 +204,7 @@ export function openDatabase(path) {
       uploaded TEXT NOT NULL, author TEXT NOT NULL REFERENCES accounts(id), PRIMARY KEY(batch,line)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS sws_prosthetic_ebz_order ON sws_prosthetic_ebz_files(order_number);
+    CREATE INDEX IF NOT EXISTS sws_prosthetic_ebz_uploaded ON sws_prosthetic_ebz_files(uploaded,batch,line);
     CREATE TRIGGER IF NOT EXISTS sws_prosthetic_ebz_no_update BEFORE UPDATE ON sws_prosthetic_ebz_files
       BEGIN SELECT RAISE(ABORT,'SWS EBZ evidence is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS sws_prosthetic_ebz_no_delete BEFORE DELETE ON sws_prosthetic_ebz_files

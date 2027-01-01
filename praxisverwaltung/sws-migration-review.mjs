@@ -14,10 +14,11 @@ export function swsBatchCounts(events) {
   return counts;
 }
 
-export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles},includeProsthetic = false) {
+export function swsMigrationTotals({batches,ebzFiles,receivables,labFiles,zeEbzFiles},includeProsthetic = false) {
   const totals = {batches:batches.length,services:0,findings:0,psi:0,par:0,invoiceRows:0,
     ebzFiles:ebzFiles.length,linkedReceivables:receivables.length,linkedOpening:0};
   if (Array.isArray(labFiles)) totals.labFiles = labFiles.length;
+  if (Array.isArray(zeEbzFiles)) totals.zeEbzFiles = zeEbzFiles.length;
   if (includeProsthetic) totals.prosthetic = 0;
   const keys = includeProsthetic ? [...countKeys,'prosthetic'] : countKeys;
   for (const batch of batches) for (const key of keys) totals[key] += batch.counts[key];
@@ -46,24 +47,35 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
   verify(isObject(archive) && Array.isArray(archive.batches) && Array.isArray(archive.ebzFiles) &&
     Array.isArray(archive.receivables) && isObject(archive.totals));
   const includesLabFiles = Object.hasOwn(archive,'labFiles');
+  const includesZeEbzFiles = Object.hasOwn(archive,'zeEbzFiles');
   const includesProsthetic = Object.hasOwn(archive.totals,'prosthetic');
   const keys = includesProsthetic ? [...countKeys,'prosthetic'] : countKeys;
-  if (includesLabFiles) verify(Array.isArray(archive.labFiles) &&
-    archive.batches.length + archive.ebzFiles.length + archive.labFiles.length + archive.receivables.length <= 25000);
+  if (includesLabFiles) verify(Array.isArray(archive.labFiles));
+  if (includesZeEbzFiles) verify(Array.isArray(archive.zeEbzFiles));
+  if (includesLabFiles || includesZeEbzFiles) verify(archive.batches.length + archive.ebzFiles.length +
+    (archive.labFiles?.length || 0) + (archive.zeEbzFiles?.length || 0) + archive.receivables.length <= 25000);
   const record = db.prepare(`SELECT r.kind,r.patient,r.created,v.timestamp,v.data FROM records r
     JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.id=?`);
   const file = db.prepare('SELECT batch,line,uploaded FROM sws_par_ebz_files WHERE batch=? AND line=?');
   if (includesLabFiles) verify(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sws_lab_files'").get());
   const labFile = includesLabFiles ? db.prepare('SELECT patient,batch,line,digest,uploaded FROM sws_lab_files WHERE batch=? AND line=?') : null;
+  if (includesZeEbzFiles) verify(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sws_prosthetic_ebz_files'").get());
+  const zeEbzFile = includesZeEbzFiles ? db.prepare('SELECT batch,line,digest,mode,uploaded FROM sws_prosthetic_ebz_files WHERE batch=? AND line=?') : null;
   const importAudit = db.prepare("SELECT timestamp FROM audits WHERE action='legacy_invoice.import' AND target=? ORDER BY id");
-  const seenBatches = new Set(), seenFiles = new Set(), seenLabFiles = new Set(), seenReceivables = new Set(), seenSources = new Set();
+  const seenBatches = new Set(), seenFiles = new Set(), seenLabFiles = new Set(), seenZeEbzFiles = new Set(), seenReceivables = new Set(), seenSources = new Set();
+  let latestHistory;
   const readHistory = (batch,patient) => {
+    if (latestHistory?.batch === batch) {
+      verify(latestHistory.row.patient === patient);
+      return latestHistory;
+    }
     const row = record.get(batch);
     verify(row && row.kind === 'swshistory' && row.patient === patient && row.created === row.timestamp);
     let data;
     try { data = JSON.parse(row.data); } catch { throw new Error(invalid); }
     verify(isObject(data) && Array.isArray(data.events));
-    return {row,data};
+    latestHistory = {batch,row,data};
+    return latestHistory;
   };
   for (const batch of archive.batches) {
     verify(isObject(batch) && nonempty(batch.patient) && nonempty(batch.id) && inPeriod(batch.timestamp) &&
@@ -101,6 +113,19 @@ export function verifySwsMigrationArchive(db,archive,period,invalid) {
     verify(stored && stored.patient === evidence.patient && stored.uploaded === evidence.timestamp && stored.digest === evidence.digest &&
       source.data.events.some(event => event.recordType === undefined && Array.isArray(event.supplements) &&
         event.supplements.some(row => row.recordType === 'L003' && row.line === evidence.line)));
+  }
+  for (const evidence of archive.zeEbzFiles || []) {
+    verify(isObject(evidence) && nonempty(evidence.patient) && nonempty(evidence.batch) &&
+      Number.isSafeInteger(evidence.line) && evidence.line > 0 && inPeriod(evidence.timestamp) &&
+      typeof evidence.digest === 'string' && /^[a-f0-9]{64}$/.test(evidence.digest) && ['test','production'].includes(evidence.mode));
+    const key = JSON.stringify([evidence.batch,evidence.line]);
+    verify(!seenZeEbzFiles.has(key));
+    seenZeEbzFiles.add(key);
+    const source = readHistory(evidence.batch,evidence.patient);
+    const stored = zeEbzFile.get(evidence.batch,evidence.line);
+    verify(stored && stored.uploaded === evidence.timestamp && stored.digest === evidence.digest && stored.mode === evidence.mode &&
+      source.data.events.some(event => event.recordType === 'Z001' && Array.isArray(event.prostheticRecords) &&
+        event.prostheticRecords.some(row => row.recordType === 'Z100' && row.line === evidence.line)));
   }
   for (const receivable of archive.receivables) {
     verify(isObject(receivable) && nonempty(receivable.patient) && nonempty(receivable.id) && nonempty(receivable.batch) &&

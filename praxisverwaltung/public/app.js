@@ -13360,10 +13360,12 @@ const migrationArchiveValues = [
   ['batches','Übernommene Archivverläufe'],['services','Archivierte Leistungssätze'],['findings','Archivierte 01-Befunde'],
   ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungssätze (R001)'],
   ['prosthetic','Archivierte Zahnersatzpläne'],['ebzFiles','Archivierte EBZ-Dateien'],
+  ['zeEbzFiles','Archivierte EBZ-Dateien zum Zahnersatz'],
   ['labFiles','Archivierte Fremdlaborbelege'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
   ['linkedOpening','SWS-zugeordnete Restbeträge zum jeweiligen Stichtag'],
 ];
 const migrationArchiveValue = (key,value) => value == null ? '–' : key === 'linkedOpening' ? money(value) : String(value);
+const migrationArchiveLabel = (key,label,totals) => key === 'ebzFiles' && Object.hasOwn(totals,'zeEbzFiles') ? 'Archivierte PAR-EBZ-Dateien' : label;
 function migrationPeriodFilter(from,to) {
   return '<form id="migration-period" class="panel-copy">' + grid(
     input('from','Zeitraum von',from,'date',true) + input('to','Zeitraum bis',to,'date',true)) +
@@ -13676,7 +13678,7 @@ async function migrationReviewPage(from,to,page) {
       ]),'','Vergleichswerte') +
       (review.archive?.totals ? '<h4>SWS-Archiv und zugeordnete Altforderungen</h4>' +
         table(['Bestand','Altsystem','Übernommen'],migrationArchiveValues.filter(([key]) => Object.hasOwn(review.archive.totals,key)).map(([key,label]) => [
-          esc(label),esc(migrationArchiveValue(key,review.expectedArchive?.[key])),esc(migrationArchiveValue(key,review.archive.totals[key])),
+          esc(migrationArchiveLabel(key,label,review.archive.totals)),esc(migrationArchiveValue(key,review.expectedArchive?.[key])),esc(migrationArchiveValue(key,review.archive.totals[key])),
         ]),'','Archivvergleich') : '') +
       detailList([['Nachweis aus dem Altsystem',review.reference],['Erläuterung',review.note]]) +
       '<p><a class="text-link" href="/api/migration/reviews/' + esc(review.id) + '/export">Nachweis herunterladen</a> · ' +
@@ -13690,7 +13692,7 @@ async function migrationReviewPage(from,to,page) {
   const fields = grid(migrationValues.map(([key,label]) => input(key,
     label + (key === 'opening' ? ' laut Altsystem in Euro' : ' laut Altsystem'),'',key === 'opening' ? 'text' : 'number',true)).join(''));
   const archivePanel = archive ? panel('SWS-Archiv und zugeordnete Altforderungen',
-    detailList(migrationArchiveValues.filter(([key]) => Object.hasOwn(archive.totals,key)).map(([key,label]) => [label,migrationArchiveValue(key,archive.totals[key])])) +
+    detailList(migrationArchiveValues.filter(([key]) => Object.hasOwn(archive.totals,key)).map(([key,label]) => [migrationArchiveLabel(key,label,archive.totals),migrationArchiveValue(key,archive.totals[key])])) +
     '<p class="panel-copy">Die folgenden Listen zeigen jeweils höchstens 30 Vorgänge im gewählten Zeitraum.</p>' +
     '<h3 class="panel-copy">Archivierte Verläufe</h3>' + table(['Übernommen am','Inhalt',''],archive.batches.map(item => [
       esc(timestamp(item.timestamp)),esc(swsHistoryCounts({...item.counts,servicesCount:item.counts.services,
@@ -13698,9 +13700,14 @@ async function migrationReviewPage(from,to,page) {
         prostheticCount:item.counts.prosthetic,invoiceCount:item.counts.invoiceRows})),
       link('Verlauf öffnen','patient/' + item.patient + '/sws-history/' + item.id,'file'),
     ]),'Keine archivierten Verläufe im Zeitraum.','Archivierte Verläufe') +
-    '<h3 class="panel-copy">Archivierte EBZ-Dateien</h3>' + table(['Übernommen am','Zeile',''],archive.ebzFiles.map(item => [
+    '<h3 class="panel-copy">' + (Object.hasOwn(archive.totals,'zeEbzFiles') ? 'Archivierte PAR-EBZ-Dateien' : 'Archivierte EBZ-Dateien') + '</h3>' + table(['Übernommen am','Zeile',''],archive.ebzFiles.map(item => [
       esc(timestamp(item.timestamp)),esc(item.line),link('Nachweis öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
-    ]),'Keine EBZ-Dateien im Zeitraum.','Archivierte EBZ-Dateien') +
+    ]),'Keine EBZ-Dateien im Zeitraum.',migrationArchiveLabel('ebzFiles','Archivierte EBZ-Dateien',archive.totals)) +
+    (Object.hasOwn(archive.totals,'zeEbzFiles') ? '<h3 class="panel-copy">Archivierte EBZ-Dateien zum Zahnersatz</h3>' +
+      table(['Übernommen am','Kennzeichnung','Zeile',''],(archive.zeEbzFiles || []).map(item => [
+        esc(timestamp(item.timestamp)),esc(item.mode === 'test' ? 'Testdaten' : item.mode === 'production' ? 'Produktivdaten' : 'Ohne Angabe'),
+        esc(item.line),link('Nachweis öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
+      ]),'Keine EBZ-Dateien zum Zahnersatz im Zeitraum.','Archivierte EBZ-Dateien zum Zahnersatz') : '') +
     '<h3 class="panel-copy">Archivierte Fremdlaborbelege</h3>' + table(['Übernommen am','Zeile',''],(archive.labFiles || []).map(item => [
       esc(timestamp(item.timestamp)),esc(item.line),link('Nachweis öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
     ]),'Keine Fremdlaborbelege im Zeitraum.','Archivierte Fremdlaborbelege') +
@@ -13714,7 +13721,8 @@ async function migrationReviewPage(from,to,page) {
     '<p>Übertragen Sie die Summen aus dem Nachweis des Altsystems und vergleichen Sie den gewählten Zeitraum.</p>' + fields +
     (archive ? '<p>Übernehmen Sie weitere Vergleichszahlen, soweit sie in der Quellübersicht stehen.</p>' +
       grid(input('archiveInvoiceRows','Rechnungssätze (R001) laut Altsystem, optional','','number') +
-        input('archiveEbzFiles','EBZ-Dateien laut Altsystem, optional','','number') +
+        input('archiveEbzFiles',(Object.hasOwn(archive.totals,'zeEbzFiles') ? 'PAR-EBZ-Dateien' : 'EBZ-Dateien') + ' laut Altsystem, optional','','number') +
+        (Object.hasOwn(archive.totals,'zeEbzFiles') ? input('archiveZeEbzFiles','EBZ-Dateien zum Zahnersatz laut Altsystem, optional','','number') : '') +
         input('archiveLabFiles','Archivierte Fremdlaborbelege laut Altsystem, optional','','number') +
         input('archiveProsthetic','Zahnersatzpläne (Z001) laut Altsystem, optional','','number')) : '') +
     area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
@@ -13737,7 +13745,7 @@ function setupMigrationReview(form) {
     if (key !== 'opening') { field.min = 0; field.step = 1; }
   }
   const archiveFields = [['archiveInvoiceRows','invoiceRows'],['archiveEbzFiles','ebzFiles'],
-    ['archiveLabFiles','labFiles'],['archiveProsthetic','prosthetic']];
+    ['archiveZeEbzFiles','zeEbzFiles'],['archiveLabFiles','labFiles'],['archiveProsthetic','prosthetic']];
   for (const [name] of archiveFields) {
     const field = form.elements[name];
     if (field) { field.min = 0; field.step = 1; }

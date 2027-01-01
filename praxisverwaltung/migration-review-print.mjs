@@ -8,6 +8,7 @@ const archival = [
   ['batches','Übernommene Archivverläufe'],['services','Archivierte Leistungssätze'],['findings','Archivierte 01-Befunde'],
   ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungszeilen (R001)'],
   ['prosthetic','Archivierte Zahnersatzpläne'],['ebzFiles','Archivierte EBZ-Dateien'],
+  ['zeEbzFiles','Archivierte EBZ-Dateien zum Zahnersatz'],
   ['labFiles','Archivierte Fremdlaborbelege'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
   ['linkedOpening','SWS-zugeordnete Anfangssalden','euro'],
 ];
@@ -46,7 +47,9 @@ export function migrationReviewPrint({id,recorded,author,digest,report,agrees}) 
     '</dd><dt>Erfasst durch</dt><dd>' + escape(author) + '</dd><dt>Ergebnis</dt><dd>' + (agrees ? 'Übereinstimmend' : 'Abweichung erfasst') + '</dd></dl>' +
     renderTable('imported','Übernommene Bestände',main,report.expected,report.actual) +
     (report.archive ? renderTable('archive','SWS-Archiv und zugeordnete Altforderungen',
-      archival.filter(([key]) => Object.hasOwn(report.archive.totals,key)),report.expectedArchive || {},report.archive.totals) : '') +
+      archival.filter(([key]) => Object.hasOwn(report.archive.totals,key)).map(([key,label,unit]) => [key,
+        key === 'ebzFiles' && Object.hasOwn(report.archive.totals,'zeEbzFiles') ? 'Archivierte PAR-EBZ-Dateien' : label,unit]),
+      report.expectedArchive || {},report.archive.totals) : '') +
     '<h2>Nachweise</h2><dl><dt>Fundstelle im Altsystem</dt><dd>' + escape(report.reference) + '</dd>' +
     (report.note ? '<dt>Erläuterung</dt><dd>' + escape(report.note) + '</dd>' : '') +
     '<dt>Berichts-ID</dt><dd><code>' + escape(id) + '</code></dd><dt>SHA-256</dt><dd><code>' + escape(digest) + '</code></dd></dl>' +

@@ -8532,6 +8532,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const ebzFiles = all(`SELECT r.patient,f.batch,f.line,f.uploaded AS timestamp
       FROM sws_par_ebz_files f JOIN records r ON r.id=f.batch
       WHERE f.uploaded>=? AND f.uploaded<? ORDER BY f.uploaded,f.batch,f.line LIMIT 25001`,start,end);
+    const zeEbzFiles = all(`SELECT r.patient,f.batch,f.line,f.uploaded AS timestamp,f.digest,f.mode
+      FROM sws_prosthetic_ebz_files f JOIN records r ON r.id=f.batch
+      WHERE f.uploaded>=? AND f.uploaded<? ORDER BY f.uploaded,f.batch,f.line LIMIT 25001`,start,end);
     const labFiles = all(`SELECT patient,batch,line,uploaded AS timestamp,digest FROM sws_lab_files
       WHERE uploaded>=? AND uploaded<? ORDER BY uploaded,batch,line LIMIT 25001`,start,end);
     const receivables = all(`SELECT r.patient,r.id,json_extract(v.data,'$.legacyInvoice.swsSource.batch') AS batch,
@@ -8539,9 +8542,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM audits a JOIN records r ON r.id=a.target AND r.kind='invoice' JOIN revisions v ON v.record=r.id AND v.version=1
       WHERE a.action='legacy_invoice.import' AND a.timestamp>=? AND a.timestamp<?
       AND json_type(v.data,'$.legacyInvoice.swsSource')='object' ORDER BY a.id LIMIT 25001`,start,end);
-    check(batches.length + ebzFiles.length + labFiles.length + receivables.length <= 25000,
+    check(batches.length + ebzFiles.length + zeEbzFiles.length + labFiles.length + receivables.length <= 25000,
       'Wählen Sie einen kürzeren Zeitraum mit bis zu 25.000 SWS-Archivvorgängen.',413);
-    const archive = {batches,ebzFiles,labFiles,receivables};
+    const archive = {batches,ebzFiles,zeEbzFiles,labFiles,receivables};
     const totals = swsMigrationTotals(archive,true);
     check(Object.values(totals).every(value => Number.isSafeInteger(value) && value >= 0),
       'Die SWS-Archivwerte überschreiten die sichere Rechengenauigkeit.',413);
@@ -8585,10 +8588,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const reviewPage = Math.min(requestedPage,reviewPages);
     const reviews = all(migrationReviews + ' ORDER BY m.recorded DESC,m.id LIMIT 30 OFFSET ?',30 * (reviewPage - 1)).map(migrationReviewSummary);
     audit(account.id,'migration.review.preview');
-    const {batches,ebzFiles,labFiles,receivables,totals} = preview.archive;
+    const {batches,ebzFiles,zeEbzFiles,labFiles,receivables,totals} = preview.archive;
     return {...preview,events:preview.events.slice(-100).reverse(),eventCount:preview.events.length,reviews,reviewPage,reviewPages,
       archive:{totals,batches:batches.slice(-30).reverse(),ebzFiles:ebzFiles.slice(-30).reverse(),
-        labFiles:labFiles.slice(-30).reverse(),receivables:receivables.slice(-30).reverse()}};
+        zeEbzFiles:zeEbzFiles.slice(-30).reverse(),labFiles:labFiles.slice(-30).reverse(),receivables:receivables.slice(-30).reverse()}};
   });
   route('POST', /^\/api\/migration\/reviews$/, ['admin'], async ({req,account}) => {
     const input = await requestBody(req);
@@ -8601,7 +8604,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const expected = {patients,documents,invoices,opening:Number(euro[1]) * 100 + decimal('0.' + (euro[2] || '0'),'Centbetrag',0,99)};
     const expectedArchive = input.expectedArchive === undefined ? {} : input.expectedArchive;
     check(expectedArchive && typeof expectedArchive === 'object' && !Array.isArray(expectedArchive) &&
-      Object.entries(expectedArchive).every(([key,value]) => ['invoiceRows','ebzFiles','labFiles','prosthetic'].includes(key) && Number.isSafeInteger(value) && value >= 0),
+      Object.entries(expectedArchive).every(([key,value]) => ['invoiceRows','ebzFiles','zeEbzFiles','labFiles','prosthetic'].includes(key) &&
+        Number.isSafeInteger(value) && value >= 0),
     'Geben Sie für den optionalen SWS-Abgleich ganze Anzahlen ab null an.');
     const reference = field(input.reference,'Nachweis aus dem Altsystem',1000,true);
     const window = migrationPeriod(input.from,input.to,true);
@@ -8609,7 +8613,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const {period,actual,events,fingerprint,archive} = migrationPreview(window);
       check(input.fingerprint === fingerprint,'Seit der Vorschau hat sich der Importbestand geändert. Prüfen Sie den Zeitraum erneut.',409);
       const note = field(input.note,'Vermerk zur Abweichung',1500,!migrationAgrees({actual,expected,archive,expectedArchive}));
-      const report = {format:'praxiszimmer.migration.review.v4',period,expected,actual,reference,note,events,archive,expectedArchive};
+      const report = {format:'praxiszimmer.migration.review.v5',period,expected,actual,reference,note,events,archive,expectedArchive};
       const digest = sha(JSON.stringify({actor:account.id,report}));
       const existing = get(migrationReviews + ' WHERE m.digest=?',digest);
       if (existing) return migrationReviewSummary(existing);

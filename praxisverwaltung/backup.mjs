@@ -114,12 +114,15 @@ function summary(db) {
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
       if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
         const {archive,expectedArchive} = report;
-        const includesProsthetic = report.format === 'praxiszimmer.migration.review.v4';
+        const includesZeEbzFiles = report.format === 'praxiszimmer.migration.review.v5';
+        const includesProsthetic = includesZeEbzFiles || report.format === 'praxiszimmer.migration.review.v4';
         const includesLabFiles = includesProsthetic || report.format === 'praxiszimmer.migration.review.v3';
-        const archiveKeys = ['batches','ebzFiles','receivables','totals',...(includesLabFiles ? ['labFiles'] : [])];
+        const archiveKeys = ['batches','ebzFiles','receivables','totals',...(includesLabFiles ? ['labFiles'] : []),
+          ...(includesZeEbzFiles ? ['zeEbzFiles'] : [])];
         const totalKeys = ['batches','services','findings','psi','par','invoiceRows','ebzFiles','linkedReceivables','linkedOpening',
-          ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : [])];
-        const compareKeys = ['invoiceRows','ebzFiles',...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : [])];
+          ...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),...(includesZeEbzFiles ? ['zeEbzFiles'] : [])];
+        const compareKeys = ['invoiceRows','ebzFiles',...(includesLabFiles ? ['labFiles'] : []),...(includesProsthetic ? ['prosthetic'] : []),
+          ...(includesZeEbzFiles ? ['zeEbzFiles'] : [])];
         assert((includesLabFiles || report.format === 'praxiszimmer.migration.review.v2') && archive && typeof archive === 'object' &&
           !Array.isArray(archive) && Object.keys(archive).length === archiveKeys.length &&
           archiveKeys.every(key => Object.hasOwn(archive,key)) && archive.totals && typeof archive.totals === 'object' &&

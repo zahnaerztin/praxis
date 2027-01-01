@@ -12595,6 +12595,7 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
   if (kind === 'plan') return hkpForm(id,patientId);
   const appointment = kind === 'note' && !row && extra?.kind === 'appointment' ? extra : null;
   const noteContext = kind === 'note' && !row && (extra?.tooth || extra?.plan) ? extra : null;
+  const boundNotePatient = kind === 'note' && (row?.patient || appointment?.patient || patientId);
   let noteEditor;
   const date = input('date',kind === 'appointment' ? 'Termindatum' : kind === 'qm' ? 'Prüftermin' : kind === 'request' ? 'Wunschtermin' : 'Datum',
     d.date || (kind === 'appointment' ? extra?.date : '') || (appointment ? visitDate(appointment.data.visit.started) : state.today),'date',true);
@@ -12697,7 +12698,7 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
         input('mkvMinutes' + index,'Dokumentierte Minuten je Leistung · Position ' + (index + 1) + ' (' + item.code + ')',item.minutes,'number') : '').join('') :
         button('Position hinzufügen','add-item','plus'));
   }
-  const choosePatient = !isPortal() && !row && kind !== 'qm' && !appointment && !noteContext &&
+  const choosePatient = !isPortal() && !row && kind !== 'qm' && !boundNotePatient &&
     !fixedEducationPatient && !(kind === 'invoice' && patientId);
   const selected = choosePatient ? patientSelect(await patients(),patientId) : '';
   const correction = row && ['note','tooth','consent','patientinfo'].includes(kind) ? area('correction','Grund der Berichtigung','') : '';
@@ -12711,7 +12712,7 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
     d.visitAppointment ? api('/records/' + d.visitAppointment.id + '/history')
       .then(revisions => revisions.find(revision => revision.version === d.visitAppointment.version)) : null,
     kind === 'tooth' ? api('/patients/' + (row?.patient || patientId)) : null,
-    noteContext && healthPatient ? api('/patients/' + healthPatient) : null,
+    boundNotePatient && !visitNote ? api('/patients/' + boundNotePatient) : null,
   ]);
   const healthPreview = bindHealthView ? '<section class="plan-part" data-health-preview><div data-health-preview-content></div>' +
     '<p role="status" aria-live="polite" data-health-preview-status>' +
@@ -12741,7 +12742,7 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
       if (fixedEducationPatient) value.patient = patientId;
       if (kind === 'invoice' && patientId) value.patient = patientId;
       if (appointment) Object.assign(value,{patient:appointment.patient,visitAppointment:appointment.id,visitVersion:appointment.version});
-      if (noteContext) value.patient = patientId;
+      if (!row && boundNotePatient) value.patient = boundNotePatient;
       if (bindHealthView) {
         value.healthView = healthControl.value();
         delete value.healthConfirmed;
@@ -12791,7 +12792,13 @@ async function recordForm(kind,id,patientId,extra,context=clinicalRecordFormCont
       else go('record/' + changed.id);
     });
   if (appointment || d.visitAppointment) dialog.querySelector('form').elements.date.readOnly = true;
-  if (kind === 'note') noteEditor = setupNoteTeeth(dialog.querySelector('form'),row,appointment?.patient || patientId,noteContext);
+  if (kind === 'note') {
+    const form = dialog.querySelector('form');
+    noteEditor = setupNoteTeeth(form,row,boundNotePatient,noteContext);
+    const person = visitPatient || fixedNotePatient;
+    if (person?.details?.birth) form.elements.date.min = person.details.birth;
+    form.elements.date.max = state.today;
+  }
   if (kind === 'consent' && !row) setupConversationGuidance(dialog.querySelector('form'),conversationTemplates);
   if (bindHealthView) healthControl = setupRecordHealthView(dialog.querySelector('form'),context,healthPatient,preview);
   if (kind === 'invoice') {

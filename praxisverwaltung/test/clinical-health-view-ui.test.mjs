@@ -77,10 +77,11 @@ test('conflict reload and ordinary load failure preserve the draft and require a
   assert.equal(h.form.elements.body.value,'Unveränderter Behandlungsentwurf');
 });
 
-test('record form submits the displayed identity and invalidates only a health-view conflict',async () => {
+test('a treatment from a patient chart keeps its owner and invalidates only a health-view conflict',async () => {
   const h = harness();
   h.picker.value = 'A';
-  let handler, failure = 'ordinary', displayed = profile('profile-A',1);
+  h.form.elements.date = {};
+  let handler, markup, editorPatient, failure = 'ordinary', displayed = profile('profile-A',1);
   const posted = [];
   const context = {...h.context};
   const globals = {
@@ -88,12 +89,14 @@ test('record form submits the displayed identity and invalidates only a health-v
     clinical:() => true,isPortal:() => false,esc:value => String(value ?? ''),
     input:() => '',area:() => '',select:() => '',grid:value => value,boolField:() => '',
     detailList:values => JSON.stringify(values),healthSummary:() => '',healthEntryDetails:() => '',healthLabels:{},
-    timestamp:value => value,patientFormIdentity:() => '',setupNoteTeeth:() => () => ({}),
-    modal:(_title,_content,_submit,fn) => { handler = fn; },dialog:{querySelector:() => h.form},
+    timestamp:value => value,patientFormIdentity:person => person.name,
+    setupNoteTeeth:(_form,_row,owner) => { editorPatient = owner; return () => ({}); },
+    patients:() => assert.fail('Ein Behandlungseintrag aus einer Akte darf keine andere Akte anbieten.'),
+    modal:(_title,content,_submit,fn) => { markup = content; handler = fn; },dialog:{querySelector:() => h.form},
     serialize:form => ({body:form.elements.body.value}),
     api:async (path,method,value) => {
       if (path === '/patients/A/health-profile') return displayed;
-      if (path === '/patients/A') return {name:'Fiktive Person'};
+      if (path === '/patients/A') return {name:'Fiktive Person',details:{birth:'2000-05-01'}};
       if (path === '/records/note' && method === 'POST') {
         posted.push(value);
         throw Object.assign(new Error('Speichern fehlgeschlagen'),{code:failure});
@@ -102,10 +105,15 @@ test('record form submits the displayed identity and invalidates only a health-v
     },
   };
   const recordForm = runInNewContext(code + '\nrecordForm',globals);
-  await recordForm('note',null,'A',{tooth:'11'},context);
+  await recordForm('note',null,'A',undefined,context);
+  assert.match(markup,/Fiktive Person/);
+  assert.equal(editorPatient,'A');
+  assert.equal(h.form.elements.date.min,'2000-05-01');
+  assert.equal(h.form.elements.date.max,'2027-01-01');
   h.confirm.checked = true;
   await assert.rejects(handler(h.form),/Speichern fehlgeschlagen/);
   assert.equal(posted[0].healthView.record,'profile-A');
+  assert.equal(posted[0].patient,'A');
   assert.equal(posted[0].healthView.version,1);
   assert.equal(h.confirm.checked,true);
   assert.equal(h.form.elements.body.value,'Unveränderter Behandlungsentwurf');

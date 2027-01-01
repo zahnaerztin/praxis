@@ -7399,6 +7399,8 @@ async function hkpFeeReviewDetails(id,reviewId) {
   const review = reviews.find(item => item.id === reviewId);
   if (!review) throw new Error('Die Resthonorar-Prüfung wurde nicht gefunden.');
   const d = review.data;
+  const remainder = type => money(d.positions.reduce((sum,position) =>
+    sum + (position.source.type === type ? position.remainingAmount : 0),0));
   modal('Resthonorar-Prüfung · Fassung ' + review.version,
     detailList([['Folge-HKP-Fassung',String(d.followup.version)],['Teilrechnung',d.invoice.number],
       ['Neuer Bescheid',displayDate(d.payer.noticeDate)],['Geprüftes Resthonorar',money(d.remainingTotal)],

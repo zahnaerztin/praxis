@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { existsSync,readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -56,6 +56,7 @@ import { createMfa } from './mfa.mjs';
 import { draftLabOrder,applyLabOrderAction } from './lab-order.mjs';
 import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invoice.mjs';
 import { practiceTemplates } from './practice-templates.mjs';
+import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -2077,6 +2078,83 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       street:field(input.street,'Straße und Hausnummer',160),city:field(input.city,'PLZ und Ort',160),
     };
   }
+  const patientImportKey = randomBytes(32);
+  function patientIdentityKeys(details) {
+    const first = patientSearchKey(details.first);
+    const last = patientSearchKey(details.last);
+    const member = String(details.member ?? '').replace(/\s/gu,'').toUpperCase();
+    return [first && last && details.birth ? JSON.stringify([first,last,details.birth]) : '',
+      details.insurance === 'Gesetzlich' && /^[A-Z][0-9]{9}$/.test(member) ? member : ''].filter(Boolean);
+  }
+  function preparePatientImport(csv,account) {
+    const occurrences = new Map();
+    const parsed = parsePatientImport(csv).map(({line,input}) => {
+      try {
+        const details = patientFields(input);
+        check(!details.email || mailAddress(details.email),'Prüfen Sie die E-Mail-Adresse.');
+        const keys = patientIdentityKeys(details);
+        for (const key of keys) occurrences.set(key,(occurrences.get(key) || 0) + 1);
+        return {line,details,keys};
+      } catch (error) {
+        if (!(error instanceof Problem)) throw error;
+        return {line,issue:error.message,input};
+      }
+    });
+    const existing = new Map();
+    for (const {id,number,...details} of all(`SELECT id,number,json_extract(details,'$.first') AS first,
+      json_extract(details,'$.last') AS last,json_extract(details,'$.birth') AS birth,
+      json_extract(details,'$.insurance') AS insurance,json_extract(details,'$.member') AS member
+      FROM patients ORDER BY number`)) {
+      for (const key of patientIdentityKeys(details)) {
+        if (!occurrences.has(key)) continue;
+        if (!existing.has(key)) existing.set(key,[]);
+        existing.get(key).push({id,number});
+      }
+    }
+    const rows = parsed.map(({line,details,keys,issue,input}) => {
+      if (!details) return {line,state:'invalid',first:input.first.slice(0,100),last:input.last.slice(0,100),birth:input.birth.slice(0,30),issue};
+      const {first,last,birth,...otherDetails} = details;
+      const matches = [...new Map(keys.flatMap(key => existing.get(key) || []).map(match => [match.id,match])).values()];
+      const repeated = keys.some(key => occurrences.get(key) > 1);
+      if (matches.length || repeated) return {line,state:'duplicate',first,last,birth,
+        issue:matches.length ? 'Möglicher Treffer in einer bestehenden Patientenakte.' : 'Mögliche Dublette in der Datei.',
+        ...(matches.length ? {matches:matches.slice(0,5)} : {})};
+      return {line,state:'ready',first,last,birth,details:otherDetails};
+    });
+    const token = createHmac('sha256',patientImportKey).update(JSON.stringify([account.id,csv,rows])).digest('hex');
+    return {parsed,rows,token};
+  }
+  route('GET', /^\/api\/patient-import\/template$/, ['admin'], ({res}) => {
+    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="Patientenstammdaten.csv"'});
+    res.end('\ufeff' + patientImportHeader + '\r\n');
+  });
+  route('POST', /^\/api\/patient-import\/preview$/, ['admin'], async ({req,account}) => {
+    const {csv} = await requestBody(req);
+    const {rows,token} = preparePatientImport(csv,account);
+    return {rows,token};
+  });
+  route('POST', /^\/api\/patient-import$/, ['admin'], async ({req,account}) => {
+    const {csv,token,lines,confirmed} = await requestBody(req);
+    check(confirmed === true,'Bestätigen Sie die geprüfte Auswahl.');
+    check(Array.isArray(lines) && lines.length > 0 && lines.length <= 750 &&
+      lines.every(Number.isSafeInteger) && new Set(lines).size === lines.length,'Wählen Sie mindestens eine gültige Zeile genau einmal.');
+    return transaction(db,() => {
+      const current = preparePatientImport(csv,account);
+      check(typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) &&
+        timingSafeEqual(Buffer.from(token,'hex'),Buffer.from(current.token,'hex')),
+      'Die Vorschau ist nicht mehr aktuell. Prüfen Sie die Datei erneut.',409);
+      const selected = new Set(lines);
+      const ready = current.rows.filter(row => row.state === 'ready' && selected.has(row.line));
+      check(ready.length === selected.size,'Wählen Sie nur Zeilen aus, die zur Übernahme bereit sind.');
+      const created = current.parsed.filter(row => selected.has(row.line)).map(({line,details}) => {
+        const id = savePatient(details);
+        const {number,name} = get('SELECT number,name FROM patients WHERE id=?',id);
+        audit(account.id,'patient.import',id);
+        return {line,id,number,name};
+      });
+      return {created};
+    });
+  });
   route('POST', /^\/api\/patients$/, staffRoles, async ({ req,account }) => {
     const details = patientFields(await requestBody(req));
     return transaction(db, () => {

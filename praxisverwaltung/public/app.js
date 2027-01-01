@@ -119,7 +119,7 @@ function navItem([path,label,symbol],active) {
 }
 function frame(content,section) {
   const active = section === 'delegate' ? 'overview' : ['par-trend','delegation-management'].includes(section) ? 'patients' : section === 'letter' ? (isPortal() ? 'documents' : 'correspondence') : section === 'followup' ? 'followups' :
-    section === 'intakedocument' ? 'documents' : ['patient','dicom-series'].includes(section) ? 'patients' : section === 'ebz' ? 'payers' :
+    section === 'intakedocument' ? 'documents' : ['patient','patient-import','dicom-series'].includes(section) ? 'patients' : section === 'ebz' ? 'payers' :
     ['handbook','reprocessing','reprocessing-find','batch','reprocessing-access'].includes(section) ? 'quality' :
     section === 'website-callbacks' ? 'calendar' :
     ['gkvcase','gkv-review'].includes(section) ? 'gkv' : ['bank','bankcredit','accounting','accounting-export'].includes(section) ? 'billing' : section;
@@ -248,11 +248,150 @@ function patientTimelineOrder(a,b) {
 }
 async function patientList(query) {
   const rows = await api('/patients?' + new URLSearchParams({q:query}));
-  return pageHead('Patientenakten','Stammdaten und Behandlungsdokumentation der Praxis.',button('Patient aufnehmen','new-patient','plus','primary')) +
+  return pageHead('Patientenakten','Stammdaten und Behandlungsdokumentation der Praxis.',
+    (admin() && !state.recovery ? link('Stammdaten importieren','patient-import','file') : '') +
+    button('Patient aufnehmen','new-patient','plus','primary')) +
     panel('Patientenverzeichnis', '<form id="patient-search" class="filter" role="search" aria-label="Patientenverzeichnis"><input type="search" name="q" maxlength="120" aria-label="Name, Aktennummer oder Geburtsdatum" placeholder="Name, Aktennummer oder Geburtsdatum" value="' + esc(query) +
     '">' + '<button class="btn" type="submit">' + icon('search',17) + 'Suchen</button></form>' +
     table(['Name','Aktennummer','Geburtsdatum','Versicherung',''],rows.map(p => [person(p.name),'#' + p.number,esc(displayDate(p.details.birth)),esc(p.details.insurance),
       '<a class="text-link" href="#patient/' + p.id + '">Akte öffnen' + icon('chevron',15) + '</a>']),'Keine Patientenakten gefunden.'));
+}
+function patientImportPage() {
+  return '<a class="text-link back" href="#patients">‹ Patientenakten</a>' +
+    pageHead('Patientenstammdaten importieren','Prüfen Sie die Datei und wählen Sie die anzulegenden Akten aus.') +
+    panel('CSV-Datei auswählen','<div id="patient-import" class="panel-copy">' +
+      '<p>Laden Sie eine CSV-Datei in UTF-8 hoch. Die erste Zeile enthält die Spaltenüberschriften. ' +
+      'Die Datei darf höchstens 512 KiB groß sein.</p>' +
+      '<p><a class="text-link" href="/api/patient-import/template">CSV-Vorlage herunterladen</a></p>' +
+      '<form data-import-file><label>CSV-Datei<input name="file" type="file" accept=".csv,text/csv" required></label>' +
+      '<div class="actions"><button class="btn primary" type="submit">Datei prüfen</button></div></form>' +
+      '<p role="alert" data-import-error hidden></p><div data-import-result aria-live="polite"></div></div>');
+}
+function setupPatientImport(screen) {
+  const fileForm = screen.querySelector('[data-import-file]');
+  const input = fileForm.elements.file;
+  const error = screen.querySelector('[data-import-error]');
+  const result = screen.querySelector('[data-import-result]');
+  let csv = '';
+  let token = '';
+  let busy = false;
+  function showError(message) {
+    error.textContent = message;
+    error.hidden = !message;
+  }
+  function reset() {
+    csv = '';
+    token = '';
+    result.replaceChildren();
+    showError('');
+  }
+  input.addEventListener('change',reset);
+  fileForm.addEventListener('submit',async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (busy) return;
+    reset();
+    const file = input.files[0];
+    if (!file) return showError('Wählen Sie eine CSV-Datei aus.');
+    if (file.size > 512 * 1024) return showError('Die CSV-Datei darf höchstens 512 KiB groß sein.');
+    busy = true;
+    input.disabled = true;
+    fileForm.querySelector('button').disabled = true;
+    try {
+      let contents;
+      try { contents = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()); }
+      catch { throw new Error('Die Datei muss als UTF-8 gespeichert sein.'); }
+      const preview = await api('/patient-import/preview','POST',{csv:contents});
+      if (!screen.isConnected) return;
+      csv = contents;
+      token = preview.token;
+      const labels = {ready:'Bereit',invalid:'Fehlerhaft',duplicate:'Mögliche Dublette'};
+      const entries = preview.rows.map(row => {
+        const name = [row.first,row.last].filter(Boolean).join(' ');
+        const label = name ? name + ' · Zeile ' + row.line : 'Zeile ' + row.line;
+        const selection = row.state === 'ready' ? '<input type="checkbox" name="line" value="' + esc(row.line) +
+          '" checked aria-label="' + esc(label + ' importieren') + '">' : '';
+        const matches = (row.matches || []).map(match => '<a class="text-link" href="#patient/' + esc(match.id) +
+          '/data" target="_blank" rel="noopener">Akte #' + esc(match.number) + '</a>').join(', ');
+        const details = row.state === 'ready' && row.details ? '<details><summary>Stammdaten prüfen</summary>' + detailList([
+          ['Versicherungsart',row.details.insurance],['Kostenträger',row.details.payer],
+          ['Versichertennummer',row.details.member],['E-Mail',row.details.email],['Telefon',row.details.phone],
+          ['Straße und Hausnummer',row.details.street],['PLZ und Ort',row.details.city],
+        ]) + '</details>' : '';
+        const birth = row.state === 'ready' && /^\d{4}-\d{2}-\d{2}$/.test(row.birth || '') ? displayDate(row.birth) : row.birth;
+        return [selection,esc(row.line),esc(name),esc(birth || ''),esc(labels[row.state] || row.state),
+          esc(row.issue || '') + (matches ? '<div>' + matches + '</div>' : '') + details];
+      });
+      const ready = preview.rows.filter(row => row.state === 'ready').length;
+      result.innerHTML = '<h3>Ergebnis der Prüfung</h3><p>' + esc(preview.rows.length) + ' Zeilen geprüft · ' +
+        esc(ready) + ' zur Auswahl bereit</p>' +
+        '<form data-import-confirm>' + (ready ? '<div class="actions">' +
+          '<button class="btn" type="button" data-import-select="all">Alle auswählbaren Zeilen markieren</button>' +
+          '<button class="btn" type="button" data-import-select="none">Auswahl aufheben</button></div>' +
+          '<p data-import-count aria-live="polite">' + esc(ready) + ' ausgewählt</p>' : '') +
+        table(['Auswahl','Zeile','Name','Geburtsdatum','Prüfung','Hinweis'],entries,
+          'Die Datei enthält keine Datensätze.','Prüfergebnis') +
+        (ready ? '<label class="check-field"><input name="confirmed" type="checkbox" required> ' +
+          'Ich habe die ausgewählten Stammdaten und mögliche Dubletten geprüft.</label>' +
+          '<div class="actions"><button type="submit" class="btn primary">Ausgewählte Akten anlegen</button></div>' : '') + '</form>';
+    } catch (problem) {
+      if (screen.isConnected) showError(problem.message || 'Die Datei konnte nicht geprüft werden.');
+    } finally {
+      busy = false;
+      input.disabled = false;
+      fileForm.querySelector('button').disabled = false;
+    }
+  });
+  function updateSelectionCount() {
+    const count = result.querySelector('[data-import-count]');
+    if (count) count.textContent = result.querySelectorAll('input[name="line"]:checked').length + ' ausgewählt';
+  }
+  result.addEventListener('change',event => {
+    if (event.target.matches('input[name="line"]')) updateSelectionCount();
+  });
+  result.addEventListener('click',event => {
+    const control = event.target.closest('[data-import-select]');
+    if (!control || busy) return;
+    const selected = control.dataset.importSelect === 'all';
+    result.querySelectorAll('input[name="line"]').forEach(item => { item.checked = selected; });
+    updateSelectionCount();
+  });
+  result.addEventListener('submit',async event => {
+    if (!event.target.matches('[data-import-confirm]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (busy) return;
+    const form = event.target;
+    const lines = [...form.querySelectorAll('input[name="line"]:checked')].map(item => Number(item.value));
+    if (!lines.length) return showError('Wählen Sie mindestens eine Akte aus.');
+    if (!form.elements.confirmed.checked) return showError('Bestätigen Sie die Prüfung der ausgewählten Stammdaten.');
+    busy = true;
+    input.disabled = true;
+    fileForm.querySelector('button').disabled = true;
+    form.querySelectorAll('input,button').forEach(control => { control.disabled = true; });
+    showError('');
+    try {
+      const imported = await api('/patient-import','POST',{csv,token,lines,confirmed:true});
+      if (!screen.isConnected) return;
+      csv = '';
+      token = '';
+      input.value = '';
+      result.innerHTML = '<h3>Patientenakten angelegt</h3>' + table(['Zeile','Name','Aktennummer',''],
+        imported.created.map(row => [esc(row.line),esc(row.name),'#' + esc(row.number),
+          '<a class="text-link" href="#patient/' + esc(row.id) + '/data">Akte öffnen</a>']),
+        'Es wurden keine Patientenakten angelegt.');
+    } catch (problem) {
+      if (screen.isConnected) {
+        reset();
+        showError((problem.message || 'Der Import konnte nicht abgeschlossen werden.') +
+          ' Prüfen Sie die Datei erneut, bevor Sie einen weiteren Import starten.');
+      }
+    } finally {
+      busy = false;
+      input.disabled = false;
+      fileForm.querySelector('button').disabled = false;
+    }
+  });
 }
 async function patientView(id, tab = 'entries', tooth = '') {
   const [patient, rows, health] = await Promise.all([api('/patients/' + id),list(null,id),
@@ -9439,6 +9578,7 @@ async function render() {
   try {
     const views = {
       overview,patients:() => patientList(decodeURIComponent(a || '')),patient:() => patientView(a,b,c),
+      'patient-import':patientImportPage,
       delegate:() => delegateView(a),'delegation-management':() => delegationManagement(a),
       'ip-inquiries':() => ipInquiryView(a,b),
       'ip-questionnaire-inbox':ipQuestionnaireInbox,
@@ -9470,12 +9610,15 @@ async function render() {
       isPortal() ? ['overview','calendar','billing','cancellation','documents','intakedocument','letter','anamnesis','portal','settings','record'].includes(section) :
       !['documents','intakedocument','delegate'].includes(section) && (!['education','labor','anamnesis','reprocessing','reprocessing-find','batch','dicom-series',
         'document-intake','correspondence','letter','par-trend','delegation-management','case-copies','case-copy'].includes(section) || clinical()) &&
-      (!['reprocessing-access','website'].includes(section) || admin()) &&
+      (!['reprocessing-access','website','patient-import'].includes(section) || admin()) &&
+      (section !== 'patient-import' || !state.recovery) &&
       (!['bank','bankcredit','accounting','accounting-export'].includes(section) || bankAccess());
     if (!allowed || !Object.hasOwn(views,section)) throw new Error('Diese Seite ist nicht verfügbar.');
     const content = await views[section]();
     if (version === routeVersion) {
       frame(content,section);
+      const importer = root.querySelector('#patient-import');
+      if (importer) setupPatientImport(importer);
       const chart = root.querySelector('[data-workspace-tooth]');
       if (chart) refreshToothWorkspace(chart);
     }

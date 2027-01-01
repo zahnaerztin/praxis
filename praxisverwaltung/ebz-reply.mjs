@@ -183,7 +183,11 @@ function answer(node,metadata) {
 function failure(node) {
   const namespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-FEH/2.0';
   const data = fields(node,namespace,[
-    scalar('Antragsnummer_Mitteilungsnummer',v => pattern(v,applications,'Antragsnummer für PAR, UPT oder Zahnersatz'),0),
+    scalar('Antragsnummer_Mitteilungsnummer',v => {
+      const length = Array.from(v).length;
+      check(length >= 1 && length <= 30,'Die Antrags- oder Mitteilungsnummer laut Fehlernachricht hat eine ungültige Länge.');
+      return v;
+    },0),
     scalar('MessageID',v => text(v,998,'KIM-Message-ID')),
     ['Fehler',1,1,group => fields(group,namespace,[
       ['Fehlerinformation',1,99,item => fields(item,namespace,[
@@ -197,6 +201,9 @@ function failure(node) {
     check(item.Fehlernummer !== '99998' || item.Fehlertext,'Für den Fehler 99998 fehlt der Fehlertext.');
     return {code:item.Fehlernummer,text:item.Fehlertext || '',path:item.XPath || ''};
   });
+  const noOrderNumber = new Set(['01201','01202','01307','01309','01310','01311','01313']);
+  check(!data.Antragsnummer_Mitteilungsnummer || !errors.some(error => noOrderNumber.has(error.code)),
+    'Bei diesem technischen Fehler darf keine Antrags- oder Mitteilungsnummer übermittelt werden.');
   return {orderNumber:data.Antragsnummer_Mitteilungsnummer || null,messageId:data.MessageID,errors,outcome:'Technischer Fehler'};
 }
 

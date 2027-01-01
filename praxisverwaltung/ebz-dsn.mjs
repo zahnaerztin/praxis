@@ -67,12 +67,36 @@ function deliveryPart(body,boundary) {
     } else if (current) current.push(line);
   }
   check(closed && parts.length >= 2,'Der Zustellbericht enthält keinen vollständigen MIME-Bericht.');
-  const candidates = parts.map(messagePart).filter(part => contentType(single(part.headers,'content-type',false) || 'text/plain').type === 'message/delivery-status');
+  const parsed = parts.map(messagePart);
+  const candidates = parsed.filter(part => contentType(single(part.headers,'content-type',false) || 'text/plain').type === 'message/delivery-status');
   check(candidates.length === 1,'Die Datei muss genau einen maschinenlesbaren Zustellstatus enthalten.');
   const [delivery] = candidates;
+  check(delivery === parsed[1],'Der maschinenlesbare Zustellstatus muss der zweite MIME-Abschnitt sein.');
   const transfer = single(delivery.headers,'content-transfer-encoding',false).toLowerCase();
   check(!transfer || transfer === '7bit','Der maschinenlesbare Zustellstatus muss als 7-Bit-Klartext vorliegen.');
-  return delivery.body;
+  return {machine:delivery.body,original:parsed[2]};
+}
+
+function originalMessageId(part) {
+  if (!part) return '';
+  const type = contentType(single(part.headers,'content-type',false) || 'text/plain').type;
+  if (!['message/rfc822','text/rfc822-headers'].includes(type)) return '';
+  const transfer = single(part.headers,'content-transfer-encoding',false).toLowerCase();
+  check(!transfer || ['7bit','8bit','binary','quoted-printable'].includes(transfer),
+    'Die zurückgegebenen Nachrichtenköpfe verwenden eine nicht unterstützte Kodierung.');
+  check(type !== 'message/rfc822' || transfer !== 'quoted-printable',
+    'Die zurückgegebene Nachricht hat eine ungültige Transportkodierung.');
+  let contents = part.body;
+  if (transfer === 'quoted-printable') {
+    contents = contents.replace(/=\n/g,'');
+    check(!/=(?![0-9a-fA-F]{2})/.test(contents),'Die zurückgegebenen Nachrichtenköpfe sind fehlerhaft kodiert.');
+    contents = contents.replace(/=([0-9a-fA-F]{2})/g,(_,hex) => String.fromCharCode(parseInt(hex,16))).replace(/\r\n/g,'\n');
+  }
+  const separator = contents.indexOf('\n\n');
+  const head = (separator < 0 ? contents : contents.slice(0,separator)).replace(/\n+$/,'');
+  check(head.length > 0 && head.length <= 32 * 1024,'Die zurückgegebenen Nachrichtenköpfe sind ungültig oder zu groß.');
+  const value = single(headerFields(head),'message-id',false);
+  return value ? ebzMessageId(value) : '';
 }
 
 function typedField(fields,name,required=true) {
@@ -88,13 +112,20 @@ export function readEbzTestDsn(bytes) {
   const {type,parameters} = contentType(single(headers,'content-type'));
   check(type === 'multipart/report' && parameters.get('report-type')?.toLowerCase() === 'delivery-status',
     'Die EML-Datei ist kein technischer Zustellbericht (DSN).');
-  const inReplyTo = ebzMessageId(single(headers,'in-reply-to'));
+  const replyHeader = single(headers,'in-reply-to',false);
+  const replyId = replyHeader ? ebzMessageId(replyHeader) : '';
   const noticeId = single(headers,'message-id',false);
   const rawDate = single(headers,'date');
   const reported = Date.parse(rawDate);
   check(/^(?:[A-Za-z]{3}, )?\d{1,2} [A-Za-z]{3} \d{4} \d\d:\d\d(?::\d\d)? (?:[+-]\d{4}|GMT|UT)(?: \([^()]*\))?$/.test(rawDate) && Number.isFinite(reported),
     'Der Zustellbericht enthält kein eindeutiges Berichtsdatum mit Zeitzone.');
-  const machine = deliveryPart(body,parameters.get('boundary')).trim();
+  const delivery = deliveryPart(body,parameters.get('boundary'));
+  const originalId = originalMessageId(delivery.original);
+  check(!replyId || !originalId || replyId === originalId,
+    'Die ursprüngliche Message-ID widerspricht dem In-Reply-To-Feld des Zustellberichts.');
+  const inReplyTo = replyId || originalId;
+  check(inReplyTo,'Der Zustellbericht enthält keine zuordenbare ursprüngliche Message-ID.');
+  const machine = delivery.machine.trim();
   check(!/[^\x09\x0a\x20-\x7e]/.test(machine),'Der maschinenlesbare Zustellstatus enthält ungültige Zeichen.');
   const [report,...blocks] = machine.split(/\n[ \t]*\n/);
   check(blocks.length >= 1 && blocks.length <= 25,'Der Zustellbericht muss einen bis 25 Empfängerstatus enthalten.');

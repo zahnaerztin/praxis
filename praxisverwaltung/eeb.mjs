@@ -112,8 +112,9 @@ export function readEebBundle(bytes) {
   const refs = all(header,'focus').map(node => value(node,'reference'));
   if (refs.length) check(refs.length === 2 && refs.some(ref => resolves(ref,patient)) && refs.some(ref => resolves(ref,coverage)),
     'Die Referenzen des eEB-Nachrichtenkopfs passen nicht zur Person und zum Versicherungsnachweis.');
-  const version = extension(header,'versionEEB','valueCode')?.value || '1.1';
-  check(['1.1','2.0','2.1'].includes(version),'Diese Version des eEB-Nachrichtenkopfs wird nicht unterstützt.');
+  const versionCode = extension(header,'versionEEB','valueCode');
+  const version = versionCode ? versionCode.value : '1.1';
+  check(!versionCode || ['2.0','2.1'].includes(version),'Diese Version des eEB-Nachrichtenkopfs wird nicht unterstützt.');
   const modern = version !== '1.1';
   const patientProfile = modern ? profiles + 'EEBPatient' : 'https://fhir.kbv.de/StructureDefinition/KBV_PR_FOR_Patient';
   const coverageProfiles = modern ? ['EEBCoverageVSDM'] : ['EEBCoverageEgk','EEBCoverageEgkNoAddressLine','EEBCoverageNoEgk'];
@@ -130,12 +131,13 @@ export function readEebBundle(bytes) {
   const first = field(all(name,'given').map(part => part.value || '').join(' '),'Vorname',160,true);
   const last = field(value(name,'family'),'Familienname',160,true);
   const birth = day(value(patient.resource,'birthDate'),'Geburtsdatum');
-  const memberIds = all(patient.resource,'identifier').filter(identifier => value(identifier,'system',false) === kvnrSystem);
+  const identifiers = all(patient.resource,'identifier');
+  const memberIds = identifiers.filter(identifier => value(identifier,'system',false) === kvnrSystem);
   check(memberIds.length <= 1,'Die Krankenversichertennummer ist im eEB-Bundle mehrdeutig.');
   const member = memberIds[0] ? value(memberIds[0],'value') : '';
   check(!member || /^[A-Z]\d{9}$/.test(member),'Die Krankenversichertennummer hat ein ungültiges Format.');
   const clearing = day(extension(header,'KVNRinClearing','valueDate')?.value,'Datum der KVNR-Klärung',false);
-  check(!clearing || !member,'Die eEB-Bescheinigung enthält trotz dokumentierter KVNR-Klärung eine Krankenversichertennummer.');
+  check(!clearing || identifiers.length === 0,'Die eEB-Bescheinigung enthält trotz dokumentierter KVNR-Klärung einen Patientenidentifikator.');
   const insurer = all(coverage.resource,'payor').map(payor => {
     const identifier = one(payor,'identifier');
     const ik = value(identifier,'value');

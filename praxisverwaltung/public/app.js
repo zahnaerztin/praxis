@@ -207,7 +207,9 @@ async function overview() {
     (d.pendingCaseCopies ? panel('Aktenkopien','<p class="panel-copy">Offene Anfragen (' + esc(d.pendingCaseCopies) + ')</p>',
       link('Anfragen zu Aktenkopien öffnen','case-copies','file')) : '') +
     '<div class="metrics">' + metric('Termine heute',d.appointments.length,'calendar','teal','Tagesplanung') + metric('Patientenakten',d.patients,'people','blue','In der Praxis erfasst') +
-    metric('Offene Rechnungen',d.openInvoices,'file','lilac',money(d.openAmount) + ' offen') + metric('Offene Aufgaben',d.tasks.length,'plan','yellow','Aufgaben für Ihre Rolle') + '</div>' +
+    metric('Offene Rechnungen',d.openInvoices,'file','lilac',money(d.openAmount) + ' offen') +
+    metric('Offene Aufgaben',d.tasks.length + d.gkvDueQueries.length,'plan','yellow','Aufgaben für Ihre Rolle') + '</div>' +
+    gkvQueryPanel('Fällige KZV-Rückfragen',d.gkvDueQueries) +
     '<div class="dashboard-grid">' + panel('Heutige Termine',schedule(d.appointments,d.names),link('Zum Kalender','calendar','arrow','quiet')) +
     panel('Aufgaben',d.tasks.length ? '<ul class="tasks">' + d.tasks.map(r => {
       const task = {qm:['yellow','shield','Qualitätsmanagement'],plan:['yellow','file','Kostenmitteilung · ' + (d.names[r.patient] || '')],
@@ -1991,6 +1993,14 @@ const quarterForDay = date => date.slice(0,4) + '-Q' + Math.ceil(Number(date.sli
 const currentQuarter = () => quarterForDay(state.today);
 const gkvPoints = v => new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(v / 2);
 const quarterLabel = quarter => 'Quartal ' + quarter.slice(-1) + ' / ' + quarter.slice(0,4);
+function gkvQueryPanel(title,rows) {
+  return rows.length ? panel(title,table(['Leistungsbereich','Rückfrage','Wiedervorlage',''],
+    rows.map(row => [
+      esc(row.department) + '<small>' + esc(quarterLabel(row.quarter)) + '</small>',
+      '<span class="long-text">' + esc(row.note) + '</span>',row.due ? esc(displayDate(row.due)) : '—',
+      link('Rückfrage öffnen','gkv-review/' + row.snapshot + '/' + row.submission,'file'),
+    ]))) : '';
+}
 async function gkvQuarter(quarter = currentQuarter()) {
   const [work,quarters] = await Promise.all([api('/gkv/' + quarter),api('/gkv/quarters')]);
   const options = [...new Set([quarter,currentQuarter(),...quarters])].sort().reverse().map(q => [q,quarterLabel(q)]);
@@ -2005,11 +2015,7 @@ async function gkvQuarter(quarter = currentQuarter()) {
       ['Fälle ohne berücksichtigte Leistung',String(work.unbilled.length)],['BEMA-Punkte',gkvPoints(work.pointsTimesTwo)],
     ]) + (latest ? '<div class="panel-copy">' + link('Mit Fassung ' + latest.revision + ' vergleichen','gkv-review/' + latest.id,'clock') + '</div>' : ''),exportAction) +
     gkvReviewQueue(work.cases) +
-    (work.submissionQueries.length ? panel('Offene Rückfragen aus externen Einreichungen',table(
-      ['Leistungsbereich','Rückfrage','Wiedervorlage','Prüffassung'],work.submissionQueries.map(row => [
-        esc(row.department),esc(row.note),row.due ? esc(displayDate(row.due)) : '—',
-        link('Fassung ' + row.revision + ' öffnen','gkv-review/' + row.snapshot,'file'),
-      ]))) : '') +
+    gkvQueryPanel('Offene Rückfragen aus externen Einreichungen',work.submissionQueries) +
     gkvUnbilledPanel(work.unbilled) +
     panel('Abrechnungsfälle',table(['Fall','Patient','Kostenträger','Leistungsbereich','Leistungen','Offene Hinweise',''],work.cases.map(row => [
       '<strong>' + esc(row.data.title) + '</strong>',esc(row.name),esc(row.data.payer),esc(row.data.department),
@@ -2037,11 +2043,14 @@ function gkvUnbilledPanel(rows) {
     '<a class="text-link" href="#gkvcase/' + row.id + '">Fall prüfen</a>',
   ]))) : '';
 }
-async function gkvSnapshotReview(id) {
+async function gkvSnapshotReview(id,focusedSubmission) {
   const [comparison,handoff] = await Promise.all([
     api('/gkv/snapshots/' + id + '/compare'),api('/gkv/snapshots/' + id + '/submissions'),
   ]);
   const {snapshot,matching,previous,current,groups,counts,changes,unbilled,unbilledAtSave,pending} = comparison;
+  const selected = handoff.submissions.find(entry => entry.id === focusedSubmission);
+  const submissionPanel = gkvSubmissionPanel(id,selected ?
+    [selected,...handoff.submissions.filter(entry => entry !== selected)] : handoff.submissions,selected?.id);
   const changeLabels = {added:'Hinzugekommen',removed:'Aus dem Arbeitsstand entfallen',revised:'Neue Positionsfassung'};
   const line = item => item ? esc('BEMA ' + item.code + ' · ' + displayDate(item.date)) +
     '<small>Fassung ' + esc(item.version) + ' · ' + esc(gkvPoints(item.pointsTimesTwo)) + ' Punkte</small>' : '—';
@@ -2049,6 +2058,7 @@ async function gkvSnapshotReview(id) {
     pageHead('Abgleich mit Prüffassung ' + snapshot.revision,quarterLabel(snapshot.quarter) + ' · Gespeichert am ' +
       timestamp(snapshot.created) + ' von ' + snapshot.name,
     '<a class="btn" href="/api/gkv/snapshots/' + id + '/download">Prüffassung herunterladen</a>') +
+    (selected ? submissionPanel : '') +
     panel('Prüffassung und aktueller Arbeitsstand',detailList([
       ['Stand',matching ? 'Entspricht der gespeicherten Prüffassung' : 'Arbeitsstand mit gespeicherter Prüffassung abgeglichen'],
       ['Leistungen',previous.positions + ' → ' + current.positions],['BEMA-Punkte',gkvPoints(previous.pointsTimesTwo) + ' → ' + gkvPoints(current.pointsTimesTwo)],
@@ -2070,7 +2080,7 @@ async function gkvSnapshotReview(id) {
       ]),'Die Positionen sind in denselben Fassungen enthalten.'),
       link('Fall öffnen','gkvcase/' + row.id,'file'))).join('') :
       panel('Fall- und Positionsänderungen',empty('Keine Änderungen an den berücksichtigten Fällen und Leistungen.'))) +
-    gkvUnbilledPanel(unbilled) + gkvSubmissionPanel(id,handoff.submissions);
+    gkvUnbilledPanel(unbilled) + (selected ? '' : submissionPanel);
 }
 const gkvSubmissionLabels = {
   send:'Externe Einreichung dokumentieren',receipt:'Eingangsbestätigung erfassen',query:'Rückfrage erfassen',
@@ -2080,25 +2090,26 @@ const gkvSubmissionStatus = {
   send:'Extern eingereicht',receipt:'Eingang bestätigt',query:'Rückfrage offen',
   reply:'Antwort dokumentiert',statement:'Abrechnungsbeleg erfasst',void:'Zuordnung aufgehoben',
 };
-function gkvSubmissionPanel(id,submissions) {
+function gkvSubmissionPanel(id,submissions,focusedSubmission) {
   const action = (name,submission='') => button(gkvSubmissionLabels[name],
     ['gkv-submission',id,name,submission].join(':'),'file');
   return panel('Externe KZV-Einreichungen',
     '<p class="panel-copy">Dokumentieren Sie Übermittlungen aus dem KZV-Serviceportal und ordnen Sie Rückmeldungen der verwendeten Prüffassung zu.</p>' +
     (submissions.length ? submissions.map(({scope,events,options,openQuery,id:submission}) => {
       const head = events.at(-1);
-      return '<details class="qm-review"><summary>' + esc(scope.department + ' · ' + displayDate(scope.from) + ' bis ' + displayDate(scope.until)) +
+      return '<details class="qm-review"' + (submission === focusedSubmission ? ' open' : '') + '><summary>' +
+        esc(scope.department + ' · ' + displayDate(scope.from) + ' bis ' + displayDate(scope.until)) +
         ' · ' + esc(gkvSubmissionStatus[head.data.action]) + (openQuery && head.id !== openQuery.id ? ' · Rückfrage offen' : '') + '</summary>' +
         detailList([['Externe Abrechnungsdatei',scope.file],['Positionen der Prüffassung',String(scope.positions)],
           ['Fälle der Prüffassung',String(scope.cases)],['BEMA-Punkte der Prüffassung',gkvPoints(scope.pointsTimesTwo)]]) +
         (openQuery ? '<div class="payer-query"><strong>Offene Rückfrage vom ' + esc(displayDate(openQuery.data.date)) + '</strong>' +
           (openQuery.data.due ? '<span>Wiedervorlage ' + esc(displayDate(openQuery.data.due)) + '</span>' : '') +
           '<p class="long-text">' + esc(openQuery.data.note) + '</p></div>' : '') +
-        table(['Datum','Vorgang','Referenz und Vermerk','Nachweis','Erfasst durch'],events.map(({id:event,author,data}) => [
+        table(['Vorgangsdatum','Vorgang','Referenz und Vermerk','Nachweis','Erfassung'],events.map(({id:event,author,data,recorded}) => [
           esc(displayDate(data.date)),esc(gkvSubmissionStatus[data.action]),
           [data.reference,data.note,data.due && 'Wiedervorlage ' + displayDate(data.due)].filter(Boolean).map(esc).join('<br>'),
           data.document ? '<a class="text-link" href="/api/gkv/snapshots/' + id + '/submissions/' + event +
-            '/evidence">' + esc(data.document.filename) + '</a>' : '—',esc(author),
+            '/evidence">' + esc(data.document.filename) + '</a>' : '—',esc(author) + '<small>' + esc(timestamp(recorded)) + '</small>',
         ])) + (!state.recovery && options.length ? '<div class="panel-copy actions">' +
           options.map(name => action(name,submission)).join('') + '</div>' : '') + '</details>';
     }).join('') : empty('Für diese Prüffassung ist noch keine externe Einreichung dokumentiert.')),
@@ -2113,8 +2124,11 @@ async function gkvSubmissionForm(id,action,submission) {
   const details = send ? select('department','Leistungsbereich',[['','Bitte auswählen'],...gkvDepartments.filter(([key]) => departments.includes(key))]) +
     input('from','Leistungen ab','','date',true) + input('until','Leistungen bis','','date',true) +
     input('filename','Name der externen Abrechnungsdatei','','text',true) : '';
-  modal(gkvSubmissionLabels[action],grid(details +
-    input('date','Datum des externen Vorgangs',state.today,'date',true) +
+  const dateLabel = action === 'receipt' ? 'Datum der Eingangsbestätigung' :
+    action === 'statement' ? 'Datum des Abrechnungsbelegs' : 'Datum des externen Vorgangs';
+  modal(gkvSubmissionLabels[action],(action === 'receipt' ?
+    '<p>Übernehmen Sie das Datum aus der Eingangsbestätigung der KZV. Die Wiedervorlage einer offenen Rückfrage bleibt fällig.</p>' : '') + grid(details +
+    input('date',dateLabel,state.today,'date',true) +
     input('reference','Externe Referenz','','text',send) +
     (action === 'query' ? input('due','Wiedervorlage','','date') : '') +
     area('note',action === 'void' ? 'Grund für die Berichtigung' : 'Vermerk','',['query','reply','statement','void'].includes(action)) +
@@ -2132,6 +2146,9 @@ async function gkvSubmissionForm(id,action,submission) {
       await render();
     });
   dialog.querySelector('[name=evidence]').accept = 'application/pdf,.pdf';
+  const dateInput = dialog.querySelector('[name=date]');
+  dateInput.max = state.today;
+  if (entry && ['receipt','statement'].includes(action)) dateInput.min = entry.events[0].data.date;
 }
 async function gkvCaseView(id) {
   const record = await api('/records/' + id);
@@ -2929,18 +2946,23 @@ async function payers(filter = '') {
     ['open', 'In Bearbeitung', rows.filter(row => row.data.status !== 'Erledigt').length],
     ['closed', 'Erledigt', rows.filter(row => row.data.status === 'Erledigt').length],
   ];
+  const headers = ['Vorgang','Patientenakte','Kostenträger','Zuständig','Stand','Wiedervorlage'];
+  const caseRows = shown.map(row => [
+    recordLink(row,row.data.title) + '<small>' + esc(row.data.category) + '</small>',
+    '<a class="text-link" href="#patient/' + esc(row.patient) + '">' + esc(names[row.patient]?.name || 'Patientenakte öffnen') + '</a>',
+    esc(row.data.insurer || '—'),esc(row.data.responsible),status(row.data.status),
+    row.data.due ? (isDue(row) ? status('Fällig') + ' ' : '') + esc(displayDate(row.data.due)) : '—',
+  ]);
+  const caseList = caseRows.length ? '<div class="table-wrap payer-list"><table role="table"><thead><tr role="row">' +
+    headers.map(header => '<th scope="col" role="columnheader">' + esc(header) + '</th>').join('') + '</tr></thead><tbody>' +
+    caseRows.map(cells => '<tr role="row">' + cells.map((cell,index) => '<td role="cell" data-label="' + esc(headers[index]) + '">' + cell + '</td>').join('') + '</tr>').join('') +
+    '</tbody></table></div>' : empty(rows.length ? 'Für diesen Filter gibt es keine Vorgänge.' : 'Noch keine Kostenträgervorgänge angelegt.');
   return pageHead('Kostenträger & TI','Vorgänge, Rückmeldungen und Wiedervorlagen im Überblick.',
     state.recovery ? '' : button('Vorgang anlegen','add:payer','plus','primary')) +
     '<nav class="payer-filters" aria-label="Kostenträgervorgänge filtern">' + filters.map(([path,label,count]) =>
       '<a class="payer-filter' + (path === filter ? ' active' : '') + '" href="#payers' + (path ? '/' + path : '') + '"' +
       (path === filter ? ' aria-current="page"' : '') + '><span>' + esc(label) + '</span><strong>' + esc(count) + '</strong></a>').join('') + '</nav>' +
-    panel('Kostenträgervorgänge',
-      table(['Vorgang','Patientenakte','Kostenträger','Zuständig','Stand','Wiedervorlage'],shown.map(row => [
-        recordLink(row,row.data.title) + '<small>' + esc(row.data.category) + '</small>',
-        '<a class="text-link" href="#patient/' + esc(row.patient) + '">' + esc(names[row.patient]?.name || 'Patientenakte öffnen') + '</a>',esc(row.data.insurer),
-        esc(row.data.responsible),status(row.data.status),
-        row.data.due ? (isDue(row) ? status('Fällig') + ' ' : '') + esc(displayDate(row.data.due)) : '—',
-      ]),'Keine passenden Kostenträgervorgänge.')) +
+    panel('Kostenträgervorgänge',caseList) +
     (clinical() ? panel('EBZ-Testvorgänge',table(['Antrag','Testperson','Antragsnummer','Logische Version','Testdatum','Testübergaben','Rückmeldungen'],ebz.map(row => [
       '<a class="text-link" href="#ebz/' + row.id + '">' + esc(row.title) + '</a><small>' +
         (row.hkp_extension ? 'HKP-Verlängerung · Planfassung ' : ({UP:'UPT · Befundfassung ',PA:'PAR · Befundfassung ',ZE:'Zahnersatz · Planfassung '}[row.area])) +
@@ -3086,7 +3108,9 @@ async function ebzDetail(id) {
         ['Erstellt',displayDate(m.date) + ' · ' + m.time],['Importiert',timestamp(imported_at) + ' · ' + imported_by],
         ['Logische Version',m.schema], ...(m.type === 'ANW' ? [['Entscheidungsdatum',displayDate(m.decided)],['Verarbeitungskennzeichen',m.code],
           ...(m.ended ? [['Ende der Genehmigung',displayDate(m.ended)]] : []), ...(m.reasons.length ? [['Begründungsschlüssel',m.reasons.join(', ')]] : [])]
-          : [['KIM-Message-ID',m.messageId],['Zugeordnet über',m.dispatchId ? 'Dokumentierte Testübergabe' : 'Antragsnummer']]),
+          : [['KIM-Message-ID',m.messageId],['Zugeordnet über',m.dispatchId ? 'Dokumentierte Testübergabe' : 'Antragsnummer'],
+            ...(m.orderNumber ? [['Antragsnummer laut Fehlernachricht',m.orderNumber]] : []),
+            ...(m.expectedPayerId ? [['IK laut Testantrag',m.expectedPayerId],['IK der technischen Rückmeldung',m.payerId]] : [])]),
         ...(m.subsidy ? [['Zuschussschlüssel',m.subsidy.key],['Gesamter Festzuschuss',money(m.subsidy.total)],['Härtefall',m.subsidy.hardship ? 'Ja' : 'Nein']] : []),
       ]) +
       (m.explanation ? '<p class="panel-copy long-text">' + esc(m.explanation) + '</p>' : '') +
@@ -7090,7 +7114,9 @@ async function payerForm(row,patientId,planId,caseId) {
       input('responsible','Verantwortlich',d.responsible || state.account.name,'text',true) +
       input('reference','Externe Vorgangsnummer',d.reference) +
       (locked ? '' : input('due','Erste Wiedervorlage',d.due,'date')) +
-      '<div class="wide" data-payer-sources>' + grid(pickSources(sourceRows)) + '</div>' +
+      '<div class="wide"><p class="payer-form-hint" data-payer-source-status role="status" aria-live="polite"></p>' +
+      '<button class="btn quiet" type="button" data-payer-source-retry hidden>Erneut laden</button>' +
+      '<div data-payer-sources>' + grid(pickSources(sourceRows)) + '</div></div>' +
       area('body','Anlass und interne Notiz',d.body)),row ? 'Speichern' : 'Vorgang anlegen',async form => {
     const value = {...serialize(form),status:d.status || 'Offen'};
     if (row) Object.assign(value,{version:row.version});
@@ -7112,20 +7138,38 @@ async function payerForm(row,patientId,planId,caseId) {
     form.elements.category.disabled = true;
   }
   const picker = form.elements.patient;
+  const retrySources = form.querySelector('[data-payer-source-retry]');
+  let sourceRequest = 0;
+  retrySources.addEventListener('click',() => picker?.dispatchEvent(new Event('change')));
   picker?.addEventListener('change',async () => {
     const current = picker.value;
+    const request = ++sourceRequest;
     const holder = form.querySelector('[data-payer-sources]');
+    const message = form.querySelector('[data-payer-source-status]');
+    const submit = form.querySelector('button[type="submit"]');
     shownPlans = [];
     shownCases = [];
     holder.innerHTML = grid(pickSources([[],[]]));
+    form.elements.plan.disabled = form.elements.caseId.disabled = true;
+    submit.disabled = true;
+    retrySources.hidden = true;
+    message.textContent = current ? 'Behandlungspläne und Kassenfälle werden geladen …' : '';
     try {
       const currentSources = await sources(current);
-      if (picker.isConnected && picker.value === current) {
+      if (picker.isConnected && request === sourceRequest) {
         shownPlans = currentSources[0];
         shownCases = currentSources[1];
         holder.innerHTML = grid(pickSources(currentSources));
+        message.textContent = '';
       }
-    } catch (error) { if (picker.isConnected) displayError(error); }
+    } catch (error) {
+      if (picker.isConnected && request === sourceRequest) {
+        message.textContent = 'Behandlungspläne und Kassenfälle konnten nicht geladen werden. Ohne erneutes Laden wird der Vorgang ohne diese Zuordnungen angelegt.';
+        retrySources.hidden = false;
+      }
+    } finally {
+      if (picker.isConnected && request === sourceRequest) submit.disabled = false;
+    }
   });
 }
 async function payerEventForm(id) {
@@ -8624,7 +8668,7 @@ async function render() {
       reprocessing:() => reprocessingList(a,b ? Number(b) : 0),batch:() => reprocessingView(a),
       'reprocessing-find':() => reprocessingList('all',b ? Number(b) : 0,decodeURIComponent(a || '')),
       'reprocessing-access':reprocessingAccessView,'dicom-series':() => radiographSeriesView(a),
-      gkv:() => gkvQuarter(a),gkvcase:() => gkvCaseView(a),'gkv-review':() => gkvSnapshotReview(a),
+      gkv:() => gkvQuarter(a),gkvcase:() => gkvCaseView(a),'gkv-review':() => gkvSnapshotReview(a,b),
       plans:() => recordsPage('plan','Behandlungspläne','Kostenvoranschläge, Mehrkostenvereinbarungen und Heil- und Kostenpläne.',
         (clinical() ? button('HKP anlegen','add:plan','plus','primary') + button('Kostenvoranschlag anlegen','kva-new','plus') +
           button('Mehrkostenvereinbarung anlegen','mkv-new','plus') : '')),

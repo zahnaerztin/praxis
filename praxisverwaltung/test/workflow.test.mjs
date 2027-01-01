@@ -1011,6 +1011,34 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   await team(partialPath,{...partial,rows:[{...partialRow,caseNumber:'8.3'}]},400);
   await team(partialPath,{...partial,rows:[{...partialRow,findingIndex:99}]},400);
   await portal(partialPath,partial,403);
+  const payer = await team('records/payer',{patient:own.id,date,title:'Fiktive Bewilligung',status:'Offen',body:'Test',
+    category:'Zahnersatz und HKP',plan:plan.id});
+  const payerEvent = {version:payer.version,action:'approve',date,note:'Bewilligung',channel:'Post',reference:'Bescheid',
+    hkpConfirmed:true,noticeDate:date,subsidy:'750',document:attached};
+  const approval = await team('payers/' + payer.id + '/events',payerEvent);
+  const note = await team('records/note',{patient:own.id,title:'Abbruch',date,body:'Fiktiver Behandlungsabbruch und Stand',
+    treatmentPlan:{id:plan.id,version:accepted.version}});
+  const reviewPath = path + '/partial-review';
+  const reviewInput = {...partial,payer:payer.id,payerVersion:approval.version,note:note.id,noteVersion:note.version,
+    reason:'Abbruch dokumentiert',treatmentState:'Präparation erfolgt',insurerInformation:'Kasse anhand des Bescheids informiert',
+    rows:[{...partialRow,confirmedAmount:'119,52'}]};
+  await portal(reviewPath,reviewInput,403);
+  await team(reviewPath,{...reviewInput,noteVersion:note.version+1},409);
+  const review = await team(reviewPath,reviewInput);
+  assert.equal(review.data.confirmedTotal,11952);
+  assert.equal((await team(reviewPath)).active.id,review.id);
+  await team(reviewPath,reviewInput,409);
+  const invoiceInput = {version:accepted.version,payer:payer.id,payerVersion:approval.version,completed:date,
+    reference:'Fiktiver Abschluss',confirmed:true};
+  await team(path + '/invoice',invoiceInput,409);
+  await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:''},400);
+  const cancelled = await team(reviewPath + '/' + review.id + '/revoke',{version:review.version,reason:'Irrtum fachlich geklärt'});
+  assert.equal(cancelled.data.status,'Aufgehoben');
+  assert.equal((await team(reviewPath)).active,null);
+  const fullInvoice = await team(path + '/invoice',invoiceInput);
+  await team(reviewPath,reviewInput,409);
+  const invoiceDraft = await team('records/' + fullInvoice.id);
+  await team('invoices/' + fullInvoice.id + '/action',{version:invoiceDraft.version,action:'Verwerfen'});
   const {basisVersion} = await team(infoPath);
   assert.equal(basisVersion,discussed.version);
   await team(infoPath,{...input,version:accepted.version,explanation:'Zweite Fassung'},409);
@@ -3624,6 +3652,9 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   await importReply(ebzReply({order:ebz.orderNumber,payer:'100000009'}),422);
   await importReply(ebzReply({order:'0300000012612ZE000000000000000'}),404);
   await importReply(ebzReply({order:ebz.orderNumber,made:'20261230'}),422);
+  const mismatchedVersion = ebzReply({order:ebz.orderNumber,version:'3.0.0',made:'20270103'});
+  await validateWithOfficialSchema(mismatchedVersion,'3.0.0',directory);
+  assert.match((await importReply(mismatchedVersion,422)).error,/dieselbe logische Version/);
   await importReply(testAnswer.replace('TEBZ0','EEBZ0'),400);
   const imported = await importReply(testAnswer);
   assert.equal(imported.existing,false);
@@ -3655,8 +3686,16 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const shipment = {synthetic:true,messageId:'<' + messageId + '>',date:'2027-01-02',reference:'Fiktiver Nachweis im Test-KIM'};
   const earlyFailure = ebzReply({type:'FEH',body:ebzFailureBody(null,messageId)});
   const withoutOrder = ebzReply({type:'FEH',version:'3.0.0',made:'20270103',body:ebzFailureBody(null,'&lt;' + messageId + '&gt;')});
+  const wrongMailbox = ebzReply({type:'FEH',version:'3.0.0',made:'20270103',payer:'100000009',
+    body:ebzFailureBody(ebz.orderNumber,messageId).replace('01001','1Z005')});
+  const invalidOrder = ebzReply({type:'FEH',version:'3.0.0',made:'20270103',
+    body:ebzFailureBody('FIKTIV-UNGUELTIG',messageId).replace('01001','2Z002')});
   await validateWithOfficialSchema(withoutOrder,'3.0.0',directory);
+  await validateWithOfficialSchema(wrongMailbox,'3.0.0',directory);
+  await validateWithOfficialSchema(invalidOrder,'3.0.0',directory);
   await importReply(withoutOrder,404);
+  await importReply(invalidOrder,404);
+  await importReply(wrongMailbox,422);
   await office(dispatchPath,shipment,403);
   await ada(dispatchPath,shipment,403);
   await admin(dispatchPath,{...shipment,synthetic:false},400);
@@ -3705,6 +3744,10 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   await importReply(earlyFailure,422);
   await importReply(withoutOrder.replace('100000001','100000009'),422);
   await importReply(ebzReply({type:'FEH',made:'20270103',body:ebzFailureBody(ebz.orderNumber,'falsch@praxis.invalid')}),422);
+  const routingFailure = await importReply(wrongMailbox);
+  assert.equal(routingFailure.entry,ebz.id);
+  const orderFailure = await importReply(invalidOrder);
+  assert.equal(orderFailure.entry,ebz.id);
   const correlated = await importReply(withoutOrder);
   assert.equal(correlated.entry,ebz.id);
   assert.equal(await admin('ebz/replies/' + correlated.id + '/download'),withoutOrder);
@@ -3715,6 +3758,8 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(dispatchDetails.dispatches[0].has_reply,1);
   assert.equal(dispatchDetails.replies[0].message.dispatchId,dispatch.id);
   assert.equal(dispatchDetails.replies[0].message.orderNumber,null);
+  assert.equal(dispatchDetails.replies.find(reply => reply.id === routingFailure.id).message.expectedPayerId,'100000001');
+  assert.equal(dispatchDetails.replies.find(reply => reply.id === orderFailure.id).message.orderNumber,'FIKTIV-UNGUELTIG');
   const extensionPath = 'ebz/' + ebz.id + '/hkp-extension';
   const extensionInput = {version:acceptedPlan.version,issueDate:date,submissionDate:date,synthetic:true,unchanged:true};
   await ada(extensionPath,extensionInput,403);
@@ -3767,7 +3812,7 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(preserved.snapshot.version,acceptedPlan.version);
   assert.equal(preserved.snapshot.data.title,'Zahnersatz');
   const exportedEbzCase = await admin('patients/' + first.id + '/export');
-  assert.equal(exportedEbzCase.ebzReplies.length,5);
+  assert.equal(exportedEbzCase.ebzReplies.length,7);
   assert.equal(exportedEbzCase.ebzDispatches.length,2);
   assert.equal(exportedEbzCase.ebzDeliveryReports.length,2);
   assert.equal(exportedEbzCase.ebzHkpExtensions.length,2);
@@ -4652,7 +4697,8 @@ test('external KZV evidence preserves the reviewed scope, original PDF and chron
   const team = await call()('login',{login:'demo',password:'PraxisDemo-2026'});
   const portal = await call()('login',{login:'mia.demo',password:'PortalDemo-2026'});
   await team('accounts',{name:'Empfang Test',role:'office',login:'kzv.office',password:'Test-Office-Only-123'});
-  const office = await call()('login',{login:'kzv.office',password:'Test-Office-Only-123'});
+  const loginOffice = () => call()('login',{login:'kzv.office',password:'Test-Office-Only-123'});
+  let office = await loginOffice();
   const own = (await team('patients')).find(person => person.name === 'Mia Hoffmann');
   const quarter = '2026-Q4';
   const firstDay = '2026-12-10';
@@ -4690,27 +4736,40 @@ test('external KZV evidence preserves the reviewed scope, original PDF and chron
   const document = {filename:'fiktiver-eingang.pdf',title:'Fiktive Eingangsbestätigung',content:evidence.stdout.toString('base64')};
   await action(1,'receipt',{},400);
   await action(1,'receipt',{document:{...document,content:Buffer.from('%PDF-1.4\nFiktiv').toString('base64')}},422);
-  const receipt = await action(1,'receipt',{document});
+  await action(1,'query',{date:'2026-12-19',reference:'TEST-Q',note:'Fiktive Rückfrage'},400);
+  const query = await action(1,'query',{reference:'TEST-Q',note:'Fiktive Rückfrage',due:'2027-01-03'});
+  await action(1,'query',{reference:'TEST-Q',note:'Fiktive Rückfrage'},409);
+  assert.equal((await office('gkv/' + quarter)).submissionQueries[0].due,'2027-01-03');
+  assert.deepEqual((await office('dashboard')).gkvDueQueries,[]);
+  const statement = await action(query.version,'statement',{date:'2026-12-22',reference:'TEST-B',note:'Fiktiver Beleg dokumentiert'});
+  await action(statement.version,'receipt',{date:'2026-12-19',reference:'TEST-E'},400);
+  const receipt = await action(statement.version,'receipt',{date:'2026-12-20',document});
   const proofPath = path + '/' + receipt.id + '/evidence';
   assert.deepEqual(await office(proofPath),evidence.stdout);
   await portal(proofPath,undefined,403);
-  await action(1,'query',{reference:'TEST-Q',note:'Fiktive Rückfrage'},409);
-  await action(2,'query',{date:'2026-12-19',reference:'TEST-Q',note:'Fiktive Rückfrage'},400);
-  const query = await action(2,'query',{reference:'TEST-Q',note:'Fiktive Rückfrage',due:'2027-01-03'});
-  assert.equal((await office('gkv/' + quarter)).submissionQueries[0].due,'2027-01-03');
-  const statement = await action(query.version,'statement',{reference:'TEST-B',note:'Fiktiver Beleg dokumentiert'});
   const awaitingReply = (await office(path)).submissions[0];
   assert.equal(awaitingReply.openQuery.id,query.id);
   assert.ok(awaitingReply.options.includes('reply'));
+  assert.ok(!awaitingReply.options.includes('receipt'));
   assert.equal((await office('gkv/' + quarter)).submissionQueries[0].due,'2027-01-03');
-  await action(statement.version,'query',{reference:'TEST-Q2',note:'Weitere Rückfrage'},409);
-  const reply = await action(statement.version,'reply',{reference:'TEST-A',note:'Fiktive Antwort'});
+  t.mock.timers.setTime(Date.parse('2027-01-03T09:00:00Z'));
+  office = await loginOffice();
+  const [dueQuery] = (await office('dashboard')).gkvDueQueries;
+  assert.equal(dueQuery.quarter,quarter);
+  assert.equal(dueQuery.snapshot,snapshot.id);
+  assert.equal(dueQuery.submission,sent.id);
+  const currentPortal = await call()('login',{login:'mia.demo',password:'PortalDemo-2026'});
+  await currentPortal('dashboard',undefined,403);
+  await action(receipt.version,'receipt',{reference:'TEST-E'},409);
+  await action(receipt.version,'query',{reference:'TEST-Q2',note:'Weitere Rückfrage'},409);
+  const reply = await action(receipt.version,'reply',{reference:'TEST-A',note:'Fiktive Antwort'});
   assert.deepEqual((await office('gkv/' + quarter)).submissionQueries,[]);
+  assert.deepEqual((await office('dashboard')).gkvDueQueries,[]);
   await action(reply.version,'void',{note:'Fiktive Zuordnung berichtigt'});
   const trail = (await office(path)).submissions[0];
   assert.deepEqual(trail.options,[]);
   assert.equal(trail.openQuery,null);
-  assert.deepEqual(trail.events.map(row=>row.data.action),['send','receipt','query','statement','reply','void']);
+  assert.deepEqual(trail.events.map(row=>row.data.action),['send','query','statement','receipt','reply','void']);
   assert.deepEqual(await office(proofPath),evidence.stdout);
   await office(path,send);
   assert.deepEqual(await office('gkv/snapshots/' + snapshot.id + '/download'),original);

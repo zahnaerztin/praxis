@@ -319,6 +319,16 @@ scan-viewer { display:block; }
 .payer-query strong, .payer-query span { display: block; }
 .payer-query p { margin-top: 6px; }
 @media (max-width: 700px) { .payer-filters { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (max-width: 700px) {
+  .payer-list table, .payer-list tbody, .payer-list tr, .payer-list td { display: block; }
+  .payer-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .payer-list tr { padding: 14px 18px; border-bottom: 1px solid var(--border); }
+  .payer-list tr:last-child { border-bottom: 0; }
+  .payer-list td, .payer-list td:first-child { padding: 4px 0; border: 0; overflow-wrap: anywhere; }
+  .payer-list td:not(:first-child)::before { content: attr(data-label); display: inline-block; min-width: 110px; margin-right: 8px; color: var(--muted); font-size: 12px; }
+  .payer-list td:first-child { padding-bottom: 9px; }
+  .payer-list .text-link { white-space: normal; }
+}
 .invoice-print { padding: 23px; }
 .invoice-payment { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 0 18px 14px 0; }
 .invoice-payment > div { flex: 1 1 320px; min-width: 0; }

@@ -1498,7 +1498,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const balances = rows.filter(r => r.kind === 'invoice' && ['Freigegeben','Bereitgestellt'].includes(r.data.status))
       .map(r => invoiceBalance(r.data,invoiceNet(r.id))).filter(balance => balance.open > 0);
     audit(account.id,'dashboard.read');
-    return { date, appointments, tasks, websiteCallbacks:get(`SELECT count(*) AS total FROM website_callbacks WHERE created>?
+    return { date, appointments, tasks, gkvDueQueries:gkvSubmissionQueries({dueBy:date}),
+      websiteCallbacks:get(`SELECT count(*) AS total FROM website_callbacks WHERE created>?
       AND (status='open' OR (status='callback' AND due<=?))`,callbackCutoff(),date).total,
       ipQuestionnairePending:get(`SELECT count(*) AS total FROM ip_questionnaire_answers a
         WHERE NOT EXISTS (SELECT 1 FROM ip_questionnaire_closures c WHERE c.questionnaire=a.questionnaire)`).total,
@@ -6000,15 +6001,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const snapshots = all(`SELECT s.id,s.revision,s.created,a.name,json_extract(s.payload,'$.basis') AS basis FROM gkv_quarter_snapshots s
       JOIN accounts a ON a.id=s.actor WHERE s.quarter=? ORDER BY s.revision DESC`,quarter)
       .map(({basis:savedBasis,...entry}) => ({...entry,matching:basis === savedBasis}));
-    const submissionQueries = all(`SELECT e.snapshot,e.data,s.revision,json_extract(root.data,'$.scope.department') AS department
-      FROM gkv_submission_events e JOIN gkv_quarter_snapshots s ON s.id=e.snapshot
-      JOIN gkv_submission_events root ON root.id=e.submission
-      WHERE s.quarter=? AND json_extract(e.data,'$.action')='query'
-        AND NOT EXISTS (SELECT 1 FROM gkv_submission_events n WHERE n.submission=e.submission AND n.version>e.version
-          AND json_extract(n.data,'$.action')<>'statement')
-      ORDER BY nullif(json_extract(e.data,'$.due'),'') IS NULL,json_extract(e.data,'$.due'),e.recorded`,quarter)
-      .map(({data,...row}) => ({...row,...JSON.parse(data)}));
-    return {...worklist,basis,unbilled:unbilledCases(worklist),snapshots,submissionQueries};
+    return {...worklist,basis,unbilled:unbilledCases(worklist),snapshots,submissionQueries:gkvSubmissionQueries({quarter})};
   });
   const identityText = value => String(value || '').normalize('NFC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('de-DE');
   function eebMatch(details,bundle) {
@@ -6399,26 +6392,40 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     json(res,JSON.parse(snapshot.payload));
   });
   const gkvSubmissionNext = {
-    send:['receipt','query','statement','void'],
-    receipt:['query','statement','void'],
+    send:['query','statement','void'],
     query:['reply','statement','void'],
-    reply:['receipt','query','statement','void'],
-    statement:['query','statement','void'],
+    reply:['query','statement','void'],
     void:[],
   };
-  function gkvSubmissionOpenQuery(events) {
-    const latest = events.findLast(event => event.data.action !== 'statement');
-    return latest?.data.action === 'query' ? latest : null;
+  const gkvSubmissionEvidence = ['receipt','statement'];
+  function gkvSubmissionQueries({quarter = null,dueBy = null}) {
+    return all(`SELECT e.snapshot,e.submission,e.data,s.quarter,s.revision,json_extract(root.data,'$.scope.department') AS department
+      FROM gkv_submission_events e JOIN gkv_quarter_snapshots s ON s.id=e.snapshot
+      JOIN gkv_submission_events root ON root.id=e.submission
+      WHERE json_extract(e.data,'$.action')='query' AND (? IS NULL OR s.quarter=?)
+        AND (? IS NULL OR nullif(json_extract(e.data,'$.due'),'') <= ?)
+        AND NOT EXISTS (SELECT 1 FROM gkv_submission_events n WHERE n.submission=e.submission AND n.version>e.version
+          AND json_extract(n.data,'$.action') NOT IN ('receipt','statement'))
+      ORDER BY nullif(json_extract(e.data,'$.due'),'') IS NULL,json_extract(e.data,'$.due'),e.recorded,e.id`,
+    quarter,quarter,dueBy,dueBy).map(({data,...row}) => ({...row,...JSON.parse(data)}));
+  }
+  function gkvSubmissionState(events) {
+    const latest = events.findLast(event => !gkvSubmissionEvidence.includes(event.data.action));
+    const options = gkvSubmissionNext[latest.data.action];
+    const hasReceipt = events.some(event => event.data.action === 'receipt');
+    return {latest,openQuery:latest.data.action === 'query' ? latest : null,
+      options:options.length && !hasReceipt ? ['receipt',...options] : options};
   }
   function gkvSubmissionSnapshot(id) {
     const snapshot = get('SELECT id,quarter,created,payload FROM gkv_quarter_snapshots WHERE id=?',id);
     check(snapshot,'Interner Prüfstand nicht gefunden.',404);
     return snapshot;
   }
-  function gkvSubmissionEvents(snapshot) {
+  function gkvSubmissionEvents(snapshot,submission) {
     return all(`SELECT e.id,e.submission,e.version,e.recorded,e.data,a.name AS author
       FROM gkv_submission_events e JOIN accounts a ON a.id=e.actor
-      WHERE e.snapshot=? ORDER BY e.submission,e.version`,snapshot).map(({data,...row}) => ({...row,data:JSON.parse(data)}));
+      WHERE e.snapshot=? ${submission ? 'AND e.submission=?' : ''} ORDER BY e.submission,e.version`,
+    snapshot,...(submission ? [submission] : [])).map(({data,...row}) => ({...row,data:JSON.parse(data)}));
   }
   route('GET', /^\/api\/gkv\/snapshots\/([0-9a-f-]+)\/submissions$/, staffRoles, ({account,match}) => {
     const snapshot = gkvSubmissionSnapshot(match[1]);
@@ -6431,16 +6438,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     audit(account.id,'gkv.submission.read',snapshot.id);
     return {departments,submissions:[...groups.values()].map(events => {
-      const openQuery = gkvSubmissionOpenQuery(events);
-      return {id:events[0].id,scope:events[0].data.scope,events,openQuery,
-        options:gkvSubmissionNext[openQuery ? 'query' : events.at(-1).data.action]};
+      const {openQuery,options} = gkvSubmissionState(events);
+      return {id:events[0].id,scope:events[0].data.scope,events,openQuery,options};
     }).sort((a,b) => b.events[0].recorded.localeCompare(a.events[0].recorded))};
   });
   let activeSubmissionChecks = 0;
   route('POST', /^\/api\/gkv\/snapshots\/([0-9a-f-]+)\/submissions$/, staffRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
     const snapshot = gkvSubmissionSnapshot(match[1]);
-    const action = one(input.action,Object.keys(gkvSubmissionNext),'Abrechnungsereignis');
+    const action = one(input.action,[...Object.keys(gkvSubmissionNext),...gkvSubmissionEvidence],'Abrechnungsereignis');
     const date = day(input.date,'Datum des externen Vorgangs');
     check(date <= localDay(),'Der externe Vorgang darf nicht in der Zukunft liegen.');
     check(input.confirmed === true,'Bestätigen Sie den Abgleich mit dem externen Vorgang.');
@@ -6493,17 +6499,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         snapshot.quarter,scope.department,reference,scope.file);
         check(!duplicate,'Diese externe Einreichung ist im Leistungsquartal bereits erfasst.',409);
       } else {
-        const latest = get('SELECT version,data FROM gkv_submission_events WHERE snapshot=? AND submission=? ORDER BY version DESC LIMIT 1',
-          snapshot.id,submission);
+        const events = gkvSubmissionEvents(snapshot.id,submission);
+        const latest = events.at(-1);
         check(latest,'Externe Einreichung nicht gefunden.',404);
-        const previous = JSON.parse(latest.data);
-        const state = previous.action === 'statement' ? get(`SELECT json_extract(data,'$.action') AS action
-          FROM gkv_submission_events WHERE snapshot=? AND submission=? AND json_extract(data,'$.action')<>'statement'
-          ORDER BY version DESC LIMIT 1`,snapshot.id,submission)?.action : previous.action;
-        const options = gkvSubmissionNext[state === 'query' ? state : previous.action];
+        const {latest:stage,options} = gkvSubmissionState(events);
         check(input.version === latest.version && options.includes(action),
           'Der Verlauf wurde geändert oder diese Aktion ist für den aktuellen Stand nicht verfügbar.',409);
-        check(date >= previous.date,'Das Datum liegt vor dem zuletzt erfassten Ereignis.');
+        if (gkvSubmissionEvidence.includes(action)) {
+          check(date >= events[0].data.date,'Das Belegdatum liegt vor der externen Einreichung.');
+        } else {
+          check(date >= stage.data.date,'Das Datum liegt vor der zugehörigen Übermittlung, Rückfrage oder Antwort.');
+        }
         version = latest.version + 1;
       }
       const data = {action,date,reference,note,due,...(scope ? {scope} : {}),...(pdf ? {document:pdf.data} : {})};
@@ -7181,8 +7187,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   function resolveEbzTestReply(message) {
     const numbered = message.orderNumber ? get('SELECT id,xml,simulated_date FROM ebz_exports WHERE order_number=?',message.orderNumber) : null;
-    if (message.orderNumber) check(numbered,'Zu dieser Antragsnummer ist kein EBZ-Testantrag gespeichert.',404);
-    if (message.type !== 'FEH') return {request:numbered,dispatch:null};
+    if (message.type !== 'FEH') {
+      check(numbered,'Zu dieser Antragsnummer ist kein EBZ-Testantrag gespeichert.',404);
+      return {request:numbered,dispatch:null};
+    }
     const key = ebzMessageId(message.messageId);
     const dispatch = get('SELECT * FROM ebz_test_dispatches WHERE message_id=? AND revoked_at IS NULL',key);
     if (dispatch) {
@@ -7206,7 +7214,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (existing) return {id:existing.id,entry:existing.export,existing:true};
       const {request,dispatch} = resolveEbzTestReply(message);
       const originalHeader = readEbzTestExportHeader(request.xml);
-      check(originalHeader.payerId === message.payerId,'Die Krankenkassenkennung der Rückmeldung weicht vom Testantrag ab.',422);
+      if (originalHeader.payerId !== message.payerId) {
+        check(message.type === 'FEH' && dispatch && message.errors.some(error => error.code === '1Z005'),
+          'Die Krankenkassenkennung der Rückmeldung weicht vom Testantrag ab.',422);
+        message.expectedPayerId = originalHeader.payerId;
+      }
+      check(message.type !== 'ANW' || message.code !== '10' || message.schema === originalHeader.schema,
+        'Die erste EBZ-Testantwort muss dieselbe logische Version wie der Testantrag oder die Testmitteilung haben.',422);
       check(message.decision !== '2' || originalHeader.type === 'MIT',
         'Eine Testantwort wegen fehlender Versicherung muss zu einer EBZ-Mitteilung gehören.',422);
       check(message.date >= request.simulated_date && (!message.decided || message.decided >= request.simulated_date),

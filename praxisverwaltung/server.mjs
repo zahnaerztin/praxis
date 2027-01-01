@@ -3185,6 +3185,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Bestätigen Sie, dass Text und gegebenenfalls das PDF für diese Person bestimmt sind.');
         check(get('SELECT id FROM accounts WHERE patient=? AND active=1',row.patient),'Für diese Akte fehlt ein aktives Portalkonto.');
         run('INSERT INTO publications VALUES (?,?) ON CONFLICT(record) DO UPDATE SET version=excluded.version',row.id,row.version);
+        if (row.kind === 'patientinfo' || row.data.type === 'KVA') appointmentMail.documentNotice(row,row.version);
         audit(account.id,'publication.share',row.id + ':' + row.version);
       } else {
         check(input.publish === false && row.sharedVersion,'Es ist keine Freigabe aktiv.',409);
@@ -3767,7 +3768,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         data.receivedAt = now();
         data.event = {type:'Empfang im Portal bestätigt'};
       }
-      return letterView(account,saveRecord(row.kind,row.patient,data,account.id,row));
+      const saved = saveRecord(row.kind,row.patient,data,account.id,row);
+      if (action === 'publish') {
+        const document = get('SELECT version FROM correspondence_documents WHERE record=?',saved.id);
+        if (document) appointmentMail.documentNotice(saved,document.version);
+      }
+      return letterView(account,saved);
     });
   });
   function templateGroup(account,group) {
@@ -5895,9 +5901,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     }
     if (match[1] === 'confirm') return appointmentMail.confirm(account,field(input.code,'Bestätigungscode',100,true));
     return transaction(db, () => {
-      const purpose = one(input.purpose ?? 'change',['change','reminder','invoice','payment'],'Art des E-Mail-Hinweises');
+      const purpose = one(input.purpose ?? 'change',['change','reminder','invoice','payment','document'],'Art des E-Mail-Hinweises');
       const reason = {change:'consent.revoked',reminder:'reminders.consent.revoked',invoice:'invoice.consent.revoked',
-        payment:'payment.consent.revoked'}[purpose];
+        payment:'payment.consent.revoked',document:'document.consent.revoked'}[purpose];
       appointmentMail.disable(account.id,account.id,reason,purpose);
       return appointmentMail.settings(account);
     });

@@ -25,7 +25,8 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
   const preferences = account => get('SELECT * FROM appointment_mail_preferences WHERE account=?',account);
   const registeredAddress = patient => mailAddress(JSON.parse(get('SELECT details FROM patients WHERE id=?',patient)?.details || '{}').email);
   const portalReady = account => !get("SELECT 1 FROM settings WHERE key='portal-auth-policy'") || !!get('SELECT 1 FROM mfa_devices WHERE account=?',account);
-  const consentFields = {change:'enabled_at',reminder:'reminders_enabled_at',invoice:'invoice_enabled_at',payment:'payment_enabled_at'};
+  const consentFields = {change:'enabled_at',reminder:'reminders_enabled_at',invoice:'invoice_enabled_at',payment:'payment_enabled_at',
+    document:'document_enabled_at'};
   const consentField = purpose => consentFields[purpose];
   const enabled = (prefs,hash,purpose='change') => Boolean(prefs?.[consentField(purpose)] != null && prefs.address_hash === hash);
   const policy = () => {
@@ -44,11 +45,12 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
     return {configured:Boolean(transport),address:address ? address[0] + '…@' + address.split('@')[1] : '',
       enabled:enabled(prefs,hash),awaitingCode:Boolean(verification),enabledAt:enabled(prefs,hash) ? new Date(prefs.enabled_at).toISOString() : '',
       remindersEnabled:enabled(prefs,hash,'reminder'),invoiceEnabled:enabled(prefs,hash,'invoice'),paymentEnabled:enabled(prefs,hash,'payment'),
+      documentEnabled:enabled(prefs,hash,'document'),
       awaitingPurpose:verification ? prefs.challenge_purpose : '',reminderPolicy:policy()};
   }
-  function insert({account,record=null,hash,kind,secret=null,epoch=null,now,available=now,expires,purpose='change',slot=null,target=null}) {
-    run(`INSERT INTO appointment_mail_queue(id,account,record,address_hash,kind,secret,consent_epoch,created,available,expires,state,purpose,appointment_slot,invoice_target)
-      VALUES (?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)`,randomUUID(),account,record,hash,kind,secret,epoch,now,available,expires,purpose,slot,target);
+  function insert({account,record=null,hash,kind,secret=null,epoch=null,now,available=now,expires,purpose='change',slot=null,target=null,documentVersion=null}) {
+    run(`INSERT INTO appointment_mail_queue(id,account,record,address_hash,kind,secret,consent_epoch,created,available,expires,state,purpose,appointment_slot,invoice_target,document_version)
+      VALUES (?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?)`,randomUUID(),account,record,hash,kind,secret,epoch,now,available,expires,purpose,slot,target,documentVersion);
   }
   function skipPending(account,kind=null,record=null,purpose=null) {
     run(`UPDATE appointment_mail_queue SET state='skipped',secret=NULL,finished=? WHERE account=? AND state='pending'
@@ -57,7 +59,7 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
   function enablePurpose(account,purpose,now) {
     run('UPDATE appointment_mail_preferences SET ' + consentField(purpose) + '=? WHERE account=?',now,account.id);
     const action = {change:'appointment_mail.consent.v1',reminder:'appointment_mail.reminders.consent.v1',
-      invoice:'invoice_mail.consent.v1',payment:'payment_notice_mail.consent.v1'}[purpose];
+      invoice:'invoice_mail.consent.v1',payment:'payment_notice_mail.consent.v1',document:'document_mail.consent.v1'}[purpose];
     audit(account.id,action,account.patient);
     if (purpose === 'reminder') scheduleForPatient(account.patient);
   }
@@ -80,7 +82,7 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
       const code = randomBytes(16).toString('base64url');
       run(`INSERT INTO appointment_mail_preferences(account,address_hash,challenge_hash,challenge_until,requested_at,challenge_purpose)
         VALUES (?,?,?,?,?,?) ON CONFLICT(account) DO UPDATE SET address_hash=excluded.address_hash,enabled_at=NULL,reminders_enabled_at=NULL,
-        invoice_enabled_at=NULL,payment_enabled_at=NULL,
+        invoice_enabled_at=NULL,payment_enabled_at=NULL,document_enabled_at=NULL,
         challenge_hash=excluded.challenge_hash,challenge_until=excluded.challenge_until,requested_at=excluded.requested_at,
         challenge_purpose=excluded.challenge_purpose,failed_attempts=0`,
       account.id,hash,fingerprint(code),now+challengeLifetime,now,purpose);
@@ -165,6 +167,42 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
     const now = Date.now();
     insert({account:account.id,record:row.id,hash:prefs.address_hash,kind:'invoice',purpose,
       epoch:prefs[consentField(purpose)],target,now,expires:now+appointmentLifetime});
+  }
+  function documentNotice(row,version) {
+    if (!transport) return;
+    check(['patientinfo','plan','letter'].includes(row.kind) && Number.isSafeInteger(version) && version > 0,
+      'Ungültige Dokumentfassung für den Portalhinweis.');
+    const account = get('SELECT id FROM accounts WHERE patient=? AND active=1',row.patient);
+    if (!account || !portalReady(account.id)) return;
+    const prefs = preferences(account.id);
+    const address = registeredAddress(row.patient);
+    if (!address || !enabled(prefs,fingerprint(address),'document')) return;
+    if (get(`SELECT 1 FROM appointment_mail_queue WHERE record=? AND document_version=? AND account=? AND kind='document'`,
+      row.id,version,account.id)) return;
+    const now = Date.now();
+    insert({account:account.id,record:row.id,hash:prefs.address_hash,kind:'document',purpose:'document',
+      epoch:prefs.document_enabled_at,documentVersion:version,now,expires:now+appointmentLifetime});
+  }
+  function canSendDocumentNotice(item,patient) {
+    const current = get('SELECT kind,data FROM current_records WHERE id=? AND patient=?',item.record,patient);
+    if (!current) return false;
+    const data = JSON.parse(current.data);
+    if (current.kind === 'letter') {
+      return data.status === 'Ausgestellt' && Boolean(data.sharedAt) && !data.receivedAt &&
+        !!get('SELECT 1 FROM correspondence_documents WHERE record=? AND version=?',item.record,item.document_version);
+    }
+    const published = get(`SELECT r.data FROM publications p JOIN revisions r ON r.record=p.record AND r.version=p.version
+      WHERE p.record=? AND p.version=?`,item.record,item.document_version);
+    if (!published) return false;
+    if (current.kind === 'patientinfo') {
+      return !get('SELECT 1 FROM patientinfo_receipts WHERE record=? AND version=? AND actor=?',item.record,item.document_version,item.account);
+    }
+    if (current.kind === 'plan') {
+      const snapshot = JSON.parse(published.data);
+      return snapshot.type === 'KVA' && snapshot.status === 'Ausgestellt' &&
+        !get('SELECT 1 FROM kva_receipts WHERE estimate=? AND version=?',item.record,item.document_version);
+    }
+    return false;
   }
   function suppressBillingNotice(record,target) {
     run(`UPDATE appointment_mail_queue SET state='skipped',finished=?
@@ -252,6 +290,7 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
       if (item.invoice_target === 'cancellation' && (invoice.status !== 'Storniert' ||
         !get('SELECT 1 FROM invoice_cancellation_publications WHERE invoice=?',item.record))) return '';
     }
+    if (item.kind === 'document' && (!portalReady(item.account) || !canSendDocumentNotice(item,account.patient))) return '';
     return address;
   }
   function finish(item,state) {
@@ -269,7 +308,7 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
     const text = verify ? 'Ihr Bestätigungscode lautet:\n\n' + item.secret + '\n\nGeben Sie ihn innerhalb von 15 Minuten im angemeldeten Portal ein.\n' + origin + '/#settings'
       : (reminder ? 'Im Portal steht ein bevorstehender Termin für Sie bereit.' : 'Im Portal gibt es eine Aktualisierung für Sie.') +
         ' Öffnen Sie das Portal und melden Sie sich an, um die Details zu sehen.\n\n' +
-        origin + (item.kind === 'invoice' ? '/' : '/#calendar') + '\n\nSie können E-Mail-Hinweise in den Kontoeinstellungen abbestellen.';
+        origin + (['invoice','document'].includes(item.kind) ? '/' : '/#calendar') + '\n\nSie können E-Mail-Hinweise in den Kontoeinstellungen abbestellen.';
     try {
       await transport.send({to:address,subject,text,messageId:'<' + item.id + '@' + new URL(origin).hostname + '>'});
       finish(item,'sent');
@@ -286,14 +325,14 @@ export function createAppointmentMail({db,origin,transport,audit,localDay,pollMs
   }
   return {
     settings,requestCode,confirm,disable,invalidate,appointment,reminder,updatePolicy,billingNotice,suppressBillingNotice,
-    invoiceNotices,paymentNoticeNotices,
+    invoiceNotices,paymentNoticeNotices,documentNotice,
     start() { if (transport && !timer) timer = setInterval(pump,pollMs).unref(); },
     stop() { stopped = true; clearInterval(timer); return active; },
     summary() {
       const counts = purpose => Object.fromEntries(db.prepare(`SELECT state,count(*) AS size FROM appointment_mail_queue
         WHERE kind<>'verify' AND purpose=? GROUP BY state`).all(purpose).map(row => [row.state,row.size]));
       return {configured:Boolean(transport),counts:counts('change'),reminderCounts:counts('reminder'),invoiceCounts:counts('invoice'),
-        paymentCounts:counts('payment'),reminderPolicy:policy()};
+        paymentCounts:counts('payment'),documentCounts:counts('document'),reminderPolicy:policy()};
     },
   };
 }

@@ -93,6 +93,8 @@ Die Versandwarteschlange wird in der SQLite-Datenbank gespeichert. Fehlgeschlage
 
 Auf **Mein Portal** bündelt **Für Sie im Portal** ungelesene Nachrichten, noch nicht bestätigte Aufklärungsunterlagen, Praxisbriefe, Kostenvoranschläge und Aktenkopien sowie neue Zahlungsschreiben. Die Links führen zum jeweiligen Vorgang. Eine Empfangsbestätigung oder Lesemarkierung erfolgt im geöffneten Vorgang.
 
+Mit eingerichtetem SMTP kann die betroffene Person unter **Mein Konto → E-Mail-Hinweise zu Patientenunterlagen** freiwillig allgemeine Hinweise für neu freigegebene Aufklärungsunterlagen, Praxisbriefe und Kostenvoranschläge aktivieren. Diese Einwilligung wird separat verwaltet. Die Mail verweist auf die Portalanmeldung. Die Software prüft vor dem Versand erneut die aktuelle Freigabe und eine bereits erfasste Empfangsbestätigung. [Berliner Datenschutzbeauftragte zur E-Mail-Verschlüsselung](https://www.datenschutz-berlin.de/buergerinnen-und-buerger/selbstdatenschutz/it-sicherheit/e-mail-verschluesselung/)
+
 Unter **Nachrichten** im Patientenportal und **Patientenkommunikation** in der Praxis finden beide Seiten ihre Verläufe. Wählen Sie **Nachricht schreiben** für einen neuen Betreff oder **Antwort schreiben** im geöffneten Verlauf. Das Praxisteam kann eine Nachricht auch aus der Patientenakte beginnen. Voraussetzung für den Versand durch das Team ist ein aktives Portalkonto in dieser Akte.
 
 Verläufe mit ungelesenen Eingängen stehen oben. **Als gelesen markieren** erfasst die angezeigten Eingänge für das jeweilige Portalkonto oder das gesamte Praxisteam. Eingänge, die inzwischen hinzukommen, bleiben als neu markiert. Nachrichten und Antworten sind nach dem Senden in der Akte festgeschrieben. Der Versand erfolgt innerhalb des Portals.

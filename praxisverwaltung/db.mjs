@@ -6,19 +6,22 @@ const mailTables = `
   CREATE TABLE IF NOT EXISTS appointment_mail_preferences (
     account TEXT PRIMARY KEY REFERENCES accounts(id), address_hash TEXT, enabled_at INTEGER,
     challenge_hash TEXT, challenge_until INTEGER, requested_at INTEGER, failed_attempts INTEGER NOT NULL DEFAULT 0,
-    reminders_enabled_at INTEGER, invoice_enabled_at INTEGER, payment_enabled_at INTEGER,
-    challenge_purpose TEXT NOT NULL DEFAULT 'change' CHECK(challenge_purpose IN ('change','reminder','invoice','payment'))
+    reminders_enabled_at INTEGER, invoice_enabled_at INTEGER, payment_enabled_at INTEGER, document_enabled_at INTEGER,
+    challenge_purpose TEXT NOT NULL DEFAULT 'change' CHECK(challenge_purpose IN ('change','reminder','invoice','payment','document'))
   ) STRICT;
   CREATE TABLE IF NOT EXISTS appointment_mail_queue (
     id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id), record TEXT REFERENCES records(id),
-    address_hash TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('verify','appointment','invoice')),
+    address_hash TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('verify','appointment','invoice','document')),
     secret TEXT, consent_epoch INTEGER, created INTEGER NOT NULL, available INTEGER NOT NULL, expires INTEGER NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('pending','sending','sent','failed','skipped')), attempts INTEGER NOT NULL DEFAULT 0,
-    lease_until INTEGER, lease_id TEXT, purpose TEXT NOT NULL DEFAULT 'change' CHECK(purpose IN ('change','reminder','invoice','payment')),
+    lease_until INTEGER, lease_id TEXT, purpose TEXT NOT NULL DEFAULT 'change' CHECK(purpose IN ('change','reminder','invoice','payment','document')),
     appointment_slot TEXT, invoice_target TEXT CHECK(invoice_target IN ('invoice','cancellation','payment-notice')), finished INTEGER,
+    document_version INTEGER CHECK(document_version>0),
     CHECK((record IS NULL)=(kind='verify')),
     CHECK((invoice_target IS NOT NULL)=(kind='invoice')),
+    CHECK((document_version IS NOT NULL)=(kind='document')),
     CHECK(kind='verify' OR (purpose IN ('invoice','payment'))=(kind='invoice')),
+    CHECK(kind='verify' OR (purpose='document')=(kind='document')),
     CHECK(kind<>'invoice' OR (purpose='payment')=(invoice_target='payment-notice'))
   ) STRICT;
 `;
@@ -787,17 +790,17 @@ export function openDatabase(path) {
     const columns = table => db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name);
     const preferences = columns('appointment_mail_preferences');
     const queue = columns('appointment_mail_queue');
-    const rebuildPreferences = preferences.length && !preferences.includes('payment_enabled_at');
-    const rebuildQueue = queue.length && !db.prepare("SELECT sql FROM sqlite_master WHERE name='appointment_mail_queue'").get().sql.includes("'payment-notice'");
+    const rebuildPreferences = preferences.length && !preferences.includes('document_enabled_at');
+    const rebuildQueue = queue.length && !queue.includes('document_version');
     const priorField = (names,name,fallback='NULL') => names.includes(name) ? name : fallback;
     if (rebuildPreferences) db.exec('ALTER TABLE appointment_mail_preferences RENAME TO old_mail_preferences');
     if (rebuildQueue) db.exec('ALTER TABLE appointment_mail_queue RENAME TO old_mail_queue');
     db.exec(mailTables);
     if (rebuildPreferences) {
       db.exec(`INSERT INTO appointment_mail_preferences
-        (account,address_hash,enabled_at,challenge_hash,challenge_until,requested_at,failed_attempts,reminders_enabled_at,invoice_enabled_at,challenge_purpose)
+        (account,address_hash,enabled_at,challenge_hash,challenge_until,requested_at,failed_attempts,reminders_enabled_at,invoice_enabled_at,payment_enabled_at,challenge_purpose)
         SELECT account,address_hash,enabled_at,challenge_hash,challenge_until,requested_at,failed_attempts,
-          ${priorField(preferences,'reminders_enabled_at')},${priorField(preferences,'invoice_enabled_at')},
+          ${priorField(preferences,'reminders_enabled_at')},${priorField(preferences,'invoice_enabled_at')},${priorField(preferences,'payment_enabled_at')},
           ${priorField(preferences,'challenge_purpose',"'change'")} FROM old_mail_preferences;
         DROP TABLE old_mail_preferences;`);
     }
@@ -813,7 +816,8 @@ export function openDatabase(path) {
     db.exec(`CREATE INDEX IF NOT EXISTS appointment_mail_dispatch ON appointment_mail_queue(state,available,lease_until);
       CREATE INDEX IF NOT EXISTS appointment_mail_account ON appointment_mail_queue(account,record,kind);
       CREATE INDEX IF NOT EXISTS appointment_mail_reminder_slot ON appointment_mail_queue(record,purpose,appointment_slot,state);
-      CREATE UNIQUE INDEX IF NOT EXISTS invoice_notice_once ON appointment_mail_queue(record,invoice_target,account) WHERE kind='invoice';`);
+      CREATE UNIQUE INDEX IF NOT EXISTS invoice_notice_once ON appointment_mail_queue(record,invoice_target,account) WHERE kind='invoice';
+      CREATE UNIQUE INDEX IF NOT EXISTS document_notice_once ON appointment_mail_queue(record,document_version,account) WHERE kind='document';`);
   });
   return db;
 }

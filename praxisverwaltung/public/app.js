@@ -7887,7 +7887,9 @@ async function settings() {
       notice('invoice',mail.invoiceEnabled,'E-Mail-Hinweise zu Rechnungsunterlagen',
         'Auf Wunsch erhalten Sie einen allgemeinen Hinweis, wenn die Praxis eine Rechnung oder einen Stornobeleg bereitstellt. Die Unterlagen stehen im angemeldeten Portal.','Rechnungshinweise') +
       notice('payment',mail.paymentEnabled,'E-Mail-Hinweise zu Zahlungsschreiben',
-        'Auf Wunsch erhalten Sie einen allgemeinen Hinweis, wenn die Praxis eine Zahlungserinnerung oder Mahnung bereitstellt. Das Schreiben steht im angemeldeten Portal.','Hinweise zu Zahlungsschreiben');
+        'Auf Wunsch erhalten Sie einen allgemeinen Hinweis, wenn die Praxis eine Zahlungserinnerung oder Mahnung bereitstellt. Das Schreiben steht im angemeldeten Portal.','Hinweise zu Zahlungsschreiben') +
+      notice('document',mail.documentEnabled,'E-Mail-Hinweise zu Patientenunterlagen',
+        'Auf Wunsch erhalten Sie einen allgemeinen Hinweis, wenn die Praxis eine Aufklärungsunterlage, einen Praxisbrief oder einen Kostenvoranschlag im Portal bereitstellt. Die Unterlage finden Sie nach der Anmeldung.','Hinweise zu Patientenunterlagen');
   }
   if (!admin()) return pageHead('Einstellungen','Verwalten Sie Ihr Benutzerkonto.') + accountPanel + mfaPanel;
   const [accounts,profile,mail,backup] = await Promise.all([api('/accounts'),api('/profile'),api('/appointment-mail/summary'),api('/backup-status')]);
@@ -7904,7 +7906,7 @@ async function settings() {
       ['Uhrzeit der Erinnerungen',mail.reminderPolicy.at + ' Uhr Berliner Zeit'],
     ]) + table(['E-Mail','Wartend oder in Versand','Vom Mailserver angenommen','Fehlgeschlagen'],
       [['Buchungs- und Änderungs-E-Mails',mail.counts],['Terminerinnerungen',mail.reminderCounts],['Rechnungshinweise',mail.invoiceCounts],
-        ['Hinweise zu Zahlungsschreiben',mail.paymentCounts]].map(([label,counts]) =>
+        ['Hinweise zu Zahlungsschreiben',mail.paymentCounts],['Hinweise zu Patientenunterlagen',mail.documentCounts]].map(([label,counts]) =>
         [label,String((counts.pending || 0)+(counts.sending || 0)),String(counts.sent || 0),String(counts.failed || 0)])),
     button('Erinnerungszeit ändern','reminder-policy','edit')) +
     backupStatusPanel(backup) + panel('Zugriffsprotokoll','<p class="panel-copy">Bis zu 200 aktuelle Zugriffe und Änderungen ansehen.</p>',button('Protokoll öffnen','audit','file'));
@@ -7942,8 +7944,10 @@ async function appointmentMailForm(action,purpose = 'change') {
     reminder:['Terminerinnerungen','Erinnerungen vor bevorstehenden Terminen','Terminerinnerungen per E-Mail'],
     invoice:['Rechnungshinweise','allgemeine Hinweise auf neue Rechnungsunterlagen im Portal','E-Mail-Hinweise zu meinen Rechnungsunterlagen'],
     payment:['Hinweise zu Zahlungsschreiben','allgemeine Hinweise auf Zahlungserinnerungen und Mahnungen im Portal','E-Mail-Hinweise zu meinen Zahlungsschreiben'],
+    document:['Hinweise zu Patientenunterlagen','allgemeine Hinweise auf neue Aufklärungsunterlagen, Praxisbriefe und Kostenvoranschläge im Portal','E-Mail-Hinweise zu diesen Patientenunterlagen'],
   }[purpose];
-  const title = {request:mail.enabled || mail.remindersEnabled || mail.invoiceEnabled || mail.paymentEnabled ? label + ' einschalten' : 'Bestätigungscode anfordern',
+  const title = {request:mail.enabled || mail.remindersEnabled || mail.invoiceEnabled || mail.paymentEnabled || mail.documentEnabled ?
+    label + ' einschalten' : 'Bestätigungscode anfordern',
     confirm:'E-Mail-Adresse bestätigen',disable:label + ' deaktivieren'}[action];
   const content = {
     request:input('email','In der Praxis hinterlegte E-Mail-Adresse','','email',true,'email') +

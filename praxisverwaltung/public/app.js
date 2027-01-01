@@ -11494,7 +11494,7 @@ function updateInvoiceItem(item) {
   if (type.value === 'BEMA' && completion) {
     const basis = bemaBasis.toUpperCase();
     if (basis === '92' || basis === '93B') bridgeHint =
-      'Geben Sie beide Brückenpfeiler desselben Kiefers an, zum Beispiel 14-17, mit Anzahl 1.' +
+      'Geben Sie beide Brückenpfeiler desselben Kiefers an, zum Beispiel ' + (basis === '93B' ? '12-21' : '14-17') + ', mit Anzahl 1.' +
       (basis === '92' && completion.value === 'Teilleistung' ?
         ' Prüfen Sie die Funktionsprüfung der Brückenanker und die danach erbrachten Maßnahmen.' : '');
     else if (/^(?:90|91[ABC])$/.test(basis)) bridgeHint = 'Geben Sie einen einzelnen FDI-Zahn und Anzahl 1 an.';

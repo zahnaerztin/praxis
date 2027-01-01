@@ -7246,7 +7246,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         const unit = isSpan ? bemaBridgeSpan(item.tooth) : (/^[1-4][1-8]$/.test(item.tooth || '') ? item.tooth : '');
         const basis = code.startsWith('18') ? '18' : code.slice(0,3);
         check(unit && item.quantity === 100, isSpan ?
-          'Geben Sie für BEMA ' + basis + ' beide Brückenpfeiler desselben Kiefers an, zum Beispiel 14-17, mit Anzahl 1.' :
+          'Geben Sie für BEMA ' + basis + ' beide Brückenpfeiler desselben Kiefers an, zum Beispiel ' +
+            (basis === '93B' ? '12-21' : '14-17') + ', mit Anzahl 1.' :
           'Geben Sie für BEMA ' + basis + ' genau eine FDI-Zahnnummer und Anzahl 1 an.',409);
         const key = basis + ':' + unit;
         check(!bemaIndividualPositions.has(key),

@@ -396,6 +396,16 @@ export function openDatabase(path) {
       reason TEXT NOT NULL CHECK(length(reason)>0),
       CHECK(amendment<>original_export)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS ebz_kb_amendments (
+      amendment TEXT PRIMARY KEY REFERENCES ebz_exports(id),
+      original_export TEXT NOT NULL REFERENCES ebz_exports(id),
+      approval_reply TEXT REFERENCES ebz_test_replies(id),
+      original_dispatch TEXT REFERENCES ebz_test_dispatches(id),
+      reason TEXT NOT NULL CHECK(length(reason)>0),
+      CHECK(amendment<>original_export),
+      CHECK((approval_reply IS NULL)<>(original_dispatch IS NULL))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS ebz_kb_amendment_original ON ebz_kb_amendments(original_export);
     CREATE TABLE IF NOT EXISTS ebz_hkp_therapy_groups (
       id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id), actor TEXT NOT NULL REFERENCES accounts(id),
       created TEXT NOT NULL, submission_date TEXT NOT NULL, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 2 AND 4),
@@ -819,7 +829,7 @@ export function openDatabase(path) {
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Ungültige Aktenkopie nach Schemaänderung.');
   });
   for (const table of ['portal_delegate_grants','portal_delegate_revocations','portal_delegate_documents','portal_delegate_document_removals',
-    'ebz_hkp_amendments','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
+    'ebz_hkp_amendments','ebz_kb_amendments','ebz_hkp_therapy_groups','ebz_hkp_therapy_members',
     'ip_questionnaires','ip_questionnaire_answers','ip_questionnaire_closures',
     'case_copy_requests','case_copy_events','case_copy_files','case_copy_receipts']) {
     db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_no_update BEFORE UPDATE ON ${table}

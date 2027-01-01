@@ -161,6 +161,21 @@ function summary(db) {
         OR coalesce(json_extract(r.message,'$.outcome'),'') NOT IN ('Genehmigt','Genehmigung geändert') LIMIT 1`).get();
     assert(!invalid,'Ein EBZ-Zahnersatz-Änderungsantrag hat einen widersprüchlichen Genehmigungsbezug.');
   }
+  if (tables.has('ebz_kb_amendments')) {
+    const invalid = db.prepare(`SELECT m.amendment FROM ebz_kb_amendments m
+      JOIN ebz_exports e ON e.id=m.amendment JOIN ebz_exports o ON o.id=m.original_export
+      LEFT JOIN ebz_test_replies r ON r.id=m.approval_reply
+      LEFT JOIN ebz_test_dispatches d ON d.id=m.original_dispatch
+      WHERE e.plan IS NOT o.plan OR e.plan_version<o.plan_version OR e.simulated_date<o.simulated_date
+        OR substr(e.order_number,14,2)<>substr(o.order_number,14,2)
+        OR (substr(e.order_number,14,2)='KG' AND (r.export IS NOT o.id OR r.kind<>'ANW'
+          OR coalesce(json_extract(r.message,'$.outcome'),'')<>'Genehmigt'
+          OR json_extract(r.message,'$.decided')>e.simulated_date))
+        OR (substr(e.order_number,14,2)='KB' AND (d.export IS NOT o.id
+          OR d.revoked_at IS NOT NULL OR d.simulated_date>e.simulated_date))
+        OR substr(e.order_number,14,2) NOT IN ('KG','KB') LIMIT 1`).get();
+    assert(!invalid,'Ein EBZ-KB-Änderungsdatensatz hat einen widersprüchlichen Bezug zum vorherigen Testdatensatz.');
+  }
   if (tables.has('ebz_hkp_therapy_groups')) {
     const invalid = db.prepare(`SELECT g.id FROM ebz_hkp_therapy_groups g
       LEFT JOIN ebz_hkp_therapy_members m ON m.group_id=g.id

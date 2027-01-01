@@ -1,6 +1,30 @@
 import { check,day } from './domain.mjs';
 import { ebzBlock,ebzDate,ebzTag,ebzValue as value } from './ebz.mjs';
 
+export function kbOriginal(original,area,patient,issueDate,input) {
+  if (!original) return null;
+  check(input.synthetic === true && input.patientAgreement === true,
+    'Bestätigen Sie den Einsatz fiktiver Daten und die im Test dokumentierte Zustimmung.');
+  const issued = day(original.issued,'Ausstellungsdatum des ursprünglichen Testdatensatzes');
+  check(issued <= issueDate,'Der Änderungsdatensatz liegt vor dem ursprünglichen Testdatensatz.');
+  const number = value(original.orderNumber,'Ursprüngliche Antragsnummer',30);
+  check(/^(?:0\d{12}|(?:21|26)\d{11})(?:KG|KB)[A-Za-z0-9]{15}$/.test(number) && number.slice(13,15) === area,
+    'Die ursprüngliche Antragsnummer passt nicht zum Leistungsbereich.');
+  check(number.slice(9,13) === ebzDate(issued).slice(2,6),
+    'Die ursprüngliche Antragsnummer passt nicht zum Ausstellungsdatum.');
+  const {insured,provider,payerId} = original.parties || {};
+  check(insured && provider && payerId && typeof provider.Abrechnungsnummer === 'string' &&
+    provider.Abrechnungsnummer.length === 9 && number.startsWith(provider.Abrechnungsnummer),
+    'Die Stammdaten des ursprünglichen Testdatensatzes fehlen oder passen nicht zur Antragsnummer.');
+  const member = patient?.details;
+  check(member?.insurance === 'Gesetzlich' && member.last === insured.Name && member.first === insured.Vorname &&
+    ebzDate(day(member.birth,'Geburtsdatum')) === insured.Geburtsdatum &&
+    (!insured.Krankenversichertennummer || member.member === insured.Krankenversichertennummer),
+  'Die versicherte Person stimmt nicht mit dem ursprünglichen Testdatensatz überein.');
+  check(member.payer === insured.Krankenkasse,'Die Krankenkasse stimmt nicht mit dem ursprünglichen Testdatensatz überein.');
+  return {number,parties:original.parties};
+}
+
 export function prepareKbPlan(input,allowedNumbers) {
   const issueDate = day(input.issueDate,'Ausstellungsdatum des EBZ-Testdatensatzes');
   const treatment = value(input.treatment,'Vorgesehene Behandlung',600);
@@ -15,6 +39,7 @@ export function prepareKbPlan(input,allowedNumbers) {
     const spaces = row.interdentalSpaces ?? [];
     check(Array.isArray(spaces) && spaces.length <= 30,'Geben Sie höchstens 30 Interdentalräume an.');
     check(number === 'K4' || spaces.length === 0,'Interdentalräume sind nur bei BEMA K4 zulässig.');
+    check(number !== 'K4' || spaces.length > 0,'Geben Sie für BEMA K4 die Interdentalräume an.');
     const interdentalSpaces = spaces.map(space => {
       const clean = value(space,'Interdentalraum',5);
       check(/^(?:[1-4][1-8]|[5-8][1-5])-(?:[1-4][1-8]|[5-8][1-5])$/.test(clean),

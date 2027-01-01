@@ -2440,7 +2440,8 @@ async function gkvCaseView(id) {
     (kbrNotifications ? panel('Kieferbruch-Testanzeigen',
       '<p class="panel-copy">Die Kieferbruchbehandlung wird dem zuständigen Kostenträger angezeigt. Prüfen Sie bei einem Unfall den zuständigen Kostenträger.</p>' +
       table(['Anzeigenummer','Fallfassung','Testdatum','Versicherungsrückmeldung','Technische Fehler'],kbrNotifications.map(entry => [
-        '<a class="text-link" href="#ebz/' + entry.id + '">' + esc(entry.order_number) + '</a>',
+        '<a class="text-link" href="#ebz/' + entry.id + '">' + esc(entry.order_number) + '</a>' +
+          (entry.original_kb_export ? '<small>Änderung zu ' + esc(entry.original_kb_order_number) + '</small>' : ''),
         esc(entry.plan_version) + (entry.plan_version === record.version ? ' · aktuell' : ' · frühere Fassung'),
         esc(displayDate(entry.simulated_date)),entry.response ? esc(entry.response.outcome) : 'Keine Rückmeldung',esc(entry.technical_errors),
       ]),'Noch keine Kieferbruch-Testanzeige vorhanden.','Kieferbruch-Testanzeigen')) : '') +
@@ -3347,7 +3348,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false) {
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,replies,dispatches,deliveryReports,origin,hkpExtension,hkpExtensions,canExtendHkp,amendment} = await api('/ebz/' + id);
+  const {entry,replies,dispatches,deliveryReports,origin,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const kbCase = entry.source_kind === 'gkvcase';
   const kbr = kbCase && entry.area === 'KB';
@@ -3355,9 +3356,12 @@ async function ebzDetail(id) {
   const extensionAction = canExtendHkp && !state.recovery && (!hkpExtensions.length || correction) ?
     button(correction ? 'Testmitteilung berichtigen' : 'HKP-Verlängerung als Testmitteilung',
       'ebz-hkp-extension:' + (correction ? hkpExtension.original_export : entry.id) + ':' + (correction ? entry.id : ''),'file') : '';
+  const kbAmendmentAction = kbCase && canAmendKb && !state.recovery ?
+    button(kbr ? 'Kieferbruch-Testanzeige ändern' : 'KGL-Änderungstest erstellen','ebz-kb-amendment:' + entry.id,'file') : '';
   return '<a class="text-link back" href="#payers">‹ Kostenträger &amp; TI</a>' +
-    pageHead(entry.title,(kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
-      extensionAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
+    pageHead(entry.title,(kbAmendment ? (kbr ? 'EBZ-Änderungstest zur Kieferbruchanzeige' : 'EBZ-Änderungstest für Kiefergelenkserkrankungen') :
+      kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : hkpExtension ? 'EBZ-Testmitteilung zur HKP-Verlängerung' : amendment ? 'EBZ-Änderungstest für Zahnersatz' : 'EBZ-Testvorgang') + ' · ' + entry.patient,
+      extensionAction + kbAmendmentAction + (state.recovery ? '' : button('Test-Rückmeldung importieren','ebz-import','plus','primary'))) +
     '<section class="panel ebz-overview"><div class="panel-heading"><h2>Stand der Testverarbeitung</h2></div><dl>' +
       [['Aktive Testübergaben',dispatches.filter(item => !item.revoked_at).length],['Technische Zustellberichte',deliveryReports.length],
         [kbr ? 'Versicherungsrückmeldungen' : 'Fachliche XML-Rückmeldungen',replies.filter(item => item.message.type === 'ANW').length],
@@ -3370,6 +3374,8 @@ async function ebzDetail(id) {
       ['Logische Version',entry.schema_version],['Testdatum',displayDate(entry.simulated_date)],
       ...(amendment ? [['Änderung zu Antragsnummer',amendment.original_order_number],
         ['Fassung des vorherigen Plans',amendment.original_version],['Interner Änderungsgrund',amendment.reason]] : []),
+      ...(kbAmendment ? [[kbr ? 'Änderung zu Anzeigenummer' : 'Änderung zu Antragsnummer',kbAmendment.original_order_number],
+        ['Fassung des vorherigen Falls',kbAmendment.original_version],['Interner Änderungsgrund',kbAmendment.reason]] : []),
       ...(hkpExtension ? [['Ausstellungsdatum der Mitteilung',displayDate(hkpExtension.issued)],
         ['Ursprüngliche Antragsnummer',hkpExtension.original_order_number],
         ...(hkpExtension.previous_notice ? [['Berichtigte Mitteilungsnummer',hkpExtension.previous_notice_number]] : [])] : []),
@@ -3377,6 +3383,7 @@ async function ebzDetail(id) {
       link(kbCase ? 'Aktuellen Kassenfall öffnen' : par ? 'Aktuellen Parodontalstatus öffnen' : 'Aktuellen HKP öffnen',
         (kbCase ? 'gkvcase/' : 'record/') + entry.plan) +
       (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
+      (kbAmendment ? link(kbr ? 'Vorherige Testanzeige öffnen' : 'Vorherigen Testantrag öffnen','ebz/' + kbAmendment.original_export) : '') +
       (hkpExtension ? link('Ursprünglichen Testantrag öffnen','ebz/' + hkpExtension.original_export) +
         (hkpExtension.previous_notice ? link('Berichtigte Testmitteilung öffnen','ebz/' + hkpExtension.previous_notice) : '') : '') +
       '</div>',ebzDownload(entry.id)) +
@@ -5115,7 +5122,8 @@ function ebzApplications(applications,version,versionLabel,scrollLabel) {
   return panel('EBZ-Testanträge und Mitteilungen',table(['Antrags- oder Mitteilungsnummer',versionLabel,'Testdatum','Test-Rückmeldung','Technische Fehler'],
     applications.map(entry => [
       '<a class="text-link" href="#ebz/' + entry.id + '">' + esc(entry.order_number) + '</a>' +
-        (entry.original_hkp_export ? '<small>HKP-Verlängerung</small>' : ''),
+        (entry.original_hkp_export ? '<small>HKP-Verlängerung</small>' : '') +
+        (entry.original_kb_export ? '<small>Änderung zu ' + esc(entry.original_kb_order_number) + '</small>' : ''),
       esc(entry.plan_version) + (entry.plan_version === version ? ' · aktuell' : ' · frühere Fassung'),
       esc(displayDate(entry.simulated_date)),entry.response ? esc(entry.response.outcome) +
         (entry.response.terminationReason && entry.response.ended ? '<small>Ende des Leistungsanspruchs bei der bisherigen Krankenkasse: ' + esc(displayDate(entry.response.ended)) + '</small>' : '') +
@@ -6705,10 +6713,14 @@ async function hkpAction(id,action) {
   const confirmation = dialog.querySelector('[name="confirmed"]');
   if (confirmation) confirmation.required = true;
 }
-async function ebzKbForm(id,kbr = false) {
-  const row = await api('/records/' + id);
+async function ebzKbForm(id,kbr = false,original = '') {
+  const [row,previous] = await Promise.all([api('/records/' + id),original ? api('/ebz/' + original) : null]);
   if (row.kind !== 'gkvcase' || row.data.department !== 'KB') throw new Error('Wählen Sie einen KB-Kassenfall für den Testvorgang.');
-  const [person,practice] = await Promise.all([api('/patients/' + row.patient),api('/profile')]);
+  if (original && (!previous?.canAmendKb || previous.entry.plan !== id || !previous.kbInput)) {
+    throw new Error('Dieser Testvorgang kann nicht mehr geändert werden. Laden Sie die Ansicht erneut.');
+  }
+  const previousInput = previous?.kbInput || {};
+  const [person,practice] = await Promise.all([api('/patients/' + row.patient),original ? {} : api('/profile')]);
   const details = person.details;
   const splitCity = value => String(value || '').match(/^(\d{5})\s+(.+)$/)?.slice(1) || ['',value || ''];
   const [patientPostal,patientCity] = splitCity(details.city);
@@ -6717,20 +6729,26 @@ async function ebzKbForm(id,kbr = false) {
   const sub = (label,content) => '<section class="plan-part"><h3>' + esc(label) + '</h3>' + grid(content) + '</section>';
   const serviceNumbers = ['2','7b','K1','K2','K3','K4','K6','K7','K8','K9',
     ...(kbr ? ['Ä925a','Ä925b','Ä925c','Ä925d','Ä934a','Ä934b','Ä934c','Ä935a','Ä935b','Ä935c','Ä935d','12'] : [])];
-  const serviceRow = () => '<fieldset class="line-item" data-kgl-service><legend>Geplante Leistung</legend>' + grid(
-    select('number','BEMA-Gebührennummer',[['','Bitte auswählen'],...serviceNumbers]) +
-    input('count','Anzahl','1','number',true) + '<div class="wide" data-kgl-spaces>' +
-      input('interdentalSpaces','Interdentalräume bei K4, z. B. 11-12, 12-13') + '</div>') +
+  const serviceRow = (service = {}) => '<fieldset class="line-item" data-kgl-service><legend>Geplante Leistung</legend>' + grid(
+    select('number','BEMA-Gebührennummer',[['','Bitte auswählen'],...serviceNumbers],service.number) +
+    input('count','Anzahl',service.count || '1','number',true) + '<div class="wide" data-kgl-spaces>' +
+      input('interdentalSpaces','Interdentalräume bei K4, z. B. 11-12, 12-13',(service.interdentalSpaces || []).join(', ')) + '</div>') +
     '<button type="button" class="btn" data-kgl-remove>Leistung entfernen</button></fieldset>';
-  modal(kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : 'EBZ-Testantrag für Kiefergelenkserkrankungen',
+  const hospital = previousInput.hospital || {};
+  const firstPossible = [state.today,previousInput.issueDate,previous?.entry.simulated_date,previous?.kbAmendmentDate].filter(Boolean).sort().at(-1);
+  modal(original ? (kbr ? 'Kieferbruch-Testanzeige ändern' : 'KGL-Änderungstest erstellen') :
+    kbr ? 'EBZ-Testanzeige zur Kieferbruchbehandlung' : 'EBZ-Testantrag für Kiefergelenkserkrankungen',
     '<p>Die unsignierte XML-Datei dient ausschließlich einem Test mit erfundenen Versicherten-, Praxis- und Kostenträgerdaten.</p>' +
     (kbr ? '<p>Dieser Test bildet eine Anzeige an eine gesetzliche Krankenkasse ab. Eine reguläre Genehmigungsantwort ist nicht vorgesehen. Bei einem Unfall prüfen Sie den zuständigen Kostenträger. Berufs- und Schulunfälle sind mit dem zuständigen gesetzlichen Unfallversicherungsträger oder der SVLFG zu klären. <a class="text-link" href="https://www.kzv-berlin.de/fuer-praxen/abrechnung/kieferbruch/genehmigungsverfahren" target="_blank" rel="noopener noreferrer">Hinweise der KZV Berlin öffnen</a></p>' :
       '<p>Ob eine Genehmigung erforderlich ist, hängt vom jeweiligen Kostenträger und der Behandlung ab. Prüfen Sie die geltenden Berliner Vorgaben für den Einzelfall.</p>') +
     '<p>' + esc(row.data.title) + ' · Fallfassung ' + esc(row.version) + '</p>' +
-    '<p>Nach einer dokumentierten Testübergabe oder Rückmeldung benötigt eine Änderung einen eigenen Ablauf. Gleiche Eingaben öffnen die bereits erstellte Testdatei.</p>' +
-    grid(input('submissionDate','Simuliertes Erstellungsdatum',state.today,'date',true) +
-      input('issueDate',kbr ? 'Ausstellungsdatum der Testanzeige' : 'Ausstellungsdatum des KGL-Testantrags',state.today,'date',true)) +
-    sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse',row.data.ik || '','text',true) +
+    (original ? '<p>Bezug ' + esc(previous.entry.order_number) + ' · Fallfassung ' + esc(previous.entry.plan_version) +
+      '. Die Angaben zu versicherter Person, Krankenkasse und Praxis werden aus der vorherigen Testdatei übernommen.</p>' :
+      '<p>Nach einer dokumentierten Testübergabe oder Rückmeldung benötigt eine Änderung einen eigenen Ablauf. Gleiche Eingaben öffnen die bereits erstellte Testdatei.</p>') +
+    grid(input('submissionDate','Simuliertes Erstellungsdatum',firstPossible,'date',true) +
+      input('issueDate',kbr ? 'Ausstellungsdatum der Testanzeige' : 'Ausstellungsdatum des KGL-Testantrags',firstPossible,'date',true) +
+      (original ? area('reason','Interner Grund für die Änderung','') : '')) +
+    (original ? '' : sub('Versicherte Person · ' + person.name,input('payerId','Haupt-IK der fiktiven Krankenkasse',row.data.ik || '','text',true) +
       input('replacementNumber','Ersatznummer, falls keine KVNR vorliegt') +
       select('insuredType','Versichertenart',[['1','Mitglied'],['3','Familienversicherte Person'],['5','Rentnerin oder Rentner'],['0','Unbekannt']],'1') +
       select('personGroup','Besondere Personengruppe',['00','04','06','07','08','09'],'00') +
@@ -6740,18 +6758,19 @@ async function ebzKbForm(id,kbr = false) {
     sub('Behandelnde Praxis',input('billingNumber','Fiktive Abrechnungsnummer','','text',true) +
       input('dentistNumber','Fiktive Zahnarztnummer','','text',true) + input('dentistName','Name',state.account.name,'text',true) +
       input('practicePhone','Telefon','','tel') + input('practicePostal','Praxis-Postleitzahl',practicePostal,'text',true) +
-      input('practiceCity','Praxisort',practiceCity,'text',true)) +
+      input('practiceCity','Praxisort',practiceCity,'text',true))) +
     sub('Behandlungsangaben',(kbr ? select('accident','Unfall',[['','Bitte auswählen'],['0','Nein'],['1','Ja']]) +
-      area('injury','Unfall und Art der Verletzung','') : area('history','Anamnese, Befund und Diagnose','')) +
-      area('treatment','Geplante Behandlung','')) +
-    '<section class="plan-part"><h3>Geplante Leistungen</h3><p>Erfassen Sie jede Gebührennummer einmal mit ihrer Gesamtanzahl. Bei K4 können Sie bis zu 30 benachbarte Interdentalräume durch Kommas getrennt eingeben. Ihre Anzahl muss dann der Leistungsanzahl entsprechen.</p>' +
-      '<div data-kgl-services>' + serviceRow() + '</div><button type="button" class="btn" data-kgl-add>Leistung hinzufügen</button></section>' +
-    '<section class="plan-part"><h3>Stationäre Behandlung</h3>' + boolField('hospitalEnabled','Stationäre Behandlung im Testfall angeben.') +
-      '<div data-kgl-hospital>' + grid(input('hospitalStart','Beginn','','date',true) + input('hospitalEnd','Ende','','date') +
-        input('hospitalName','Einrichtung') + input('hospitalStreet','Straße') + input('hospitalHouse','Hausnummer') +
-        input('hospitalPostal','Postleitzahl') + input('hospitalCity','Ort')) + '</div></section>' +
-    boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.'),
-    kbr ? 'Testanzeige erstellen' : 'Testdatei erstellen',async form => {
+      area('injury','Unfall und Art der Verletzung',previousInput.injury) : area('history','Anamnese, Befund und Diagnose',previousInput.history)) +
+      area('treatment','Geplante Behandlung',previousInput.treatment)) +
+    '<section class="plan-part"><h3>Geplante Leistungen</h3><p>Erfassen Sie jede Gebührennummer einmal mit ihrer Gesamtanzahl. Bei K4 geben Sie die benachbarten Interdentalräume durch Kommas getrennt ein. Es sind bis zu 30 Räume möglich und ihre Anzahl muss der Leistungsanzahl entsprechen.</p>' +
+      '<div data-kgl-services>' + (previousInput.services?.length ? previousInput.services.map(serviceRow).join('') : serviceRow()) + '</div><button type="button" class="btn" data-kgl-add>Leistung hinzufügen</button></section>' +
+    '<section class="plan-part"><h3>Stationäre Behandlung</h3>' + boolField('hospitalEnabled','Stationäre Behandlung im Testfall angeben.',Boolean(previousInput.hospital)) +
+      '<div data-kgl-hospital>' + grid(input('hospitalStart','Beginn',hospital.start,'date',true) + input('hospitalEnd','Ende',hospital.end,'date') +
+        input('hospitalName','Einrichtung',hospital.name) + input('hospitalStreet','Straße',hospital.street) + input('hospitalHouse','Hausnummer',hospital.house) +
+        input('hospitalPostal','Postleitzahl',hospital.postal) + input('hospitalCity','Ort',hospital.city)) + '</div></section>' +
+    boolField('synthetic','Alle Angaben sind fiktiv.') + boolField('patientAgreement','Die Zustimmung wurde im Testfall dokumentiert.') +
+    (original ? boolField('confirmed','Dieselbe Krankenkasse und Praxis sind weiterhin zuständig.') : ''),
+    original ? 'Änderungstest erstellen' : kbr ? 'Testanzeige erstellen' : 'Testdatei erstellen',async form => {
       const values = serialize(form);
       const services = [...form.querySelectorAll('[data-kgl-service]')].map(section => ({
         number:section.querySelector('[name="number"]').value.trim(),
@@ -6768,16 +6787,17 @@ async function ebzKbForm(id,kbr = false) {
       if (services.some(service => service.interdentalSpaces.length > 30)) {
         throw new Error('Für K4 können höchstens 30 Interdentalräume angegeben werden.');
       }
-      if (services.some(service => service.interdentalSpaces.length && service.interdentalSpaces.length !== Number(service.count))) {
+      if (services.some(service => service.number === 'K4' && service.interdentalSpaces.length !== Number(service.count))) {
         throw new Error('Die Anzahl der angegebenen Interdentalräume muss der Anzahl für K4 entsprechen.');
       }
       const hospital = form.elements.hospitalEnabled.checked ? {
         start:values.hospitalStart,end:values.hospitalEnd,name:values.hospitalName,street:values.hospitalStreet,
         house:values.hospitalHouse,postal:values.hospitalPostal,city:values.hospitalCity,
       } : undefined;
-      const saved = await api('/ebz/' + (kbr ? 'kbr/' : 'kgl/') + id,'POST',{...values,version:row.version,services,hospital,
+      const saved = await api('/ebz/' + (kbr ? 'kbr/' : 'kgl/') + id + (original ? '/amendment' : ''),'POST',{
+        ...values,version:row.version,services,hospital,...(original ? {original,confirmed:form.elements.confirmed.checked} : {}),
         synthetic:form.elements.synthetic.checked,patientAgreement:form.elements.patientAgreement.checked});
-      success(saved.existing ? 'Diese Testdatei ist bereits vorhanden.' : kbr ? 'Kieferbruch-Testanzeige erstellt.' : 'KGL-Testdatei erstellt.');
+      success(saved.existing ? 'Diese Testdatei ist bereits vorhanden.' : original ? 'Änderungstest erstellt.' : kbr ? 'Kieferbruch-Testanzeige erstellt.' : 'KGL-Testdatei erstellt.');
       return () => go('ebz/' + saved.id);
     });
   const form = dialog.querySelector('form');
@@ -6785,13 +6805,17 @@ async function ebzKbForm(id,kbr = false) {
   const add = form.querySelector('[data-kgl-add]');
   const hospitalFields = form.querySelector('[data-kgl-hospital]');
   form.elements.synthetic.required = form.elements.patientAgreement.required = true;
+  if (original) form.elements.confirmed.required = true;
+  if (kbr && previousInput.accident) form.elements.accident.value = previousInput.accident;
   form.elements[kbr ? 'injury' : 'history'].maxLength = form.elements.treatment.maxLength = 600;
   const syncServices = () => {
     const rows = [...serviceList.querySelectorAll('[data-kgl-service]')];
     add.disabled = rows.length >= 19;
     for (const section of rows) {
       section.querySelector('[data-kgl-remove]').disabled = rows.length === 1;
-      setFormGroup(section.querySelector('[data-kgl-spaces]'),section.querySelector('[name="number"]').value === 'K4');
+      const needsSpaces = section.querySelector('[name="number"]').value === 'K4';
+      setFormGroup(section.querySelector('[data-kgl-spaces]'),needsSpaces);
+      section.querySelector('[name="interdentalSpaces"]').required = needsSpaces;
       const count = section.querySelector('[name="count"]');
       count.min = '1';
       count.max = '99';
@@ -6821,7 +6845,7 @@ async function ebzKbForm(id,kbr = false) {
   };
   form.elements.hospitalEnabled.addEventListener('change',syncHospital);
   hospitalFields.addEventListener('input',syncHospital);
-  setFormGroup(hospitalFields,false);
+  syncHospital();
   syncServices();
 }
 async function ebzForm(id,therapyGroup = false) {
@@ -9214,6 +9238,12 @@ async function runAction(action, target) {
     case 'ebz': await ebzForm(a); break;
     case 'ebz-kgl': await ebzKbForm(a); break;
     case 'ebz-kbr': await ebzKbForm(a,true); break;
+    case 'ebz-kb-amendment': {
+      const {entry} = await api('/ebz/' + a);
+      if (entry.source_kind !== 'gkvcase' || !['KG','KB'].includes(entry.area)) throw new Error('Der KB-Testvorgang wurde nicht gefunden.');
+      await ebzKbForm(entry.plan,entry.area === 'KB',a);
+      break;
+    }
     case 'ebz-therapy-steps': await ebzForm(a,true); break;
     case 'qm-review': await qmReviewForm(a); break;
     case 'gkv-case-new': await gkvCaseForm(null,a,b,c); break;

@@ -253,6 +253,10 @@ export function readEbzHkpParties(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);
   check(header.type === 'ZER','Die Verlängerung benötigt einen ursprünglichen Zahnersatz-Testantrag.');
+  return readEbzApplicationParties(root,header);
+}
+
+function readEbzApplicationParties(root,header) {
   const [application] = root.children;
   identity(application,'Antrag',rootNamespace);
   const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
@@ -266,4 +270,39 @@ export function readEbzHkpParties(xml) {
     }));
   };
   return {payerId:header.payerId,insured:party('Versicherter'),provider:party('Zahnarzt')};
+}
+
+export function readEbzKbApplication(xml) {
+  const root = parseXml(Buffer.from(xml,'utf8'),1500);
+  const header = heading(root);
+  const type = one(header.type,['KGL','KBR'],'Nachrichtentyp des KB-Testdatensatzes');
+  const antNamespace = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANT/2.0';
+  const ns = 'http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-' + type + '/2.0';
+  const [application] = root.children;
+  const group = application.children.find(node => node.local === 'Leistung');
+  identity(group,'Leistung',antNamespace);
+  const [payload] = group.children;
+  identity(payload,type,antNamespace);
+  const child = (parent,name) => parent?.children.find(node => node.uri === ns && node.local === name);
+  const value = (parent,name) => {
+    const node = child(parent,name);
+    return node ? elementText(node) : '';
+  };
+  const optionalDate = raw => raw ? date(raw,'Datum des KB-Testdatensatzes') : '';
+  const hospital = child(payload,'Stationaere_Krankenhausbehandlung');
+  const facility = child(hospital,'Krankenhaus');
+  const services = child(payload,'Geplante_Leistungen').children.map(row => ({
+    number:value(row,'Gebuehrennummer_BEMA'),count:value(row,'Anzahl'),
+    interdentalSpaces:(child(row,'Interdentalraeume')?.children || []).map(elementText),
+  }));
+  const issued = date(value(payload,'Ausstellungsdatum'),'Ausstellungsdatum');
+  return {type,issued,orderNumber:value(payload,'Antragsnummer'),
+    parties:readEbzApplicationParties(root,header),
+    input:{issueDate:issued,treatment:value(payload,'Vorgesehene_Behandlung'),services,
+      ...(type === 'KGL' ? {history:value(payload,'Anamnese_Befund_Diagnose')} :
+        {accident:value(payload,'Unfallkennzeichen'),injury:value(payload,'Unfall_Art_der_Verletzung')}),
+      hospital:hospital ? {start:optionalDate(value(hospital,'Beginn')),end:optionalDate(value(hospital,'Ende')),
+        name:value(facility,'Name'),street:value(facility,'Strasse'),house:value(facility,'Hausnummer'),
+        postal:value(facility,'Postleitzahl'),city:value(facility,'Ort')} : null},
+  };
 }

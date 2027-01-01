@@ -16,7 +16,7 @@ import { hkpEbzContent } from './hkp-ebz-compare.mjs';
 import { buildEbzTestKgl } from './ebz-kgl.mjs';
 import { buildEbzTestKbr } from './ebz-kbr.mjs';
 import { reviewHkpTherapySteps } from './hkp-therapy-steps.mjs';
-import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
+import { ebzMessageId,ebzUploadLimit,readEbzHkpParties,readEbzKbApplication,readEbzTestExportHeader,readEbzTestReply } from './ebz-reply.mjs';
 import { ebzDsnLimit,readEbzTestDsn } from './ebz-dsn.mjs';
 import { bemaCatalog,gkvCase,gkvService,coverageIssues,duplicateKey,quarterId,quarterOf,
   isPsiService,psiQuarterConflict,nextPsiQuarter } from './bema.mjs';
@@ -1624,6 +1624,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       JOIN records r ON r.id=e.plan WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
     const ebzAmendments = all(hkpAmendmentLinks + ` JOIN records r ON r.id=e.plan
       WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
+    const ebzKbAmendments = all(ebzKbAmendmentLinks + ` JOIN ebz_exports e ON e.id=m.amendment JOIN records r ON r.id=e.plan
+      WHERE r.patient=? ORDER BY e.created,e.id`,patient.id);
     const eebDocuments = all(`SELECT e.id,e.imported_at,e.data,a.name AS imported_by FROM eeb_test_documents e
       JOIN accounts a ON a.id=e.actor WHERE e.patient=? ORDER BY e.imported_at,e.id`,patient.id)
       .map(row => ({...parseRecord(row),download:'/api/eeb/tests/' + row.id + '/download'}));
@@ -1690,7 +1692,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM visit_anamnesis_requests p JOIN records r ON r.id=p.appointment
       JOIN accounts a ON a.id=p.actor LEFT JOIN accounts w ON w.id=p.withdrawn_by
       WHERE r.patient=? ORDER BY p.requested_at,p.id`,patient.id);
-    return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzHkpExtensions,ebzAmendments,
+    return {format:'praxiszimmer.case.v1',exported:now(),patient,entries,ebz,ebzReplies,ebzDispatches,ebzDeliveryReports,ebzHkpExtensions,ebzAmendments,ebzKbAmendments,
       eebDocuments,eebCaseLinks,eebReceivedDocuments,eebReceivedCaseLinks,uptOrigins,uptCourses,individualProphylaxis,ipQuestionnaires,portalDelegations,caseCopies,
       consentEvents,informationReceipts,informationHandouts,informationHandoffs,
       invoiceMovements,bankPayments,invoiceCancellations,invoiceReplacements,invoiceDeliveries,invoiceReceipts,invoiceDocuments,paymentNoticeDocuments,estimateReceipts,
@@ -7737,6 +7739,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return id;
   }
   const ebzKbTypes = {kgl:{area:'KG',build:buildEbzTestKgl},kbr:{area:'KB',build:buildEbzTestKbr}};
+  const ebzKbAmendmentLinks = `SELECT m.*,o.order_number AS original_order_number,o.plan_version AS original_version
+    FROM ebz_kb_amendments m JOIN ebz_exports o ON o.id=m.original_export`;
   function ebzKbTestCase(account,id) {
     const source = gkvRecord(account,id,'gkvcase');
     check(source.data.department === 'KB','Wählen Sie einen Kassenfall im Bereich Kieferbruch und Kiefergelenk.',422);
@@ -7747,8 +7751,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     audit(account.id,'ebz.' + match[1] + '.list',source.id);
     return all(ebzSummary + ' WHERE e.plan=? AND substr(e.order_number,14,2)=? ORDER BY e.plan_version DESC,e.rowid DESC',
       source.id,ebzKbTypes[match[1]].area)
-      .map(row => ({...row,response:latestTestAnswer(row.id),
-        technical_errors:get("SELECT count(*) AS total FROM ebz_test_replies WHERE export=? AND kind='FEH'",row.id).total}));
+      .map(row => {
+        const amendment = get(ebzKbAmendmentLinks + ' WHERE m.amendment=?',row.id);
+        return {...row,response:latestTestAnswer(row.id),
+          original_kb_export:amendment?.original_export,original_kb_order_number:amendment?.original_order_number,
+          technical_errors:get("SELECT count(*) AS total FROM ebz_test_replies WHERE export=? AND kind='FEH'",row.id).total};
+      });
   });
   function ebzKbTestContent(xml) {
     return xml.replace(/ erstellungszeit="\d{2}:\d{2}:\d{2}"/,'')
@@ -7759,6 +7767,33 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       WHERE e.plan=? AND e.id<>? AND substr(e.order_number,14,2)=?
         AND (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id AND d.revoked_at IS NULL)
           OR EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id)) LIMIT 1`,caseId,excludedId,area);
+  }
+  function ebzKbPredecessor(caseId,area,excludedId = '') {
+    const entries = all(`SELECT e.id,d.id AS dispatch,d.simulated_date AS dispatch_date,
+      (EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id AND r.kind='FEH'
+        AND json_extract(r.message,'$.dispatchId')=d.id)
+       OR EXISTS (SELECT 1 FROM ebz_test_delivery_reports t JOIN json_each(t.report,'$.recipients') recipient
+        WHERE t.dispatch=d.id AND json_extract(recipient.value,'$.action')='failed')) AS technical_rejection
+      FROM ebz_exports e LEFT JOIN ebz_test_dispatches d ON d.id=(
+        SELECT id FROM ebz_test_dispatches WHERE export=e.id AND revoked_at IS NULL
+        ORDER BY simulated_date DESC,rowid DESC LIMIT 1)
+      WHERE e.plan=? AND substr(e.order_number,14,2)=? AND e.id<>? ORDER BY e.rowid DESC`,caseId,area,excludedId);
+    for (const entry of entries) {
+      const answer = latestTestAnswer(entry.id);
+      if (area === 'KG') {
+        if (answer?.outcome === 'Genehmigt') return {...entry,approval:answer.id,effective:answer.decided};
+        if (answer?.outcome === 'Genehmigung beendet' || answer?.outcome === 'Fehlende Versicherung' ||
+          (!answer && entry.dispatch && !entry.technical_rejection)) return null;
+      } else if (answer) return null;
+      else if (entry.dispatch && !entry.technical_rejection) return {...entry,effective:entry.dispatch_date};
+    }
+    return null;
+  }
+  function ebzKbClinicalContent(application) {
+    const {issueDate,services,...details} = application.input;
+    return JSON.stringify({...details,services:services.map(service => ({...service,
+      interdentalSpaces:service.interdentalSpaces.map(space => space.split('-').sort().join('-')).sort(),
+    })).sort((a,b) => a.number.localeCompare(b.number))});
   }
   route('POST', /^\/api\/ebz\/(kgl|kbr)\/([0-9a-f-]+)$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -7779,6 +7814,50 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Für diese Antragsart ist bereits eine Testübergabe oder Rückmeldung dokumentiert. Eine Änderung benötigt einen verknüpften Änderungsdatensatz.',409);
       const id = saveEbzArtifact(source,account,artifact);
       audit(account.id,'ebz.' + match[1] + '.create',id);
+      return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
+    });
+  });
+  route('POST', /^\/api\/ebz\/(kgl|kbr)\/([0-9a-f-]+)\/amendment$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    const reason = field(input.reason,'Grund der Änderung',2000,true);
+    const originalId = field(input.original,'Ursprünglicher EBZ-Testdatensatz',36,true);
+    check(input.confirmed === true,'Bestätigen Sie dieselbe zuständige Krankenkasse und Praxis.');
+    return transaction(db,() => {
+      const {area,build} = ebzKbTypes[match[1]];
+      const source = ebzKbTestCase(account,match[2]);
+      check(source.version === input.version,'Der Kassenfall wurde zwischenzeitlich geändert. Öffnen Sie ihn erneut.',409);
+      const previous = get(`SELECT id,xml,simulated_date FROM ebz_exports
+        WHERE id=? AND plan=? AND substr(order_number,14,2)=?`,originalId,source.id,area);
+      check(previous,'Der Bezugsdatensatz gehört nicht zu diesem Fall und Nachrichtentyp.',404);
+      const original = readEbzKbApplication(previous.xml);
+      const patient = readPatient(source.patient);
+      const {payerId,insured,provider} = original.parties;
+      const member = insured.Krankenversichertennummer || insured.Ersatznummer;
+      check(patient.details.insurance === 'Gesetzlich' && (!source.data.ik || source.data.ik === payerId) &&
+        (!source.data.member || source.data.member === member) && (!input.payerId || input.payerId === payerId),
+      'Für einen Wechsel der Krankenkasse oder Versichertennummer ist dieser Änderungsablauf nicht vorgesehen.',409);
+      check(String(profile().street || '').trim() === provider.Strasse_und_Hausnummer,
+        'Die Praxisanschrift stimmt nicht mit der ursprünglichen Testdatei überein.',409);
+      const details = {...patient.details,payer:source.data.payer || patient.details.payer,member:source.data.member || patient.details.member};
+      const artifact = build({source,patient:{...patient,details},input,original});
+      const changed = readEbzKbApplication(artifact.xml);
+      check(ebzKbClinicalContent(changed) !== ebzKbClinicalContent(original),
+        'Ändern Sie mindestens eine Angabe zum Befund, zur Behandlung oder zu den Leistungen.',422);
+      const content = ebzKbTestContent(artifact.xml);
+      const basis = ebzKbPredecessor(source.id,area);
+      const same = all(`SELECT e.id,e.order_number,e.schema_version,e.xml,m.reason,m.approval_reply,m.original_dispatch,
+        EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id) AS dispatched
+        FROM ebz_exports e JOIN ebz_kb_amendments m ON m.amendment=e.id WHERE m.original_export=? AND e.plan_version=?`,
+      originalId,source.version).find(entry => entry.reason === reason && ebzKbTestContent(entry.xml) === content &&
+        (entry.dispatched || (entry.approval_reply === (basis?.approval || null) &&
+          entry.original_dispatch === (basis?.approval ? null : basis?.dispatch || null))));
+      if (same) return {id:same.id,orderNumber:same.order_number,schema:same.schema_version,existing:true};
+      check(basis?.id === originalId,'Der gewählte Testdatensatz ist derzeit keine wirksame Bezugsgrundlage für eine Änderung.',409);
+      check(changed.issued >= basis.effective && artifact.submissionDate >= previous.simulated_date,
+        'Die Änderung darf nicht vor der Genehmigung oder der dokumentierten Testübergabe ausgestellt werden.',422);
+      const id = saveEbzArtifact(source,account,artifact);
+      run('INSERT INTO ebz_kb_amendments VALUES (?,?,?,?,?)',id,originalId,basis.approval || null,basis.approval ? null : basis.dispatch,reason);
+      audit(account.id,'ebz.' + match[1] + '.amend',id);
       return {id,orderNumber:artifact.orderNumber,schema:artifact.schema,existing:false};
     });
   });
@@ -7926,6 +8005,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       .map(row => ({...row,report:JSON.parse(row.report)}));
     const hkpExtension = get(hkpExtensionLinks + ' WHERE h.notice=?',entry.id) || null;
     const amendment = get(hkpAmendmentLinks + ' WHERE h.amendment=?',entry.id) || null;
+    const kbCase = ['KG','KB'].includes(entry.area);
+    const kbAmendment = kbCase ? get(ebzKbAmendmentLinks + ' WHERE m.amendment=?',entry.id) || null : null;
+    const kbBasis = kbCase ? ebzKbPredecessor(entry.plan,entry.area) : null;
+    const kbAmendmentDate = kbBasis?.id === entry.id ? kbBasis.effective : null;
+    const kbInput = kbCase ? readEbzKbApplication(get('SELECT xml FROM ebz_exports WHERE id=?',entry.id).xml).input : null;
     const hkpOriginalId = hkpExtension?.original_export || entry.id;
     const hkpExtensions = entry.area === 'ZE' ?
       all(hkpExtensionLinks + ' WHERE h.original_export=? ORDER BY e.rowid',hkpOriginalId) : [];
@@ -7938,6 +8022,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       origin.original_record,origin.original_version)) : null;
     audit(account.id,'ebz.history.read',entry.id);
     return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,
+      kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       hkpApprovalDate:canExtendHkp ? hkpAnswer.decided : null,
       hkpExpiryDate:canExtendHkp ? hkpApprovalEnd({noticeDate:hkpAnswer.decided}) : null,origin:origin || null,originSnapshot};
   });
@@ -7948,7 +8033,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const date = day(input.date,'Simuliertes Versanddatum');
     const reference = field(input.reference,'Nachweis aus der Testumgebung',1000,true);
     return transaction(db, () => {
-      const request = get('SELECT id,plan,simulated_date,substr(order_number,14,2) AS area FROM ebz_exports WHERE id=?',match[1]);
+      const request = get('SELECT id,plan,xml,simulated_date,substr(order_number,14,2) AS area FROM ebz_exports WHERE id=?',match[1]);
       check(request,'EBZ-Testantrag nicht gefunden.',404);
       check(date >= request.simulated_date,'Der dokumentierte Testversand liegt vor dem Testantrag.');
       const existing = get('SELECT id,export,simulated_date,reference FROM ebz_test_dispatches WHERE message_id=? AND revoked_at IS NULL',messageId);
@@ -7957,8 +8042,21 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           'Diese KIM-Message-ID ist bereits mit einer anderen Testübergabe verknüpft.',409);
         return {id:existing.id,existing:true};
       }
-      check(!['KG','KB'].includes(request.area) || !ebzKbExternalOnCase(request.plan,request.area,request.id),
-        'Für diese Antragsart wurde bereits eine andere Testdatei übergeben oder beantwortet.',409);
+      if (['KG','KB'].includes(request.area)) {
+        const kbAmendment = get(ebzKbAmendmentLinks + ' WHERE m.amendment=?',request.id);
+        if (kbAmendment) {
+          const basis = ebzKbPredecessor(request.plan,request.area,request.id);
+          check(basis?.id === kbAmendment.original_export && kbAmendment.approval_reply === (basis.approval || null) &&
+            kbAmendment.original_dispatch === (basis.approval ? null : basis.dispatch),
+            'Der ursprüngliche Testdatensatz ist derzeit keine wirksame Bezugsgrundlage für diese Testübergabe.',409);
+          const {issued,parties} = readEbzKbApplication(request.xml);
+          check(issued >= basis.effective && String(profile().street || '').trim() === parties.provider.Strasse_und_Hausnummer,
+            'Das Ausstellungsdatum oder die Praxisanschrift stimmt nicht mehr mit der Bezugsgrundlage überein.',409);
+        } else {
+          check(!ebzKbExternalOnCase(request.plan,request.area,request.id),
+            'Für diese Antragsart wurde bereits eine andere Testdatei übergeben oder beantwortet.',409);
+        }
+      }
       const id = randomUUID();
       run(`INSERT INTO ebz_test_dispatches (id,export,message_id,simulated_date,reference,actor,recorded_at)
         VALUES (?,?,?,?,?,?,?)`,id,request.id,messageId,date,reference,account.id,now());
@@ -7978,6 +8076,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       }
       check(!dispatch.has_reply && !dispatch.has_delivery_report,
         'Für diese Testübergabe wurde bereits eine Fehlermeldung oder ein Zustellbericht zugeordnet.',409);
+      check(!get('SELECT 1 FROM ebz_kb_amendments WHERE original_dispatch=?',dispatch.id),
+        'Diese Testübergabe belegt bereits den Bezug einer Änderungsanzeige.',409);
       run('UPDATE ebz_test_dispatches SET revoked_at=?,revoked_by=?,revocation_reason=? WHERE id=?',now(),account.id,reason,dispatch.id);
       audit(account.id,'ebz.test_dispatch.revoke',dispatch.id);
       return {id:dispatch.id,existing:false};

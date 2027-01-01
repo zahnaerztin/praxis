@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -704,6 +704,58 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(legacyInvoice.row.data.legacyInvoice.swsSource.batch,prefill.source.batch);
   assert.equal(legacyInvoice.row.data.legacyInvoice.swsSource.line,prefill.source.line);
   assert.match(legacyInvoice.row.data.legacyInvoice.swsSource.fingerprint,/^[a-f0-9]{64}$/);
+  const migrationPath = `migration?from=${today}&to=${today}`;
+  const migration = (await request(migrationPath,{cookie:admin})).result;
+  assert.deepEqual(migration.actual,{patients:1,documents:0,invoices:1,opening:5000});
+  assert.deepEqual(migration.archive.totals,{batches:8,services:153,findings:32,psi:31,par:1,invoiceRows:7,
+    ebzFiles:4,linkedReceivables:1,linkedOpening:5000});
+  assert.ok(migration.archive.batches.some(item => item.patient === patient && item.id === invoiceBatch.id));
+  assert.ok(migration.archive.ebzFiles.some(item => item.patient === patient && item.batch === parBatch.id && item.line === outgoingLine));
+  assert.ok(migration.archive.receivables.some(item => item.patient === patient && item.id === legacyImported.id &&
+    item.batch === invoiceBatch.id && item.line === importedInvoices[0].line && item.opening === 5000));
+  const outsidePeriod = (await request('migration?from=2000-01-01&to=2000-01-01',{cookie:admin})).result;
+  assert.deepEqual(outsidePeriod.archive.totals,{batches:0,services:0,findings:0,psi:0,par:0,invoiceRows:0,
+    ebzFiles:0,linkedReceivables:0,linkedOpening:0});
+  assert.equal(outsidePeriod.archive.batches.length,0);
+  const reviewBody = {from:today,to:today,fingerprint:migration.fingerprint,
+    expected:{patients:1,documents:0,invoices:1,opening:'50,00'},expectedArchive:{invoiceRows:7,ebzFiles:4},
+    reference:'Fiktiver Abgleich aus dem Altsystem',note:'',confirmed:true};
+  await request('migration/reviews',{cookie:office,body:reviewBody,status:403});
+  await request('migration/reviews',{cookie:admin,body:{...reviewBody,expectedArchive:{invoiceRows:8,ebzFiles:4}},status:400});
+  const discrepancy = (await request('migration/reviews',{cookie:admin,body:{...reviewBody,
+    expectedArchive:{invoiceRows:8,ebzFiles:4},note:'Fiktive Abweichung wird geprüft.'}})).result;
+  assert.equal(discrepancy.agrees,false);
+  const review = (await request('migration/reviews',{cookie:admin,body:reviewBody})).result;
+  const reviewExport = (await request(`migration/reviews/${review.id}/export`,{cookie:admin})).result;
+  const comparableArchive = archive => ({totals:archive.totals,
+    batches:[...archive.batches].sort((a,b) => a.id.localeCompare(b.id)),
+    ebzFiles:[...archive.ebzFiles].sort((a,b) => a.batch.localeCompare(b.batch) || a.line-b.line),
+    receivables:[...archive.receivables].sort((a,b) => a.id.localeCompare(b.id))});
+  assert.deepEqual(comparableArchive(reviewExport.report.archive),comparableArchive(migration.archive));
+  assert.deepEqual(reviewExport.report.expectedArchive,{invoiceRows:7,ebzFiles:4});
+  const additionalService = service(997).replace('02012020','07012020');
+  const additionalFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',additionalService]);
+  const additionalPreview = (await preview(additionalFile)).result;
+  await request(base,{cookie:admin,body:{draft:additionalPreview.id,token:additionalPreview.token,confirmed:true}});
+  await request('migration/reviews',{cookie:admin,body:reviewBody,status:409});
+  const changedMigration = (await request(migrationPath,{cookie:admin})).result;
+  assert.notEqual(changedMigration.fingerprint,migration.fingerprint);
+  assert.equal(changedMigration.archive.totals.batches,9);
+  assert.equal(changedMigration.archive.totals.services,154);
+  assert.deepEqual((await request(`migration/reviews/${review.id}/export`,{cookie:admin})).result,reviewExport);
+  for (let index = 0; index < 22; index++) {
+    const source = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',
+      service(2000+index).replace('02012020','07012020')]);
+    const checkedSource = (await preview(source)).result;
+    await request(base,{cookie:admin,body:{draft:checkedSource.id,token:checkedSource.token,confirmed:true}});
+  }
+  const cappedMigration = (await request(migrationPath,{cookie:admin})).result;
+  assert.equal(cappedMigration.archive.totals.batches,31);
+  assert.equal(cappedMigration.archive.batches.length,30);
+  const cappedReview = (await request('migration/reviews',{cookie:admin,body:{...reviewBody,fingerprint:cappedMigration.fingerprint}})).result;
+  const fullExport = (await request(`migration/reviews/${cappedReview.id}/export`,{cookie:admin})).result;
+  assert.equal(fullExport.report.archive.batches.length,31);
+  assert.equal(fullExport.report.archive.totals.batches,31);
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});
@@ -720,7 +772,22 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     const savedInvoices = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(invoiceBatch.id).data);
     assert.equal(Buffer.from(savedInvoices.events[0].raw,'base64').toString('latin1'),invoiceRows[0]);
     assert.equal(Buffer.from(savedInvoices.events[6].invoicePlan.raw,'base64').toString('latin1'),invoiceRows[7]);
+    const savedReview = JSON.parse(backup.prepare('SELECT report FROM migration_reviews WHERE id=?').get(review.id).report);
+    assert.deepEqual(comparableArchive(savedReview.archive),comparableArchive(migration.archive));
+    assert.deepEqual(savedReview.expectedArchive,{invoiceRows:7,ebzFiles:4});
   } finally { backup.close(); }
+  const damagedReview = join(directory,'review-damaged.sqlite');
+  await saveBackup(database,damagedReview);
+  const alteredReview = new DatabaseSync(damagedReview);
+  try {
+    const stored = alteredReview.prepare('SELECT actor,report FROM migration_reviews WHERE id=?').get(review.id);
+    const report = JSON.parse(stored.report);
+    report.archive.receivables[0].line += 100000;
+    const digest = createHash('sha256').update(JSON.stringify({actor:stored.actor,report})).digest('hex');
+    alteredReview.exec('DROP TRIGGER migration_review_no_update');
+    alteredReview.prepare('UPDATE migration_reviews SET report=?,digest=? WHERE id=?').run(JSON.stringify(report),digest,review.id);
+  } finally { alteredReview.close(); }
+  await assert.rejects(saveBackup(damagedReview,join(directory,'invalid-migration-review.sqlite')),/Abgleich zur Datenübernahme/);
   const damagedInvoice = join(directory,'invoice-damaged.sqlite');
   await saveBackup(database,damagedInvoice);
   const alteredInvoice = new DatabaseSync(damagedInvoice);

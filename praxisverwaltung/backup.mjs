@@ -14,6 +14,7 @@ import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
 import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader,readSwsParEbz} from './ebz-reply.mjs';
 import {swsParEbzReference} from './sws-par.mjs';
 import {swsInvoiceDetails,swsReceivableAmounts} from './sws-invoices.mjs';
+import {verifySwsMigrationArchive} from './sws-migration-review.mjs';
 import {day} from './domain.mjs';
 import {addCalendarMonths} from './berlin-time.mjs';
 
@@ -109,6 +110,18 @@ function summary(db) {
         lastId = event.id;
       }
       assert(keys.every(key => report.actual[key] === actual[key]),invalid);
+      if (report.format !== undefined || report.archive !== undefined || report.expectedArchive !== undefined) {
+        const {archive,expectedArchive} = report;
+        assert(report.format === 'praxiszimmer.migration.review.v2' && expectedArchive && typeof expectedArchive === 'object' &&
+          !Array.isArray(expectedArchive) && Object.entries(expectedArchive).every(([key,value]) =>
+            ['invoiceRows','ebzFiles'].includes(key) && Number.isSafeInteger(value) && value >= 0),invalid);
+        verifySwsMigrationArchive(db,archive,report.period,invalid);
+        const openings = new Map(report.events.filter(event => event.action === 'legacy_invoice.import').map(event => [event.target,event.opening]));
+        assert(archive.receivables.every(item => openings.get(item.id) === item.opening),invalid);
+        const differs = keys.some(key => actual[key] !== report.expected[key]) ||
+          Object.entries(expectedArchive).some(([key,value]) => archive.totals[key] !== value);
+        assert(!differs || report.note.trim(),invalid);
+      }
     }
   }
   if (tables.has('sws_patient_imports')) {

@@ -12155,6 +12155,13 @@ const migrationValues = [
   ['invoices','Altforderungen'],['opening','Offene Beträge zum jeweiligen Stichtag'],
 ];
 const migrationValue = (key,value) => key === 'opening' ? money(value) : String(value);
+const migrationArchiveValues = [
+  ['batches','Übernommene Archivverläufe'],['services','Archivierte Leistungssätze'],['findings','Archivierte 01-Befunde'],
+  ['psi','Archivierte PSI-Befunde'],['par','Archivierte PAR-Pläne'],['invoiceRows','Archivierte Rechnungssätze (R001)'],
+  ['ebzFiles','Archivierte EBZ-Dateien'],['linkedReceivables','SWS-zugeordnete Altforderungen'],
+  ['linkedOpening','SWS-zugeordnete Restbeträge zum jeweiligen Stichtag'],
+];
+const migrationArchiveValue = (key,value) => value == null ? '–' : key === 'linkedOpening' ? money(value) : String(value);
 function migrationPeriodFilter(from,to) {
   return '<form id="migration-period" class="panel-copy">' + grid(
     input('from','Zeitraum von',from,'date',true) + input('to','Zeitraum bis',to,'date',true)) +
@@ -12450,7 +12457,7 @@ async function migrationReviewPage(from,to,page) {
     return heading + swsPreviewPanel() + panel('Zeitraum',migrationPeriodFilter(from,to) +
       '<p class="panel-copy" role="alert">' + esc(problem.message || 'Die Übernahmen konnten nicht geladen werden.') + '</p>');
   }
-  const {period,actual,fingerprint,events,eventCount,reviews,reviewPage,reviewPages} = preview;
+  const {period,actual,archive,fingerprint,events,eventCount,reviews,reviewPage,reviewPages} = preview;
   const totals = detailList(migrationValues.map(([key,label]) => [label,migrationValue(key,actual[key])]));
   const entries = events.map(event => {
     const path = event.action === 'patient.import' ? 'patient/' + event.target + '/data' : 'record/' + event.target;
@@ -12465,6 +12472,10 @@ async function migrationReviewPage(from,to,page) {
       table(['Bestand','Altsystem','Übernommen'],migrationValues.map(([key,label]) => [
         esc(label),esc(migrationValue(key,review.expected[key])),esc(migrationValue(key,review.actual[key])),
       ]),'','Vergleichswerte') +
+      (review.archive?.totals ? '<h4>SWS-Archiv und zugeordnete Altforderungen</h4>' +
+        table(['Bestand','Altsystem','Übernommen'],migrationArchiveValues.map(([key,label]) => [
+          esc(label),esc(migrationArchiveValue(key,review.expectedArchive?.[key])),esc(migrationArchiveValue(key,review.archive.totals[key])),
+        ]),'','Archivvergleich') : '') +
       detailList([['Nachweis aus dem Altsystem',review.reference],['Erläuterung',review.note]]) +
       '<p><a class="text-link" href="/api/migration/reviews/' + esc(review.id) + '/export">Nachweis herunterladen</a></p></details>',
   ]);
@@ -12475,27 +12486,50 @@ async function migrationReviewPage(from,to,page) {
     (reviewPage < reviewPages ? link('Nächste Seite',historyPath(reviewPage + 1),'arrow') : '') + '</div>' : '';
   const fields = grid(migrationValues.map(([key,label]) => input(key,
     label + (key === 'opening' ? ' laut Altsystem in Euro' : ' laut Altsystem'),'',key === 'opening' ? 'text' : 'number',true)).join(''));
+  const archivePanel = archive ? panel('SWS-Archiv und zugeordnete Altforderungen',
+    detailList(migrationArchiveValues.map(([key,label]) => [label,migrationArchiveValue(key,archive.totals[key])])) +
+    '<p class="panel-copy">Die folgenden Listen zeigen jeweils höchstens 30 Vorgänge im gewählten Zeitraum.</p>' +
+    '<h3 class="panel-copy">Archivierte Verläufe</h3>' + table(['Übernommen am','Inhalt',''],archive.batches.map(item => [
+      esc(timestamp(item.timestamp)),esc(swsHistoryCounts({...item.counts,servicesCount:item.counts.services,
+        findingsCount:item.counts.findings,psiCount:item.counts.psi,parCount:item.counts.par,invoiceCount:item.counts.invoiceRows})),
+      link('Verlauf öffnen','patient/' + item.patient + '/sws-history/' + item.id,'file'),
+    ]),'Keine archivierten Verläufe im Zeitraum.','Archivierte Verläufe') +
+    '<h3 class="panel-copy">Archivierte EBZ-Dateien</h3>' + table(['Übernommen am','Zeile',''],archive.ebzFiles.map(item => [
+      esc(timestamp(item.timestamp)),esc(item.line),link('Nachweis öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file'),
+    ]),'Keine EBZ-Dateien im Zeitraum.','Archivierte EBZ-Dateien') +
+    '<h3 class="panel-copy">SWS-zugeordnete Altforderungen</h3>' + table(['Restbetrag zum Stichtag',''],archive.receivables.map(item => [
+      esc(money(item.opening)),'<div class="actions">' + link('Altforderung öffnen','record/' + item.id,'file') +
+        link('Originalzeile öffnen','patient/' + item.patient + '/sws-history/' + item.batch + '~' + item.line,'file') + '</div>',
+    ]),'Keine zugeordneten Altforderungen im Zeitraum.','SWS-zugeordnete Altforderungen')) : '';
   const compare = state.recovery ? '<p class="panel-copy">Die Wiederherstellungsprobe zeigt gespeicherte Abgleiche.</p>' :
     '<form id="migration-review-form" class="panel-copy" data-from="' + esc(period.from) + '" data-to="' + esc(period.to) +
-    '" data-fingerprint="' + esc(fingerprint) + '" data-actual="' + esc(JSON.stringify(actual)) + '">' +
+    '" data-fingerprint="' + esc(fingerprint) + '" data-actual="' + esc(JSON.stringify(actual)) + '" data-archive="' + esc(JSON.stringify(archive?.totals || {})) + '">' +
     '<p>Übertragen Sie die Summen aus dem Nachweis des Altsystems und vergleichen Sie den gewählten Zeitraum.</p>' + fields +
+    (archive ? '<p>Wenn die Quellübersicht diese Zahlen enthält, können Sie zusätzlich die archivierten Rechnungssätze und EBZ-Dateien vergleichen.</p>' +
+      grid(input('archiveInvoiceRows','Rechnungssätze (R001) laut Altsystem, optional','','number') +
+        input('archiveEbzFiles','EBZ-Dateien laut Altsystem, optional','','number')) : '') +
     area('reference','Nachweis aus dem Altsystem','') + area('note','Erläuterung bei Abweichungen','',false) +
     '<p data-migration-comparison aria-live="polite"></p>' +
     '<label class="check-field"><input name="confirmed" type="checkbox" required> Ich habe den Zeitraum, die Summen und den Nachweis geprüft.</label>' +
     '<p role="alert" data-migration-error hidden></p><div class="actions"><button class="btn primary" type="submit">Abgleich speichern</button></div></form>';
   return heading + swsPreviewPanel() + panel('Zeitraum',migrationPeriodFilter(period.from,period.to)) +
-    panel('Übernommene Bestände',totals) + panel('Abgleich mit dem Altsystem',compare) +
+    panel('Übernommene Bestände',totals) + archivePanel + panel('Abgleich mit dem Altsystem',compare) +
     panel('Übernahmen im Zeitraum','<p class="panel-copy">' + esc(eventCount) + ' Vorgänge im Zeitraum. Angezeigt werden höchstens 100.</p>' +
       table(['Zeitpunkt','Art','Restbetrag',''],entries,'In diesem Zeitraum wurden keine Übernahmen erfasst.','Übernahmen')) +
     panel('Gespeicherte Abgleiche',table(['Erfasst','Durch','Zeitraum','Summen',''],history,'Es wurden noch keine Abgleiche gespeichert.','Gespeicherte Abgleiche') + historyNavigation);
 }
 function setupMigrationReview(form) {
   const actual = JSON.parse(form.dataset.actual);
+  const archive = JSON.parse(form.dataset.archive || '{}');
   const error = form.querySelector('[data-migration-error]');
   const comparison = form.querySelector('[data-migration-comparison]');
   for (const [key] of migrationValues) {
     const field = form.elements[key];
     if (key !== 'opening') { field.min = 0; field.step = 1; }
+  }
+  for (const name of ['archiveInvoiceRows','archiveEbzFiles']) {
+    const field = form.elements[name];
+    if (field) { field.min = 0; field.step = 1; }
   }
   form.elements.reference.maxLength = 1000;
   form.elements.note.maxLength = 1500;
@@ -12514,11 +12548,23 @@ function setupMigrationReview(form) {
     }
     return expected;
   }
+  function readExpectedArchive() {
+    const expected = {};
+    for (const [name,key] of [['archiveInvoiceRows','invoiceRows'],['archiveEbzFiles','ebzFiles']]) {
+      const value = form.elements[name]?.value.trim() || '';
+      if (!value) continue;
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return null;
+      expected[key] = Number(value);
+    }
+    return expected;
+  }
   function updateComparison() {
     const expected = readExpected();
-    const mismatch = expected && migrationValues.some(([key]) => expected[key] !== actual[key]);
+    const expectedArchive = readExpectedArchive();
+    const mismatch = (expected && migrationValues.some(([key]) => expected[key] !== actual[key])) ||
+      (expectedArchive && Object.entries(expectedArchive).some(([key,value]) => value !== archive[key]));
     form.elements.note.required = Boolean(mismatch);
-    comparison.textContent = !expected ? 'Geben Sie alle Vergleichswerte ein.' : mismatch ?
+    comparison.textContent = !expected || !expectedArchive ? 'Prüfen Sie die Vergleichswerte. Optionale Zahlen müssen ganze, nicht negative Zahlen sein.' : mismatch ?
       'Die Summen weichen ab. Erläutern Sie die Abweichung vor dem Speichern.' : 'Die eingegebenen Summen stimmen mit den erfassten Übernahmen überein.';
   }
   form.addEventListener('input',updateComparison);
@@ -12526,7 +12572,8 @@ function setupMigrationReview(form) {
     event.preventDefault();
     event.stopPropagation();
     const expected = readExpected();
-    if (!expected) { error.textContent = 'Prüfen Sie die Vergleichswerte.'; error.hidden = false; return; }
+    const expectedArchive = readExpectedArchive();
+    if (!expected || !expectedArchive) { error.textContent = 'Prüfen Sie die Vergleichswerte.'; error.hidden = false; return; }
     const submit = form.querySelector('button[type="submit"]');
     submit.disabled = true;
     error.hidden = true;
@@ -12534,6 +12581,7 @@ function setupMigrationReview(form) {
       await api('/migration/reviews','POST',{
         from:form.dataset.from,to:form.dataset.to,fingerprint:form.dataset.fingerprint,
         expected:{...expected,opening:form.elements.opening.value.trim()},
+        ...(Object.keys(expectedArchive).length ? {expectedArchive} : {}),
         reference:form.elements.reference.value.trim(),note:form.elements.note.value.trim(),confirmed:form.elements.confirmed.checked,
       });
       if (!form.isConnected) return;

@@ -66,6 +66,7 @@ import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
 import { parseSwsPatientStream,swsHistoryFingerprintInput,swsServiceDetails,swsSourceLimit } from './sws-patient-import.mjs';
 import { swsParEbzReference,swsParMeasurement } from './sws-par.mjs';
 import { swsInvoiceDetails,swsReceivableAmounts } from './sws-invoices.mjs';
+import { swsMigrationTotals } from './sws-migration-review.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -8270,6 +8271,34 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       end:new Date(berlinInstant(shift(last,1),'00:00')).toISOString()};
   }
   const migrationActions = {'patient.import':'patients','legacy_document.import':'documents','legacy_invoice.import':'invoices'};
+  function swsMigrationArchive(start,end) {
+    const batches = all(`SELECT r.patient,r.id,v.timestamp,
+      sum(json_extract(e.value,'$.recordType') IS NULL) AS services,
+      sum(json_extract(e.value,'$.recordType') IS 'L002') AS findings,
+      sum(json_extract(e.value,'$.recordType') IS 'L006') AS psi,
+      sum(json_extract(e.value,'$.recordType') IS 'P001') AS par,
+      sum(json_extract(e.value,'$.recordType') IS 'R001') AS invoiceRows
+      FROM records r JOIN revisions v ON v.record=r.id AND v.version=1
+      JOIN json_each(v.data,'$.events') e
+      WHERE r.kind='swshistory' AND v.timestamp>=? AND v.timestamp<?
+      GROUP BY r.id ORDER BY v.timestamp,r.id LIMIT 25001`,start,end)
+      .map(({patient,id,timestamp,...counts}) => ({patient,id,timestamp,counts}));
+    const ebzFiles = all(`SELECT r.patient,f.batch,f.line,f.uploaded AS timestamp
+      FROM sws_par_ebz_files f JOIN records r ON r.id=f.batch
+      WHERE f.uploaded>=? AND f.uploaded<? ORDER BY f.uploaded,f.batch,f.line LIMIT 25001`,start,end);
+    const receivables = all(`SELECT r.patient,r.id,json_extract(v.data,'$.legacyInvoice.swsSource.batch') AS batch,
+      json_extract(v.data,'$.legacyInvoice.swsSource.line') AS line,json_extract(v.data,'$.legacyInvoice.opening') AS opening
+      FROM audits a JOIN records r ON r.id=a.target AND r.kind='invoice' JOIN revisions v ON v.record=r.id AND v.version=1
+      WHERE a.action='legacy_invoice.import' AND a.timestamp>=? AND a.timestamp<?
+      AND json_type(v.data,'$.legacyInvoice.swsSource')='object' ORDER BY a.id LIMIT 25001`,start,end);
+    check(batches.length + ebzFiles.length + receivables.length <= 25000,
+      'Wählen Sie einen kürzeren Zeitraum mit bis zu 25.000 SWS-Archivvorgängen.',413);
+    const archive = {batches,ebzFiles,receivables};
+    const totals = swsMigrationTotals(archive);
+    check(Object.values(totals).every(value => Number.isSafeInteger(value) && value >= 0),
+      'Die SWS-Archivwerte überschreiten die sichere Rechengenauigkeit.',413);
+    return {...archive,totals};
+  }
   function migrationPreview(window) {
     const {period,start,end} = window;
     const events = all(`SELECT a.id,a.action,a.target,a.timestamp,CASE WHEN a.action='legacy_invoice.import'
@@ -8287,14 +8316,18 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       actual.opening += event.opening;
     }
     check(Number.isSafeInteger(actual.opening),'Die Restbeträge überschreiten die sichere Centgenauigkeit.',413);
-    return {period,actual,fingerprint:sha(JSON.stringify({period,events})),events};
+    const archive = swsMigrationArchive(start,end);
+    return {period,actual,fingerprint:sha(JSON.stringify({period,events,archive})),events,archive};
   }
-  const migrationAgrees = ({expected,actual}) => Object.keys(actual).every(key => expected[key] === actual[key]);
+  const migrationAgrees = ({expected,actual,expectedArchive = {},archive}) => Object.keys(actual).every(key => expected[key] === actual[key]) &&
+    Object.entries(expectedArchive).every(([key,value]) => value === archive?.totals?.[key]);
   const migrationReviews = `SELECT m.id,m.actor,m.recorded,m.digest,m.report,a.name AS author
     FROM migration_reviews m JOIN accounts a ON a.id=m.actor`;
   function migrationReviewSummary({id,recorded,author,report}) {
-    const {period,expected,actual,reference,note} = JSON.parse(report);
-    return {id,recorded,author,period,expected,actual,reference,note,agrees:migrationAgrees({expected,actual})};
+    const data = JSON.parse(report);
+    const {period,expected,actual,reference,note,archive,expectedArchive} = data;
+    return {id,recorded,author,period,expected,actual,reference,note,agrees:migrationAgrees(data),
+      ...(archive ? {archive:{totals:archive.totals}} : {}),...(expectedArchive ? {expectedArchive} : {})};
   }
   route('GET', /^\/api\/migration$/, ['admin'], ({account,url}) => {
     const preview = migrationPreview(migrationPeriod(url.searchParams.get('from'),url.searchParams.get('to')));
@@ -8304,7 +8337,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const reviewPage = Math.min(requestedPage,reviewPages);
     const reviews = all(migrationReviews + ' ORDER BY m.recorded DESC,m.id LIMIT 30 OFFSET ?',30 * (reviewPage - 1)).map(migrationReviewSummary);
     audit(account.id,'migration.review.preview');
-    return {...preview,events:preview.events.slice(-100).reverse(),eventCount:preview.events.length,reviews,reviewPage,reviewPages};
+    const {batches,ebzFiles,receivables,totals} = preview.archive;
+    return {...preview,events:preview.events.slice(-100).reverse(),eventCount:preview.events.length,reviews,reviewPage,reviewPages,
+      archive:{totals,batches:batches.slice(-30).reverse(),ebzFiles:ebzFiles.slice(-30).reverse(),receivables:receivables.slice(-30).reverse()}};
   });
   route('POST', /^\/api\/migration\/reviews$/, ['admin'], async ({req,account}) => {
     const input = await requestBody(req);
@@ -8315,13 +8350,17 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const euro = typeof opening === 'string' && /^(\d{1,13})(?:[,.](\d{1,2}))?$/.exec(opening.trim());
     check(euro,'Geben Sie den offenen Gesamtbetrag laut Quelle in Euro mit bis zu zwei Nachkommastellen an.');
     const expected = {patients,documents,invoices,opening:Number(euro[1]) * 100 + decimal('0.' + (euro[2] || '0'),'Centbetrag',0,99)};
+    const expectedArchive = input.expectedArchive === undefined ? {} : input.expectedArchive;
+    check(expectedArchive && typeof expectedArchive === 'object' && !Array.isArray(expectedArchive) &&
+      Object.entries(expectedArchive).every(([key,value]) => ['invoiceRows','ebzFiles'].includes(key) && Number.isSafeInteger(value) && value >= 0),
+    'Geben Sie für den optionalen SWS-Abgleich ganze Anzahlen ab null an.');
     const reference = field(input.reference,'Nachweis aus dem Altsystem',1000,true);
     const window = migrationPeriod(input.from,input.to,true);
     return transaction(db,() => {
-      const {period,actual,events,fingerprint} = migrationPreview(window);
+      const {period,actual,events,fingerprint,archive} = migrationPreview(window);
       check(input.fingerprint === fingerprint,'Seit der Vorschau hat sich der Importbestand geändert. Prüfen Sie den Zeitraum erneut.',409);
-      const note = field(input.note,'Vermerk zur Abweichung',1500,!migrationAgrees({actual,expected}));
-      const report = {period,expected,actual,reference,note,events};
+      const note = field(input.note,'Vermerk zur Abweichung',1500,!migrationAgrees({actual,expected,archive,expectedArchive}));
+      const report = {format:'praxiszimmer.migration.review.v2',period,expected,actual,reference,note,events,archive,expectedArchive};
       const digest = sha(JSON.stringify({actor:account.id,report}));
       const existing = get(migrationReviews + ' WHERE m.digest=?',digest);
       if (existing) return migrationReviewSummary(existing);

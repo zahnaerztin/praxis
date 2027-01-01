@@ -725,18 +725,22 @@ function swsProphylaxisValue(value) {
 function swsHistoryProphylaxisEvent(event) {
   const names = {I002:'Angaben zum Plaqueindex',I003:'Plaqueindex',I004:'Bemerkung zum Plaqueindex',
     I005:'Angaben zum Blutungsindex',I006:'Blutungsindex',I007:'Bemerkung zum Blutungsindex',I008:'01-Befund'};
+  const sourceRecords = event.prophylaxisRecords || [];
+  const plaqueDefinitions = sourceRecords.filter(record => record.recordType === 'I002').map(record => record.fields || []);
+  const bleedingDefinitions = sourceRecords.filter(record => record.recordType === 'I005').map(record => record.fields || []);
   const rawFields = values => table(['Feld','Originalwert'],(values || []).map((field,index) => [
     esc(String(index + 1).padStart(2,'0')),'<span class="long-text">' + esc(field === '' ? '–' : field) + '</span>',
   ]),'Keine Feldangaben vorhanden.','Originalfelder');
   let plaqueMetadata = [], bleedingMetadata = [];
-  const records = (event.prophylaxisRecords || []).map(record => {
+  const records = sourceRecords.map(record => {
     const values = record.fields || [];
     if (record.recordType === 'I002') plaqueMetadata = values;
     if (record.recordType === 'I005') bleedingMetadata = values;
     let content = detailList(swsProphylaxisFields(record.recordType,values));
     if (record.recordType === 'I003' || record.recordType === 'I006') {
       const metadata = record.recordType === 'I003' ? plaqueMetadata : bleedingMetadata;
-      content += swsProphylaxisSeries(values,metadata).map((series,index) => {
+      const definitions = record.recordType === 'I003' ? plaqueDefinitions : bleedingDefinitions;
+      content += swsProphylaxisSeries(values,metadata,definitions).map((series,index) => {
         const heading = 'Messreihe ' + (index + 1) + ' · Lage ' + (series.surface || 'ohne Angabe');
         const original = '<p>Originale Wertereihe</p><p class="long-text">' + esc(series.raw || '–') + '</p>';
         if (!series.points) return '<details><summary>' + esc(heading) + '</summary>' + original +

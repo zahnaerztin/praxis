@@ -35,9 +35,10 @@ export function swsProphylaxisFields(recordType,fields = []) {
     return [label,value];
   });
 }
-export function swsProphylaxisSeries(fields = [],metadata = []) {
+export function swsProphylaxisSeries(fields = [],metadata = [],sessionMetadata = [metadata]) {
   const method = metadata[2] || '';
-  const positions = method === '1' ? teeth : method === '2' ? spaces : [];
+  const consistent = sessionMetadata.every(item => (item[2] || '') === method);
+  const positions = !consistent ? [] : method === '1' ? teeth : method === '2' ? spaces : [];
   const rows = [];
   for (let index = 0; index < fields.length; index += 2) {
     const surface = fields[index] ?? '';

@@ -101,6 +101,7 @@ const additional = {
   ebzParAmendments:'EBZ-Teständerungen zur Parodontitisbehandlung',
   ebzParInputs:'AIT-Zuordnung je Zahn in PAR-Testanträgen',
   cptOrigins:'PAR-Bezugsnachweise der CPT-Testmitteilungen',
+  pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
   individualProphylaxis:'IP-Vorabfragen und ergänzende Nachweise',
   ipQuestionnaires:'Portalanfragen zur Individualprophylaxe mit Antworten und Prüfvermerken',

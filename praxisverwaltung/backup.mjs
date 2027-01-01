@@ -308,6 +308,15 @@ function summary(db) {
       LIMIT 1`).get();
     assert(!invalid,'Eine AIT-Zuordnung in einer EBZ-PAR-Testdatei ist widersprüchlich.');
   }
+  if (tables.has('ebz_pmb_basis')) {
+    const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
+      JOIN revisions v ON v.record=e.plan AND v.version=e.plan_version
+      LEFT JOIN ebz_pmb_basis b ON b.notice=e.id
+      WHERE (e.message_type='PMB' AND (b.notice IS NULL OR substr(e.order_number,14,2)<>'PM' OR
+        r.kind IS NOT 'parstatus' OR json_extract(v.data,'$.type') IS NOT 'Erstbefund'))
+        OR (b.notice IS NOT NULL AND e.message_type IS NOT 'PMB') LIMIT 1`).get();
+    assert(!invalid,'Eine PMB-Testanzeige oder ihr Anspruchsnachweis ist einem falschen Vorgang zugeordnet.');
+  }
   if (tables.has('ebz_cpt_origins')) {
     const earliestApproval = tables.has('ebz_cpt_amendments') ?
       `CASE WHEN EXISTS (SELECT 1 FROM ebz_cpt_amendments a WHERE a.notice=c.notice)

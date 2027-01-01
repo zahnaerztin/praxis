@@ -193,7 +193,7 @@ export function buildTestApplication({type,issued,patient,practice,input,parties
   const billing = code(parties?.provider.Abrechnungsnummer || input.billingNumber,'Abrechnungsnummer',/^(?:0\d{8}|(?:21|26)\d{7})$/,9);
   const {insured,provider} = parties || applicationParties({patient,practice,input,billing});
   check(!areaOverride || type === 'MIT' && ['PA','ZE'].includes(areaOverride),'Der Leistungsbereich der EBZ-Mitteilung ist ungültig.');
-  const area = areaOverride || {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG',KBR:'KB'}[type];
+  const area = areaOverride || {PAR:'PA',UPT:'UP',ZER:'ZE',MIT:'ZE',KGL:'KG',KBR:'KB',PMB:'PM'}[type];
   const orderNumber = billing + formatDate(issued).slice(2,6) + area + randomBytes(8).toString('hex').slice(0,15);
   const stamp = [fields.hour,fields.minute,fields.second].join(':');
   const namespaces = type === 'PAR' ? {
@@ -201,6 +201,8 @@ export function buildTestApplication({type,issued,patient,practice,input,parties
     'xmlns:para':ns + 'PARA/' + (newSchema ? '2.0' : '1.1'),
   } : type === 'UPT' ? {
     'xmlns:upt':ns + 'UPT/2.0','xmlns:upta':ns + 'UPTA/' + (newSchema ? '2.0' : '1.0'),
+  } : type === 'PMB' ? {
+    'xmlns:pmb':ns + 'PMB/2.0','xmlns:pmba':ns + 'PMBA/1.0',
   } : type === 'MIT' ? {'xmlns:mit':ns + 'MIT/3.0'} :
     {['xmlns:' + type.toLowerCase()]:ns + type + '/2.0'};
   const header = {

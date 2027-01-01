@@ -12,7 +12,7 @@ export function ebzMessageId(value) {
 const rootNamespace = 'http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0';
 const xmlns = 'http://www.w3.org/2000/xmlns/';
 const xsi = 'http://www.w3.org/2001/XMLSchema-instance';
-const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP|KG|KB)[A-Za-z0-9]{15}$/;
+const applications = /^(?:0\d{12}|(?:21|26)\d{11})(?:ZE|PA|UP|KG|KB|PM)[A-Za-z0-9]{15}$/;
 const amountPattern = /^(?:0|[1-9]\d{0,4}),\d{2}$/;
 const reasons = ['01','02','03','04','05','06','07','10','11','12','13','14','15'];
 const failureCodes = [
@@ -151,11 +151,11 @@ function answer(node,metadata) {
   const details = data.Begruendungen;
   const grant = data.Angaben_zur_Bewilligung_von_Zahnersatz;
   const isZer = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'ZE';
-  const isKbr = data.Antragsnummer_Mitteilungsnummer.slice(13,15) === 'KB';
-  check(!isKbr || (code === '10' && decision === '2') || (code === '11' && decision === '3'),
-    'Die Rückmeldung passt nicht zu einer Kieferbruchanzeige.');
-  check(!isKbr || !details,'Eine Versicherungsrückmeldung zur Kieferbruchanzeige darf keine Antragsbegründung enthalten.');
-  check((code !== '11' && decision !== '3') || (isKbr && code === '11' && decision === '3'),
+  const noticeType = {KB:'Kieferbruchanzeige',PM:'PMB-Anzeige'}[data.Antragsnummer_Mitteilungsnummer.slice(13,15)];
+  check(!noticeType || (code === '10' && decision === '2') || (code === '11' && decision === '3'),
+    'Die Rückmeldung passt nicht zu einer ' + noticeType + '.');
+  check(!noticeType || !details,'Eine Versicherungsrückmeldung zur ' + noticeType + ' darf keine Antragsbegründung enthalten.');
+  check((code !== '11' && decision !== '3') || (noticeType && code === '11' && decision === '3'),
     'Die Meldung zum Ende des Leistungsanspruchs passt nicht zur Anzeige.');
   check(isZer || (!grant && code !== '24'),'Die Rückmeldung enthält für diesen Antrag unzulässige Angaben zur Zahnersatzbewilligung.');
   const limited = ['22','23','26'].includes(code);
@@ -228,7 +228,7 @@ export function readEbzTestReply(bytes) {
 export function readEbzTestExportHeader(xml) {
   const root = parseXml(Buffer.from(xml,'utf8'),1500);
   const header = heading(root);
-  check(['ZER','PAR','UPT','KGL','KBR','MIT'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
+  check(['ZER','PAR','UPT','KGL','KBR','MIT','PMB'].includes(header.type),'Die EBZ-Testdatei hat einen nicht unterstützten Nachrichtentyp.');
   if (header.type === 'MIT') {
     const notice = root.children[0];
     identity(notice,'Mitteilung',rootNamespace);

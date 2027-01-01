@@ -5434,7 +5434,7 @@ function renderHkp(d,{patient='',internal=false}={}) {
       'Für diese Wiederherstellung ist keine vorherige Kassenbewilligung erforderlich. Der Festzuschuss wird bei der Abrechnung geprüft.' :
       'Der Kostenträger entscheidet über den Festzuschuss.') + '</p></section>';
 }
-function hkpPayerDecisions(row,overview,partialBlocked = false) {
+function hkpPayerDecisions(row,overview,partialBlocked = false,start = null) {
   const validity = {valid:'Gültigkeitszeitraum nicht überschritten',expired:'Gültigkeitsende überschritten',unknown:'Gültigkeitsende offen'};
   const entries = overview.items;
   const currentDecisionCount = entries.filter(entry => entry.current && entry.decision).length;
@@ -5444,6 +5444,7 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
   return panel(waiver ? 'Abrechnung der Akutreparatur' : 'Kassenbescheide zum Zahnersatz',
     '<p class="panel-copy">Geplanter Festzuschuss <strong>' + esc(money(overview.estimatedSubsidy)) + '</strong></p>' +
     (waiver ? '<p class="panel-copy">Geprüfte genehmigungsfreie Berliner Akutreparatur. ' + esc(waiver.reference) + '</p>' : '') +
+    (!waiver && canPrepare && !overview.invoice && !start ? '<p class="panel-copy">Für die Zahnersatzrechnung muss zuerst der Behandlungsbeginn anhand des Behandlungseintrags und der Bewilligung dokumentiert werden.</p>' : '') +
     (currentDecisionCount > 1 ? '<p class="panel-copy">Für diese Planfassung sind mehrere Bescheide dokumentiert. Gleichen Sie die Originale ab.</p>' : '') +
     (currentCoverageEnd ? '<p class="panel-copy">Bei Kassenwechsel den neuen Anspruchsnachweis prüfen, den zuletzt genehmigten HKP an die neue Krankenkasse übermitteln und ihre Kostenübernahme separat dokumentieren.</p>' : '') +
     (waiver && !entries.length ? '' : table(['Kostenträger und Planfassung','Stand und Bescheid','Festzuschuss laut Bescheid','Nachweis'],entries.map(entry => {
@@ -5471,7 +5472,7 @@ function hkpPayerDecisions(row,overview,partialBlocked = false) {
     }),'Für diesen Heil- und Kostenplan gibt es noch keinen internen Kostenträgervorgang.','Kassenbescheide zum Zahnersatz')),
     '<div class="actions">' + (overview.invoice ? link('Zahnersatzrechnung öffnen','record/' + overview.invoice.id,'file') :
       (canPrepare && waiver ? button('Patientenrechnung für Akutreparatur','hkp-repair-invoice:' + row.id,'file','primary') :
-        canPrepare && entries.some(entry => entry.current && entry.decision?.status === 'Genehmigt') ?
+        canPrepare && start && entries.some(entry => entry.current && entry.decision?.status === 'Genehmigt') ?
         button('Zahnersatzrechnung vorbereiten','hkp-invoice:' + row.id,'file','primary') : '')) +
     (!state.recovery && row.data.status === 'Angenommen' && !waiver ? button(
       currentCoverageEnd ? 'Weiteren Kostenträgervorgang anlegen' : 'Kostenträgervorgang anlegen',
@@ -5487,13 +5488,16 @@ async function hkpView(row) {
   const name = portal ? row.patientName || '' : person.name;
   let actions = button('Drucken / PDF','print','file');
   let details = '';
+  let treatmentStart = null;
   let partialBlocked = false;
   if (clinical()) {
-    const [applications,information,amendment,therapySteps,partialReview,formEvidence,feeReview] = await Promise.all([api('/hkp/' + row.id + '/test-applications'),
+    const [applications,information,amendment,therapySteps,partialReview,formEvidence,feeReview,starts] = await Promise.all([api('/hkp/' + row.id + '/test-applications'),
       api('/hkp/' + row.id + '/patient-information'),
       d.status === 'Angenommen' && !state.recovery ? api('/hkp/' + row.id + '/ebz-amendment') : null,
       api('/hkp/' + row.id + '/ebz-therapy-steps'),api('/hkp/' + row.id + '/partial-review'),api('/hkp/' + row.id + '/form-evidence'),
-      h.continuation ? api('/hkp/' + row.id + '/fee-review') : null]);
+      h.continuation ? api('/hkp/' + row.id + '/fee-review') : null,
+      h.approvalWaiver ? null : api('/hkp/' + row.id + '/treatment-start')]);
+    treatmentStart = !starts?.problem && starts?.active?.data.plan.version === row.version ? starts.active : null;
     partialBlocked = Boolean(partialReview.active);
     const action = (name,mode) => button(hkpLabels[name],'hkp-action:' + row.id + ':' + name,'check',mode);
     if (d.status === 'Entwurf') actions += button('Bearbeiten','hkp-edit:' + row.id,'edit') + action('discuss','primary');
@@ -5519,7 +5523,8 @@ async function hkpView(row) {
     if (!state.recovery && information.basisVersion && !information.documents.some(doc => doc.source.version === information.basisVersion)) {
       actions += button('Besprechungsunterlage erstellen','hkp-information:' + row.id,'file');
     }
-    details = (h.continuation ? panel('Folge-HKP nach Teilabrechnung',
+    details = (starts && (d.status === 'Angenommen' || starts.history.length) ? hkpTreatmentStartPanel(row,starts,decisions) : '') +
+      (h.continuation ? panel('Folge-HKP nach Teilabrechnung',
       '<p>Die Restzuschüsse und der neue Bescheid müssen fachlich geprüft werden. Die Rechnungsfreigabe für Folge-HKP ist noch nicht verfügbar.</p>' +
       detailList([['Ursprüngliche Teilrechnung',h.continuation.invoice.number],['Externe Abrechnung',h.continuation.evidence.kind],
         ['Abrechnungsdatum',displayDate(h.continuation.evidence.date)],['Nachweis',h.continuation.evidence.reference]]) +
@@ -5572,7 +5577,94 @@ async function hkpView(row) {
     (portal ? '<p>Die persönlichen Erläuterungen zur Behandlung finden Sie in Ihrer Besprechungsunterlage, sofern Ihre Praxis diese bereitgestellt hat.</p>' :
       '<p class="back">' + link('Patientenakte öffnen','patient/' + row.patient,'people') + '</p>') +
     renderHkp(d,{patient:name,internal:!portal}) +
-    (decisions ? hkpPayerDecisions(row,decisions,partialBlocked) : '') + details;
+    (decisions ? hkpPayerDecisions(row,decisions,partialBlocked,treatmentStart) : '') + details;
+}
+function hkpTreatmentStartPanel(plan,starts,overview) {
+  const active = starts.active;
+  const current = active?.data.plan.version === plan.version;
+  const history = starts.history || [];
+  const issued = overview.invoice && ['Freigegeben','Bereitgestellt'].includes(overview.invoice.status);
+  const content = history.length ? history.map(record => {
+    const data = record.data;
+    const label = record.id === active?.id && current ? 'Aktuell' : data.status === 'Aktiv' ? 'Frühere Planfassung' : data.status;
+    return '<article class="panel-copy"><h3>' + esc(displayDate(data.date)) + ' · ' + esc(label) + '</h3>' +
+      detailList([['Erster prothetischer Schritt für diese Planfassung',data.measure],['Planfassung',String(data.plan.version)],
+        ['Bewilligung zugegangen am',displayDate(data.approvalAvailableOn)],['Nachweis des Zugangs',data.availabilityReference]]) +
+      '<div class="actions">' + button('Behandlungseintrag · Fassung ' + data.treatment.version + ' ansehen',
+        'letter-source:' + data.treatment.id + ':' + data.treatment.version,'clock','quiet') +
+      button('Bewilligung · Fassung ' + data.payer.approvalVersion + ' ansehen',
+        'letter-source:' + data.payer.id + ':' + data.payer.approvalVersion,'clock','quiet') +
+      (!state.recovery && record.id === active?.id && !overview.invoice ? button('Beginn aufheben',
+        'hkp-treatment-start-revoke:' + plan.id + ':' + record.id,'close','quiet') : '') + '</div></article>';
+  }).join('') : issued ? '<p>Für die bereits freigegebene Rechnung liegt kein Beginnnachweis in diesem Verfahren vor.</p>' :
+    '<p>Noch kein Behandlungsbeginn für diesen HKP dokumentiert.</p>';
+  return panel('Behandlungsbeginn',content + (starts.problem ? '<p>' + esc(starts.problem) + '</p>' : '') +
+    '<p>Dokumentieren Sie den ersten tatsächlich durchgeführten prothetischen Behandlungsschritt der jeweiligen angenommenen Planfassung. Die ursprüngliche Bewilligung muss bereits vorher vorgelegen haben. Frühere Nachweise bleiben unverändert; datieren Sie den ursprünglichen Beginn nicht neu.</p>',
+    !state.recovery && plan.data.status === 'Angenommen' && !active && !issued ?
+      button('Behandlungsbeginn dokumentieren','hkp-treatment-start:' + plan.id,'file') : '');
+}
+async function hkpTreatmentStartForm(id) {
+  const [plan,overview,starts] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions'),
+    api('/hkp/' + id + '/treatment-start')]);
+  const notes = await list('note',plan.patient);
+  const matching = notes.filter(note => note.patient === plan.patient && note.data.treatmentPlan?.id === id && note.data.treatmentPlan.version === plan.version);
+  const approvals = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt' &&
+    (entry.decision.approvalProof || entry.decision.proof || entry.decision.reference));
+  if (starts.active) throw new Error('Der Behandlungsbeginn ist bereits dokumentiert.');
+  if (!approvals.length || !matching.length) {
+    modal('Behandlungsbeginn dokumentieren',
+      (!approvals.length ? '<p>Für diese Planfassung wird zunächst eine dokumentierte Bewilligung mit Nachweis benötigt.</p>' : '') +
+      (!matching.length ? '<p>Legen Sie zuerst einen Behandlungseintrag zum ersten Schritt mit Bezug auf diese angenommene Planfassung an.</p>' +
+        button('Behandlung dokumentieren','note-plan:' + id,'plus') : ''),'');
+    return;
+  }
+  modal('Behandlungsbeginn dokumentieren',
+    '<p>Wählen Sie den Eintrag des ersten tatsächlich durchgeführten prothetischen Behandlungsschritts für Planfassung ' + esc(plan.version) +
+      ' und die damals zugängliche Bewilligung. Der Behandlungstag stammt aus dem Eintrag. Ein früherer Beginn einer anderen Planfassung wird dadurch nicht geändert.</p>' + grid(
+      select('treatment','Behandlungseintrag zum ersten Schritt',[['','Bitte auswählen'],...matching.map(note => [note.id + ':' + note.version,
+        displayDate(note.data.date) + ' · ' + note.data.title + ' · Fassung ' + note.version])],'') +
+      select('approval','Schriftliche Bewilligung',[['','Bitte auswählen'],...approvals.map(entry => [entry.id + ':' + entry.decision.version,
+        entry.insurer + ' · Bescheid vom ' + displayDate(entry.decision.noticeDate) +
+          (entry.decision.validUntil ? ' · gültig bis ' + displayDate(entry.decision.validUntil) : '')])],'') +
+      area('measure','Erster prothetischer Behandlungsschritt dieser Planfassung','') +
+      input('approvalAvailableOn','Bewilligung tatsächlich zugegangen am','','date',true) +
+      area('availabilityReference','Nachweis für den tatsächlichen Zugang der Bewilligung','')) +
+      boolField('approvalAvailableBeforeStart','Die Bewilligung lag vor dem ersten prothetischen Behandlungsschritt vor – auch bei Zugang am selben Tag.') +
+      boolField('confirmed','Person, angenommene Planfassung, erster prothetischer Behandlungsschritt und Bewilligung sind anhand der Einträge geprüft.'),
+    'Behandlungsbeginn festhalten',async form => {
+      const values = serialize(form);
+      const [note,noteVersion] = values.treatment.split(':');
+      const [payer,payerVersion] = values.approval.split(':');
+      await api('/hkp/' + id + '/treatment-start','POST',{version:plan.version,note,noteVersion:Number(noteVersion),payer,
+        payerVersion:Number(payerVersion),measure:values.measure,approvalAvailableOn:values.approvalAvailableOn,
+        availabilityReference:values.availabilityReference,confirmed:form.elements.confirmed.checked,
+        approvalAvailableBeforeStart:form.elements.approvalAvailableBeforeStart.checked});
+      success('Behandlungsbeginn dokumentiert.');
+      return () => render();
+    });
+  const form = dialog.querySelector('form');
+  form.elements.confirmed.required = true;
+  form.elements.approvalAvailableBeforeStart.required = true;
+  const sync = () => {
+    const note = matching.find(item => item.id === form.elements.treatment.value.split(':')[0]);
+    const approval = approvals.find(item => item.id === form.elements.approval.value.split(':')[0]);
+    form.elements.approvalAvailableOn.min = approval?.decision.noticeDate || '';
+    form.elements.approvalAvailableOn.max = note?.data.date || state.today;
+  };
+  form.elements.treatment.addEventListener('change',sync);
+  form.elements.approval.addEventListener('change',sync);
+  sync();
+}
+async function hkpTreatmentStartRevoke(id,startId) {
+  const {active} = await api('/hkp/' + id + '/treatment-start');
+  if (!active || active.id !== startId) throw new Error('Der Behandlungsbeginn wurde zwischenzeitlich geändert.');
+  modal('Behandlungsbeginn aufheben',
+    '<p>Der bisherige Nachweis bleibt mit seiner Vorgeschichte erhalten. Dokumentieren Sie anschließend gegebenenfalls den zutreffenden Beginn.</p>' +
+    area('reason','Grund der Aufhebung',''),'Beginn aufheben',async form => {
+      await api('/hkp/' + id + '/treatment-start/' + startId + '/revoke','POST',{version:active.version,reason:form.elements.reason.value});
+      success('Behandlungsbeginn aufgehoben.');
+      return () => render();
+    });
 }
 function hkpSignedFormPanel(plan,evidence) {
   const accepted = plan.data.status === 'Angenommen';
@@ -5798,26 +5890,36 @@ function renderHkpPartialReview(review) {
     '.</p>';
 }
 async function hkpPartialInvoiceForm(id,reviewId) {
-  const [plan,reviews] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/partial-review')]);
+  const [plan,reviews,starts] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/partial-review'),api('/hkp/' + id + '/treatment-start')]);
   const review = reviews.active;
   if (!review || review.id !== reviewId || review.data.plan.version !== plan.version) throw new Error('Der Abbruch-Prüfstand ist nicht mehr aktuell.');
+  const start = starts.active?.data;
+  if (starts.problem) throw new Error(starts.problem);
+  if (!start || start.plan.version !== plan.version) throw new Error('Dokumentieren Sie zuerst den Behandlungsbeginn für diese Planfassung.');
+  const changedPayer = start.payer.id !== review.data.payer.id;
   const direct = plan.data.hkp.directBilling || plan.data.hkp.care === 'Andersartige Versorgung';
   const files = direct ? await list('attachment',plan.patient) : [];
   modal('Teilrechnung vorbereiten',
     '<p>Der Entwurf verwendet die geprüften Teilzuschüsse aus Prüfstand Fassung ' + esc(review.version) +
     '. Erfassen Sie anschließend die tatsächlich erbrachten Leistungen. Die KZV-Abrechnung erfolgt separat.</p>' +
+    '<p>Dokumentierter Beginn für diese Planfassung: ' + esc(displayDate(start.date)) + ' · ' + esc(start.measure) + '.</p>' +
+    (changedPayer ? '<p>Die Kasse des Abbruchbescheids weicht von der Kasse beim Behandlungsbeginn ab. Prüfen Sie deren eigenständige Kostenübernahme und den Anspruchsnachweis.</p>' +
+      area('coverageTransitionReference','Nachweis der Kostenübernahme und des Anspruchs bei der neuen Kasse','') +
+      boolField('coverageTransitionConfirmed','Kassenwechsel, Anspruch und neue Kostenübernahme sind geprüft.') : '') +
     (direct ? select('copy','Ausgefüllter Vordruck 3e',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') +
       boolField('copyReviewed','Der Vordruck 3e ist zu dieser Teilabrechnung und Patientenakte geprüft.') : '') +
     boolField('confirmed','Abbruch, Bescheid und Abrechnungsweg sind fachlich geprüft.'),
     'Teilrechnungsentwurf anlegen',async form => {
       const saved = await api('/hkp/' + id + '/partial-invoice','POST',{...serialize(form),version:plan.version,reviewVersion:review.version,
-        confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed?.checked === true});
+        confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed?.checked === true,
+        coverageTransitionConfirmed:form.elements.coverageTransitionConfirmed?.checked === true});
       success('Teilrechnungsentwurf angelegt.');
       go('record/' + saved.id);
     });
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
   if (direct) form.elements.copyReviewed.required = true;
+  if (changedPayer) form.elements.coverageTransitionConfirmed.required = true;
 }
 async function hkpPartialReviewDetails(id,reviewId) {
   const {history} = await api('/hkp/' + id + '/partial-review');
@@ -5839,19 +5941,26 @@ async function hkpPartialReviewRevoke(id,reviewId) {
 }
 
 async function hkpInvoiceForm(id) {
-  const [plan,overview] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions')]);
+  const [plan,overview,starts] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/payer-decisions'),api('/hkp/' + id + '/treatment-start')]);
+  const start = starts.active?.data;
+  if (starts.problem) throw new Error(starts.problem);
+  if (!start || start.plan.version !== plan.version) throw new Error('Dokumentieren Sie zuerst den Behandlungsbeginn für diese Planfassung.');
   const eligible = overview.items.filter(entry => entry.current && entry.decision?.status === 'Genehmigt');
   if (!eligible.length) throw new Error('Für diese Planfassung fehlt ein zugeordneter vollständiger Bewilligungsbescheid.');
   const direct = plan.data.hkp.directBilling ?? (plan.data.hkp.care === 'Andersartige Versorgung');
   const files = direct ? await list('attachment',plan.patient) : [];
   modal(direct ? 'Direktabrechnung Zahnersatz vorbereiten' : 'Eigenanteilsrechnung Zahnersatz vorbereiten',
-    '<p>' + esc(plan.data.title) + ' · Planfassung ' + esc(plan.version) + '</p>' + grid(
+    '<p>' + esc(plan.data.title) + ' · Planfassung ' + esc(plan.version) + '</p>' +
+    '<p>Dokumentierter Beginn für diese Planfassung: ' + esc(displayDate(start.date)) + ' · ' + esc(start.measure) + '.</p>' + grid(
       select('approval','Bewilligungsbescheid',eligible.map(entry => [
         entry.id + ':' + entry.decision.version,entry.insurer + ' · ' + displayDate(entry.decision.noticeDate) + ' · ' + money(entry.decision.subsidy) +
           (entry.decision.coverageEnd ? ' · Anspruch bis ' + displayDate(entry.decision.coverageEnd.validUntil) : ''),
       ])) + input('completed','Behandlungsabschluss',state.today,'date',true) +
       area('reference','Interner Nachweis des Behandlungsabschlusses','') +
       (direct ? select('copy','Ausgefüllter Vordruck 3e',[['','Bitte auswählen'],...files.map(file => [file.id,file.data.title])],'') : '')) +
+    '<div data-hkp-coverage-transition><p>Die Rechnungskasse weicht von der Kasse beim Behandlungsbeginn ab. Prüfen Sie den Anspruch und deren eigenständige Kostenübernahme.</p>' +
+      area('coverageTransitionReference','Nachweis der Kostenübernahme und des Anspruchs bei der neuen Kasse','') +
+      boolField('coverageTransitionConfirmed','Kassenwechsel, Anspruch und neue Kostenübernahme sind geprüft.') + '</div>' +
     (direct ? boolField('copyReviewed','Der Vordruck 3e gehört zur geprüften Direktabrechnung und zur Patientenakte.') : '') +
     '<p>Ergänzen Sie die tatsächlich erbrachten Leistungen im Rechnungsentwurf.</p>' +
     boolField('confirmed','Behandlungsabschluss, Bewilligungsbescheid und Abrechnungsweg sind geprüft.'),
@@ -5859,13 +5968,22 @@ async function hkpInvoiceForm(id) {
     const values = serialize(form);
     const [payer,version] = values.approval.split(':');
     const saved = await api('/hkp/' + id + '/invoice','POST',{...values,payer,payerVersion:Number(version),version:plan.version,
-      confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed?.checked === true});
+      confirmed:form.elements.confirmed.checked,copyReviewed:form.elements.copyReviewed?.checked === true,
+      coverageTransitionConfirmed:form.elements.coverageTransitionConfirmed.checked});
     success('Rechnungsentwurf zu Zahnersatz angelegt.');
     go('record/' + saved.id);
   });
   const form = dialog.querySelector('form');
   form.elements.confirmed.required = true;
   if (direct) form.elements.copyReviewed.required = true;
+  const syncTransition = () => {
+    const changed = form.elements.approval.value.split(':')[0] !== start.payer.id;
+    setFormGroup(form.querySelector('[data-hkp-coverage-transition]'),changed);
+    form.elements.coverageTransitionReference.required = changed;
+    form.elements.coverageTransitionConfirmed.required = changed;
+  };
+  form.elements.approval.addEventListener('change',syncTransition);
+  syncTransition();
 }
 async function hkpRepairInvoiceForm(id) {
   const row = await api('/records/' + id);
@@ -10529,6 +10647,8 @@ async function runAction(action, target) {
     case 'hkp-form-evidence-action': await hkpSignedFormAction(a,b,c); break;
     case 'hkp-form-preview': await hkpPatientFormPreview(a); break;
     case 'hkp-invoice': await hkpInvoiceForm(a); break;
+    case 'hkp-treatment-start': await hkpTreatmentStartForm(a); break;
+    case 'hkp-treatment-start-revoke': await hkpTreatmentStartRevoke(a,b); break;
     case 'hkp-repair-invoice': await hkpRepairInvoiceForm(a); break;
     case 'hkp-partial-subsidy': await hkpPartialSubsidyForm(a); break;
     case 'hkp-partial-review': await hkpPartialReviewForm(a); break;

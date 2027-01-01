@@ -9,6 +9,7 @@ import { createApp } from '../server.mjs';
 import { pdfPython } from '../invoice-pdf.mjs';
 import { saveBackup } from '../backup.mjs';
 import { unzipSync } from 'fflate';
+import { registerHkpStart } from './hkp-start-fixture.mjs';
 
 const date = '2026-12-31';
 const input = {type:'HKP',date,title:'Fiktiver HKP',body:'Krone',standard:'Regelversorgung',care:'Regelversorgung',
@@ -53,6 +54,7 @@ test('continuation binds external settlement, exact historical basis, remaining 
   const event = {version:payer.version,action:'approve',date,note:'Fiktiv',channel:'Post',reference:'Bescheid',
     hkpConfirmed:true,noticeDate:date,subsidy:'239,03',document};
   const approval = await team('payers/' + payer.id + '/events',event);
+  await registerHkpStart(team,{plan:accepted,payer,approval,date});
   const note = await team('records/note',{patient:patient.id,date,title:'Abbruch',body:'Fiktiver Abbruch',
     treatmentPlan:{id:source.id,version:accepted.version}});
   const review = await team(path + '/partial-review',{version:accepted.version,confirmed:true,payer:payer.id,payerVersion:approval.version,

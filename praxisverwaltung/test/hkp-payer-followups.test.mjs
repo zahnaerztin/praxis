@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {saveBackup} from '../backup.mjs';
 import {createApp} from '../server.mjs';
 import {pdfPython} from '../invoice-pdf.mjs';
+import {registerHkpStart} from './hkp-start-fixture.mjs';
 
 test('HKP payer supplements preserve the original approval, distinguish subsidy from validity and govern invoicing',async t => {
   const issued = '2026-06-30';
@@ -58,6 +59,7 @@ test('HKP payer supplements preserve the original approval, distinguish subsidy 
   assert.equal(pdf.status,0,pdf.stderr.toString());
   const approval = await event(payer.version,'approve',{date:issued,noticeDate:issued,subsidy:'400',
     document:{title:'Fiktiver Originalbescheid',filename:'bescheid.pdf',content:pdf.stdout.toString('base64')}});
+  await registerHkpStart(call,{plan:accepted,payer,approval,date:issued});
   assert.equal((await call(payerPath)).options.includes('hkpExtension'),true);
   const overview = async () => (await call(planPath + '/payer-decisions')).items[0].decision;
   assert.equal((await overview()).validUntil,'2026-12-30');

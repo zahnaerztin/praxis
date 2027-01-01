@@ -3659,6 +3659,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     check(kind !== 'privatecharge','Erfassen Sie Privatleistungen im zugehörigen Behandlungseintrag.',409);
     check(kind !== 'payerdocument','Legen Sie Kostenträgernachweise im zugehörigen Vorgang ab.',409);
     check(kind !== 'hkpabort','Verwenden Sie den Abbruch-Prüfstand am Heil- und Kostenplan.',409);
+    check(kind !== 'hkpstart','Verwenden Sie den Beginnnachweis am Heil- und Kostenplan.',409);
     check(kind !== 'hkpremainder','Verwenden Sie den Resthonorar-Prüfstand am Folge-HKP.',409);
     check(kind !== 'hkpform','Erfassen Sie das unterschriebene Formular am Heil- und Kostenplan.',409);
     check(kind !== 'letter','Verwenden Sie die Praxisbriefe in der Patientenakte.',409);
@@ -3750,6 +3751,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(previous.kind !== 'privatecharge','Verwenden Sie den Berichtigungsablauf der Privatleistung.',409);
       check(previous.kind !== 'payerdocument','Der Kostenträgernachweis ist an seine Dokumentfassung gebunden.',409);
       check(previous.kind !== 'hkpabort','Verwenden Sie den Aufhebungsablauf am Heil- und Kostenplan.',409);
+      check(previous.kind !== 'hkpstart','Verwenden Sie den Aufhebungsablauf am Heil- und Kostenplan.',409);
       check(previous.kind !== 'hkpremainder','Verwenden Sie den Resthonorar-Prüfstand am Folge-HKP.',409);
       check(previous.kind !== 'hkpform','Verwenden Sie die Aktionen zum Formularnachweis am Heil- und Kostenplan.',409);
       check(previous.kind !== 'letter','Bearbeiten Sie das Dokument in den Praxisbriefen.',409);
@@ -5898,6 +5900,101 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const bytes = get('SELECT content FROM attachments WHERE record=?',evidence.id)?.content;
     check(bytes && sha(bytes) === event.document.digest,'Die Prüfsumme des Bewilligungsbescheids stimmt nicht.',503);
   }
+  function hkpTreatmentStarts(plan) {
+    return all(`SELECT * FROM current_records WHERE kind='hkpstart' AND patient=?
+      AND json_extract(data,'$.plan.id')=? ORDER BY created DESC,id DESC`,plan.patient,plan.id).map(parseRecord);
+  }
+  function verifyHkpTreatmentStart(plan,start,completed) {
+    check(start?.kind === 'hkpstart' && start.patient === plan.patient && start.data.status === 'Aktiv' &&
+      start.data.plan.id === plan.id && start.data.plan.version === plan.version,
+    'Für diese Planfassung fehlt ein aktueller Nachweis des prothetischen Behandlungsbeginns.',409);
+    const note = readRecord(start.data.treatment.id);
+    check(note?.kind === 'note' && note.patient === plan.patient && note.version === start.data.treatment.version &&
+      note.data.date === start.data.date && note.data.treatmentPlan?.id === plan.id && note.data.treatmentPlan.version === plan.version,
+    'Der Behandlungseintrag zum Beginn wurde geändert. Prüfen Sie den Beginnnachweis erneut.',409);
+    const payer = readRecord(start.data.payer.id);
+    const {decision,approvalEvent} = hkpBillingApproval(plan,start.data.payer.id,payer?.data.hkpDecisionVersion);
+    check((decision.approvalVersion || payer.data.hkpDecisionVersion) === start.data.payer.approvalVersion,
+      'Die ursprüngliche Bewilligung zum Behandlungsbeginn wurde geändert. Prüfen Sie den Beginnnachweis erneut.',409);
+    if (approvalEvent.document) verifyHkpApprovalEvidence(plan.patient,payer.id,approvalEvent);
+    else check(approvalEvent.reference,'Der Nachweis der ursprünglichen Bewilligung fehlt.',409);
+    const originalEnd = hkpApprovalEnd(approvalEvent.hkpDecision);
+    check(start.data.date <= hkpApprovalEnd(decision) &&
+      (start.data.date <= originalEnd || decision.extension?.date <= start.data.date) &&
+      (!decision.coverageEnd || start.data.date <= decision.coverageEnd.validUntil),
+    'Zum dokumentierten Behandlungsbeginn war die Bewilligung oder der Leistungsanspruch dieser Krankenkasse nicht mehr gültig.',409);
+    check(!completed || start.data.date <= completed,
+      'Der dokumentierte Behandlungsbeginn liegt nach dem Abschluss oder Abbruch.',409);
+    return start;
+  }
+  function hkpInvoiceStart(plan,payerId,completed,input) {
+    const start = hkpTreatmentStarts(plan).find(row => row.data.status === 'Aktiv' && row.data.plan.version === plan.version);
+    verifyHkpTreatmentStart(plan,start,completed);
+    const different = start.data.payer.id !== payerId;
+    if (different) check(input.coverageTransitionConfirmed === true,
+      'Bestätigen Sie den Kassenwechsel und die gesondert nachgewiesene Kostenübernahme der neuen Krankenkasse.');
+    const coverageTransition = different ? {reference:field(input.coverageTransitionReference,
+      'Nachweis des Kassenwechsels und der neuen Kostenübernahme',1200,true)} : null;
+    return {treatmentStart:{id:start.id,version:start.version},...(coverageTransition ? {coverageTransition} : {})};
+  }
+  route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/treatment-start$/, clinicalRoles, ({account,match}) => {
+    const plan = hkpInformationPlan(account,match[1]);
+    const history = hkpTreatmentStarts(plan);
+    const active = history.find(row => row.data.status === 'Aktiv' && row.data.plan.version === plan.version) || null;
+    let problem = null;
+    if (active) {
+      try { verifyHkpTreatmentStart(plan,active,null); }
+      catch (error) { if (!(error instanceof Problem)) throw error; problem = error.message; }
+    }
+    audit(account.id,'hkp.treatment-start.read',plan.id);
+    return {active,history,problem};
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/treatment-start$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    check(input.confirmed === true && input.approvalAvailableBeforeStart === true,
+      'Bestätigen Sie die erste prothetische Maßnahme und dass die Bewilligung vor dieser Maßnahme vorlag.');
+    return transaction(db,() => {
+      const plan = hkpInformationPlan(account,match[1]);
+      check(plan.version === input.version && plan.data.status === 'Angenommen' && !plan.data.hkp.approvalWaiver,
+        'Wählen Sie die aktuelle angenommene, genehmigungspflichtige Planfassung.',409);
+      check(!hkpTreatmentStarts(plan).some(row => row.data.status === 'Aktiv' && row.data.plan.version === plan.version),
+        'Für diese Planfassung besteht bereits ein aktiver Beginnnachweis.',409);
+      const payerId = field(input.payer,'Kostenträgervorgang bei Behandlungsbeginn',36,true);
+      const {decision,approvalEvent} = hkpBillingApproval(plan,payerId,input.payerVersion);
+      if (approvalEvent.document) verifyHkpApprovalEvidence(plan.patient,payerId,approvalEvent);
+      else check(approvalEvent.reference,'Erfassen Sie einen Nachweis der ursprünglichen Bewilligung.',409);
+      const note = recordAccess(account,field(input.note,'Behandlungseintrag',36,true));
+      check(note.kind === 'note' && note.patient === plan.patient && note.version === input.noteVersion &&
+        note.data.treatmentPlan?.id === plan.id && note.data.treatmentPlan.version === plan.version,
+      'Wählen Sie einen aktuellen Behandlungseintrag zur angenommenen Planfassung.',409);
+      const available = day(input.approvalAvailableOn,'Tag des tatsächlichen Bewilligungszugangs');
+      check(available >= approvalEvent.hkpDecision.noticeDate && available <= note.data.date && note.data.date <= localDay(),
+        'Der nachgewiesene Zugang muss ab Bescheiddatum und spätestens am Behandlungstag liegen.');
+      const data = {title:'Nachweis des prothetischen Behandlungsbeginns',date:note.data.date,status:'Aktiv',
+        plan:{id:plan.id,version:plan.version},payer:{id:payerId,version:input.payerVersion,
+          approvalVersion:decision.approvalVersion || input.payerVersion},treatment:{id:note.id,version:note.version},
+        approvalAvailableOn:available,availabilityReference:field(input.availabilityReference,'Nachweis des Bewilligungszugangs',1200,true),
+        measure:field(input.measure,'Erste prothetische Maßnahme',2000,true),confirmed:true,approvalAvailableBeforeStart:true};
+      verifyHkpTreatmentStart(plan,{kind:'hkpstart',patient:plan.patient,data},null);
+      const saved = saveRecord('hkpstart',plan.patient,data,account.id);
+      audit(account.id,'hkp.treatment-start.create',plan.id + ':' + saved.id);
+      return saved;
+    });
+  });
+  route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/treatment-start\/([0-9a-f-]+)\/revoke$/, clinicalRoles, async ({req,account,match}) => {
+    const input = await requestBody(req);
+    return transaction(db,() => {
+      const plan = hkpInformationPlan(account,match[1]);
+      const start = recordAccess(account,match[2]);
+      check(start.kind === 'hkpstart' && start.patient === plan.patient && start.data.plan.id === plan.id &&
+        start.data.status === 'Aktiv' && start.version === input.version,'Der Beginnnachweis wurde inzwischen geändert.',409);
+      check(!hkpCurrentInvoice(plan.id),'Verwerfen oder stornieren Sie zuerst die zugehörige Rechnung.',409);
+      const saved = saveRecord('hkpstart',plan.patient,{...start.data,status:'Aufgehoben',
+        revocation:{reason:field(input.reason,'Grund der Aufhebung',2000,true),date:localDay()}},account.id,start);
+      audit(account.id,'hkp.treatment-start.revoke',start.id);
+      return saved;
+    });
+  });
   function hkpFeeReviewRows(plan) {
     return all(`SELECT * FROM current_records WHERE kind='hkpremainder' AND patient=?
       AND json_extract(data,'$.followup.id')=? ORDER BY created DESC,id DESC`,plan.patient,plan.id).map(parseRecord);
@@ -6063,6 +6160,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       if (!source.partialReview) hkpBillingDates(source.completed,decision);
       else check(source.completed >= decision.noticeDate && source.completed <= localDay(),
         'Das Abbruchdatum liegt außerhalb des dokumentierten Zeitraums.',409);
+      const start = source.treatmentStart && readRecord(source.treatmentStart.id);
+      check(start && start.version === source.treatmentStart.version,
+        'Für diesen Rechnungsentwurf fehlt ein aktueller Beginnnachweis. Verwerfen Sie den Entwurf und legen Sie ihn nach der Prüfung erneut an.',409);
+      verifyHkpTreatmentStart(plan,start,source.completed);
+      check(start.data.payer.id === source.payer || source.coverageTransition?.reference,
+        'Der Nachweis zum Kassenwechsel und zur neuen Kostenübernahme fehlt.',409);
     }
     const clinicalItems = invoice.data.items.filter(item => !['Labor','Material','Auslage'].includes(item.type));
     check(!clinicalItems.some(item => item.type === 'GOZ' && item.code === '0030'),
@@ -6074,6 +6177,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     if (source.partialReview) {
       const {decision,approvalEvent} = hkpBillingApproval(plan,source.payer,source.payerVersion);
       verifyHkpApprovalEvidence(invoice.patient,source.payer,approvalEvent);
+      const start = readRecord(source.treatmentStart.id);
+      const prostheticPartials = clinicalItems.filter(item => item.completion === 'Teilleistung' &&
+        (item.type === 'BEMA' && /^(?:22|94A|94B)$/.test(item.code.toUpperCase()) ||
+         item.type === 'GOZ' && /^(?:2230|2240)$/.test(item.code)));
+      check(prostheticPartials.every(item => item.date >= start.data.date),
+        'Eine prothetische Teilleistung liegt vor dem dokumentierten Behandlungsbeginn. Prüfen Sie den Behandlungseintrag und die Leistungsdaten.',409);
       check(clinicalItems.every(item => item.date >= decision.noticeDate && item.date <= hkpApprovalEnd(decision)),
         'Prüfen Sie die Leistungsdaten und die Gültigkeit der Bewilligung; außerhalb des Zeitraums ist eine gesonderte Klärung erforderlich.',409);
       check(!decision.coverageEnd || clinicalItems.every(item => item.date <= decision.coverageEnd.validUntil),
@@ -6166,9 +6275,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const note = readRecord(review.data.treatment.id);
       check(note?.kind === 'note' && note.patient === plan.patient && note.version === review.data.treatment.version,
         'Der Behandlungseintrag wurde geändert. Prüfen Sie den Abbruch erneut.',409);
+      const start = hkpInvoiceStart(plan,review.data.payer.id,review.data.date,input);
       verifyInvoice3e(plan.patient,billing);
       const source = {plan:plan.id,planVersion:plan.version,payer:review.data.payer.id,payerVersion:review.data.payer.version,
-        partialReview:{id:review.id,version:review.version},...billing,completed:review.data.date,reference:review.data.reason,
+        partialReview:{id:review.id,version:review.version},...billing,...start,completed:review.data.date,reference:review.data.reason,
         noticeDate:decision.noticeDate,noticeReference:event.reference || '',
         hardshipEligible:decision.hardshipApproved === true && plan.data.hkp.care === 'Regelversorgung',
         funding:review.data.confirmedTotal,credit:0,gross:0};
@@ -6197,9 +6307,10 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(!hkpCurrentInvoice(plan.id),'Zu diesem HKP besteht bereits ein Rechnungsentwurf oder eine freigegebene Rechnung.',409);
       const {payer,decision,event,approvalEvent} = hkpBillingApproval(plan,payerId,input.payerVersion);
       hkpBillingDates(completed,decision);
+      const start = hkpInvoiceStart(plan,payer.id,completed,input);
       verifyInvoice3e(plan.patient,billing);
       const source = {plan:plan.id,planVersion:plan.version,payer:payer.id,payerVersion:input.payerVersion,
-        ...billing,completed,reference,noticeDate:decision.noticeDate,noticeReference:approvalEvent.reference || '',
+        ...billing,...start,completed,reference,noticeDate:decision.noticeDate,noticeReference:approvalEvent.reference || '',
         ...(decision.approvalVersion ? {payerSupplement:{
           date:event.action === 'hkpExtension' ? decision.extension.date :
             ['hkpCoverageEnd','hkpCoverageEndCorrection'].includes(event.action) ? decision.coverageEnd.date : decision.increase.date,

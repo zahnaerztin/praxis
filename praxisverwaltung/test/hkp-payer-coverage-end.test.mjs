@@ -10,6 +10,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {unzipSync} from 'fflate';
 import {createApp} from '../server.mjs';
 import {pdfPython} from '../invoice-pdf.mjs';
+import {registerHkpStart} from './hkp-start-fixture.mjs';
 
 async function approvedHkp(t) {
   const issued = '2026-06-30';
@@ -116,6 +117,7 @@ test('HKP coverage end is evidence based, chronological and reversible',async t 
 
 test('coverage end correction preserves subsequent events and validates evidence',async t => {
   const {issued,today,directory,database,call,patient,payer,payerPath,planPath,event,approval,pdf,accepted} = await approvedHkp(t);
+  await registerHkpStart(call,{plan:accepted,payer,approval,date:issued});
   const details = {date:today,noticeDate:'2027-01-02',validUntil:'2026-12-30'};
   await event(approval.version,'hkpCoverageEnd',{...details,hkpConfirmed:false},400);
   await event(approval.version,'hkpCoverageEnd',{...details,reference:''},400);

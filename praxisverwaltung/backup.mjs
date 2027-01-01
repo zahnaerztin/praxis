@@ -610,6 +610,60 @@ function summary(db) {
       pdf.kind IS NOT 'attachment' OR pdf.patient IS NOT r.patient OR v.record IS NULL OR bytes.record IS NULL)
     LIMIT 1`).get();
   assert(!invalidSignedHkpForm,'Ein unterschriebenes HKP-Formular verweist nicht auf seine gesicherten Plan- und PDF-Fassungen.');
+  const invalidHkpStart = db.prepare(`SELECT v.record FROM revisions v JOIN records r ON r.id=v.record
+    LEFT JOIN records p ON p.id=json_extract(v.data,'$.plan.id')
+    LEFT JOIN revisions pv ON pv.record=p.id AND pv.version=json_extract(v.data,'$.plan.version')
+    LEFT JOIN records k ON k.id=json_extract(v.data,'$.payer.id')
+    LEFT JOIN revisions kv ON kv.record=k.id AND kv.version=json_extract(v.data,'$.payer.version')
+    LEFT JOIN revisions approval ON approval.record=k.id AND approval.version=json_extract(v.data,'$.payer.approvalVersion')
+    LEFT JOIN records n ON n.id=json_extract(v.data,'$.treatment.id')
+    LEFT JOIN revisions nv ON nv.record=n.id AND nv.version=json_extract(v.data,'$.treatment.version')
+    WHERE r.kind='hkpstart' AND (
+      p.kind IS NOT 'plan' OR p.patient IS NOT r.patient OR json_extract(pv.data,'$.type') IS NOT 'HKP' OR
+      json_extract(pv.data,'$.status') IS NOT 'Angenommen' OR
+      k.kind IS NOT 'payer' OR k.patient IS NOT r.patient OR json_extract(kv.data,'$.plan') IS NOT p.id OR
+      json_extract(kv.data,'$.planBasis.version') IS NOT pv.version OR
+      json_extract(kv.data,'$.event.hkpDecision.status') IS NOT 'Genehmigt' OR
+      json_extract(kv.data,'$.event.hkpDecision.planVersion') IS NOT pv.version OR
+      coalesce(json_extract(kv.data,'$.event.hkpDecision.approvalVersion'),kv.version) IS NOT approval.version OR
+      json_extract(approval.data,'$.event.action') IS NOT 'approve' OR
+      json_extract(approval.data,'$.event.hkpDecision.planVersion') IS NOT pv.version OR
+      (coalesce(json_extract(approval.data,'$.event.reference'),'')='' AND json_extract(approval.data,'$.event.document.id') IS NULL) OR
+      n.kind IS NOT 'note' OR n.patient IS NOT r.patient OR nv.record IS NULL OR
+      json_extract(nv.data,'$.treatmentPlan.id') IS NOT p.id OR json_extract(nv.data,'$.treatmentPlan.version') IS NOT pv.version OR
+      json_extract(v.data,'$.date') IS NOT json_extract(nv.data,'$.date') OR
+      coalesce(json_extract(v.data,'$.approvalAvailableOn'),'') < json_extract(approval.data,'$.event.hkpDecision.noticeDate') OR
+      coalesce(json_extract(v.data,'$.approvalAvailableOn'),'') > json_extract(v.data,'$.date') OR
+      coalesce(json_extract(v.data,'$.availabilityReference'),'')='' OR coalesce(json_extract(v.data,'$.measure'),'')='' OR
+      json_extract(v.data,'$.approvalAvailableBeforeStart') IS NOT 1 OR json_extract(v.data,'$.confirmed') IS NOT 1 OR
+      coalesce(json_extract(v.data,'$.status'),'') NOT IN ('Aktiv','Aufgehoben') OR
+      (json_extract(v.data,'$.status')='Aufgehoben' AND
+        (coalesce(json_extract(v.data,'$.revocation.reason'),'')='' OR coalesce(json_extract(v.data,'$.revocation.date'),'') < json_extract(v.data,'$.date'))))
+    LIMIT 1`).get();
+  assert(!invalidHkpStart,'Ein HKP-Behandlungsbeginn hat widersprüchliche Behandlungs- oder Bewilligungsbezüge.');
+  const duplicateHkpStart = db.prepare(`SELECT json_extract(data,'$.plan.id') AS plan FROM current_records
+    WHERE kind='hkpstart' AND json_extract(data,'$.status')='Aktiv'
+    GROUP BY plan,json_extract(data,'$.plan.version') HAVING count(*)>1 LIMIT 1`).get();
+  assert(!duplicateHkpStart,'Eine HKP-Fassung hat mehrere aktive Nachweise des Behandlungsbeginns.');
+  const invalidHkpStartHistory = db.prepare(`SELECT v.record FROM revisions v JOIN records r ON r.id=v.record
+    LEFT JOIN revisions prior ON prior.record=v.record AND prior.version=v.version-1
+    WHERE r.kind='hkpstart' AND (
+      (v.version=1 AND (json_extract(v.data,'$.status') IS NOT 'Aktiv' OR json_extract(v.data,'$.revocation') IS NOT NULL)) OR
+      (v.version>1 AND (v.version<>2 OR prior.record IS NULL OR json_extract(prior.data,'$.status') IS NOT 'Aktiv' OR
+        json_extract(v.data,'$.status') IS NOT 'Aufgehoben' OR
+        json_remove(v.data,'$.status','$.revocation') IS NOT json_remove(prior.data,'$.status','$.revocation')))) LIMIT 1`).get();
+  assert(!invalidHkpStartHistory,'Die Aufhebung eines HKP-Behandlungsbeginns verändert dessen historische Nachweisangaben.');
+  const invalidHkpInvoiceStart = db.prepare(`SELECT v.record FROM revisions v JOIN records r ON r.id=v.record
+    LEFT JOIN records s ON s.id=json_extract(v.data,'$.hkpBilling.treatmentStart.id')
+    LEFT JOIN revisions sv ON sv.record=s.id AND sv.version=json_extract(v.data,'$.hkpBilling.treatmentStart.version')
+    WHERE r.kind='invoice' AND json_extract(v.data,'$.hkpBilling.treatmentStart') IS NOT NULL AND (
+      s.kind IS NOT 'hkpstart' OR s.patient IS NOT r.patient OR sv.record IS NULL OR
+      json_extract(sv.data,'$.status') IS NOT 'Aktiv' OR
+      json_extract(sv.data,'$.plan.id') IS NOT json_extract(v.data,'$.hkpBilling.plan') OR
+      json_extract(sv.data,'$.date') > json_extract(v.data,'$.hkpBilling.completed') OR
+      (json_extract(sv.data,'$.payer.id') IS NOT json_extract(v.data,'$.hkpBilling.payer') AND
+        coalesce(json_extract(v.data,'$.hkpBilling.coverageTransition.reference'),'')='')) LIMIT 1`).get();
+  assert(!invalidHkpInvoiceStart,'Eine HKP-Rechnung hat einen widersprüchlichen Bezug zum dokumentierten Behandlungsbeginn.');
   const signedForms = db.prepare(`WITH originals AS (
     SELECT DISTINCT json_extract(v.data,'$.signedFile.id') AS file,json_extract(v.data,'$.signedFile.digest') AS digest
     FROM revisions v JOIN records r ON r.id=v.record WHERE r.kind='hkpform'

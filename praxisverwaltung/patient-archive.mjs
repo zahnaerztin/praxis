@@ -18,6 +18,7 @@ const kinds = {
   radiograph:'Röntgenaufnahme',diagnosis:'Diagnose',privatecharge:'Privatleistung',hkpabort:'Prüfstand zum Behandlungsabbruch',
   hkpremainder:'Prüfung der Resthonorare zum Folge-HKP',
   hkpform:'Unterschriebene HKP-Patienteninformation',
+  hkpstart:'Nachweis des HKP-Behandlungsbeginns',
 };
 const labels = {
   first:'Vorname',last:'Nachname',birth:'Geburtsdatum',insurance:'Versicherungsart',payer:'Kostenträger',
@@ -58,6 +59,9 @@ const labels = {
   insurer:'Zuständiger Kostenträger',responsible:'Verantwortlich',payerRecord:'Kostenträgervorgang',
   payerVersion:'Zugehörige Vorgangsfassung',recordedVersion:'Fassung des Verlaufseintrags',planBasis:'Bezugsfassung des Plans',
   hkpDecision:'Kassenentscheidung zum Zahnersatz',hkpDecisionVersion:'Fassung des aktuell zugeordneten Bescheids',
+  treatmentStart:'Nachweis des Behandlungsbeginns',approvalAvailableOn:'Genehmigung in der Praxis verfügbar am',
+  measure:'Dokumentierte Maßnahme beim Behandlungsbeginn',coverageTransition:'Hinweis zum Kostenträgerwechsel',
+  availabilityReference:'Nachweis des Genehmigungszugangs',approvalAvailableBeforeStart:'Genehmigung lag vor Behandlungsbeginn vor',
   approvalVersion:'Fassung der ursprünglichen Bewilligung',previousDecisionVersion:'Fassung der vorherigen Entscheidung',
   extension:'Bewilligte Fristverlängerung',requestedOn:'Verlängerungsantrag übermittelt am',previousEnd:'Bisheriges Fristende',
   increase:'Erhöhter Festzuschuss',previousSubsidy:'Bisheriger Festzuschuss in Cent',

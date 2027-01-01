@@ -4,6 +4,7 @@ import {createServer} from 'node:net';
 import {spawnSync} from 'node:child_process';
 import {createApp} from '../server.mjs';
 import {pdfPython} from '../invoice-pdf.mjs';
+import {registerHkpStart} from './hkp-start-fixture.mjs';
 
 const today = '2026-12-31', approved = '2026-12-01', end = '2026-12-15';
 const planInput = {type:'HKP',date:approved,title:'Fiktiver HKP',body:'Krone',standard:'Regelversorgung',care:'Regelversorgung',
@@ -44,9 +45,10 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     const event = (version,action,extra={}) => team('payers/' + payer.id + '/events',{version,action,date:today,note:'Fiktiv',
       channel:'Post',reference:'Fiktive Rückmeldung',hkpConfirmed:true,...extra});
     const approval = await event(payer.version,'approve',{noticeDate:approved,subsidy:'239,03',document});
+    await registerHkpStart(team,{plan:accepted,payer,approval,date:approved});
     const stop = version => event(version,'hkpCoverageEnd',{noticeDate:today,validUntil:end});
-    const invoice = (payerId,version,completed=end,status=200) => team(path + '/invoice',{
-      version:accepted.version,payer:payerId,payerVersion:version,completed,reference:'Eingliederung',confirmed:true},status);
+    const invoice = (payerId,version,completed=end,status=200,transition={}) => team(path + '/invoice',{
+      version:accepted.version,payer:payerId,payerVersion:version,completed,reference:'Eingliederung',confirmed:true,...transition},status);
     return {path,plan,accepted,payer,approval,stop,invoice};
   }
   const full = await setup();
@@ -84,7 +86,10 @@ test('coverage end binds new and existing full and partial invoice drafts, retai
     category:'Zahnersatz und HKP',plan:next.plan.id,insurer:'Fiktive neue Krankenkasse'});
   const newApproval = await team('payers/' + newPayer.id + '/events',{version:newPayer.version,action:'approve',date:today,
     note:'Kostenübernahme',channel:'Post',reference:'Neue Kasse',hkpConfirmed:true,noticeDate:today,subsidy:'239,03'});
-  const newDraft = await next.invoice(newPayer.id,newApproval.version,today);
+  await next.invoice(newPayer.id,newApproval.version,today,400);
+  const newDraft = await next.invoice(newPayer.id,newApproval.version,today,200,{
+    coverageTransitionConfirmed:true,coverageTransitionReference:'Fiktiver Anspruchsnachweis und bestätigte Kostenübernahme',
+  });
   let newInvoice = await team('records/' + newDraft.id);
   assert.equal(newInvoice.data.hkpBilling.payer,newPayer.id);
   newInvoice = await team('records/' + newDraft.id,{...newInvoice.data,version:newInvoice.version,

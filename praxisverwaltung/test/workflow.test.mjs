@@ -14,6 +14,7 @@ import { Secret,TOTP } from 'otpauth';
 import { unzipSync } from 'fflate';
 import { createApp } from '../server.mjs';
 import { pdfPython } from '../invoice-pdf.mjs';
+import { registerHkpStart } from './hkp-start-fixture.mjs';
 import { epcPayload,paymentQrSvg,sepaPayment } from '../sepa-payment.mjs';
 import { openDatabase } from '../db.mjs';
 import { inspectDatabase,prepareRecoveryCopy,publishRecoveryCopy,restoreEncryptedBackup,saveBackup,saveDailyBackup,verifyEncryptedBackup } from '../backup.mjs';
@@ -1092,6 +1093,7 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
   const payerEvent = {version:payer.version,action:'approve',date,note:'Bewilligung',channel:'Post',reference:'Bescheid',
     hkpConfirmed:true,noticeDate:date,subsidy:'750',document:attached};
   const approval = await team('payers/' + payer.id + '/events',payerEvent);
+  await registerHkpStart(team,{plan:accepted,payer,approval,date});
   const note = await team('records/note',{patient:own.id,title:'Abbruch',date,body:'Fiktiver Behandlungsabbruch und Stand',
     treatmentPlan:{id:plan.id,version:accepted.version}});
   const reviewPath = path + '/partial-review';
@@ -1174,6 +1176,7 @@ test('HKP discussion documents pin the agreed plan, freeze costs and remove outd
     category:'Zahnersatz und HKP',plan:directPlan.id});
   const directApproval = await team('payers/' + directPayer.id + '/events',{...payerEvent,version:directPayer.version,
     date:early,noticeDate:early,validUntil:'2026-07-01'});
+  await registerHkpStart(team,{plan:directAccepted,payer:directPayer,approval:directApproval,date:early});
   const directNote = await team('records/note',{patient:own.id,title:'Abbruch Direktfall',date,body:'Fiktiver Behandlungsabbruch',
     treatmentPlan:{id:directPlan.id,version:directAccepted.version}});
   const directReview = await team(directPath + '/partial-review',{...reviewInput,version:directAccepted.version,
@@ -1305,7 +1308,9 @@ test('HKP invoices use actual costs and the verified decision for both payment p
     const event = (version,action,extra={}) => team('payers/' + payer.id + '/events',{version,action,date,
       note:'Fiktiv',channel:'KIM extern',reference:'Fiktiver Bescheid',hkpConfirmed:true,noticeDate:date,subsidy:'400',...extra});
     const approved = await event(payer.version,decisionAction,{conditions:'Fiktiver Umfang',...decisionFields});
-    return {path,event,input:{version:accepted.version,payer:payer.id,payerVersion:approved.version,
+    const start = decisionAction === 'approve' ?
+      await registerHkpStart(team,{plan:accepted,payer,approval:approved,date:decisionFields.noticeDate || date}) : null;
+    return {path,event,start,input:{version:accepted.version,payer:payer.id,payerVersion:approved.version,
       completed:date,reference:'Fiktive Eingliederung',confirmed:true}};
   };
   const goz = {...invoice.items[0],code:'2200',tooth:'16'};
@@ -1396,8 +1401,17 @@ test('HKP invoices use actual costs and the verified decision for both payment p
   await action(stale,'Freigeben',409);
   await action(stale,'Verwerfen',200,'Bescheid wurde berichtigt');
   const newDecision = await direct.event(correction.version,'approve');
-  const replacement = await create(direct,{payerVersion:newDecision.version,copy:copy.id,copyReviewed:true});
+  const updatedBasis = {payerVersion:newDecision.version,copy:copy.id,copyReviewed:true};
+  await create(direct,updatedBasis,409);
+  const startPath = direct.path + '/treatment-start';
+  const oldStart = direct.start.data;
+  await team(startPath + '/' + direct.start.id + '/revoke',{version:direct.start.version,reason:'Bewilligung neu geprüft'});
+  const verifiedStart = await team(startPath,{version:direct.input.version,payer:direct.input.payer,payerVersion:newDecision.version,
+    note:oldStart.treatment.id,noteVersion:oldStart.treatment.version,measure:oldStart.measure,confirmed:true,
+    approvalAvailableBeforeStart:true,approvalAvailableOn:oldStart.approvalAvailableOn,availabilityReference:oldStart.availabilityReference});
+  const replacement = await create(direct,updatedBasis);
   const directDraft = await actual(await team('records/' + replacement.id),[goz]);
+  assert.deepEqual(directDraft.data.hkpBilling.treatmentStart,{id:verifiedStart.id,version:verifiedStart.version});
   assert.equal(directDraft.data.hkpBilling.funding,40000);
   assert.equal(directDraft.data.amount,directDraft.data.hkpBilling.gross);
   const directIssued = await action(directDraft,'Freigeben');

@@ -597,7 +597,9 @@ function swsParMillimeters(value) {
 function swsParValue(item) {
   return Object.hasOwn(item,'meaning') ? item.meaning || '–' : swsParMillimeters(item.value);
 }
-function swsHistoryParEvent(event) {
+function swsHistoryParEvent(event,archive) {
+  const ebzFileTypes = ['','Erstantrag oder Erstanzeige','Änderungsantrag oder Änderungsanzeige','Mitteilung','Antwort','Fehlernachricht'];
+  const ebzDispatchStates = ['','Postalisch versendet','Versendet, Zustellbestätigung steht aus','Zustellbestätigung erhalten'];
   const examLabels = ['','Erstbefund (P4)','Befundevaluation (BEVa)','Befundevaluation (BEVb)',
     '1. UPT d','2. UPT d','3. UPT d','4. UPT d','UPT g','Kontrollbefund'];
   const planLabels = ['Planidentifikation','Aufnahme- oder Anlagedatum','Planstatus (Code)','Währung (Code)',
@@ -619,16 +621,29 @@ function swsHistoryParEvent(event) {
       '<p data-history-par-chart-detail>Wählen Sie einen markierten Zahn, um seinen Originalwert zu sehen.</p>' : '') +
       table(['Zahn','Originalwert','Messwert / Bedeutung'],values.map(item => [esc(item.tooth),esc(item.value),esc(swsParValue(item))]),
         'In dieser Messreihe sind keine Einzelwerte angegeben.','Messwerte dieser Originalzeile') : '';
+    const reference = record.ebzReference;
+    const evidence = record.recordType === 'P100' && (reference || record.ebzFile) ?
+      detailList([
+        ...(reference ? [['Erwarteter Dateiname',reference.name],['Auftragsnummer im Altsystem',reference.orderNumber],
+          ['Dateityp im Altsystem',ebzFileTypes[Number(reference.fileType)]],
+          ['Versandstatus im Altsystem',ebzDispatchStates[Number(reference.dispatchStatus)]]] : []),
+        ...(record.ebzFile ? [['EBZ-Kennzeichnung',record.ebzFile.mode === 'test' ? 'Testdaten' : 'Produktivdaten'],
+          ['SHA-256',record.ebzFile.digest],['Dateigröße',record.ebzFile.size + ' Bytes'],['Übernommen',record.ebzFile.uploaded]] : []),
+      ]) + (record.ebzFile && archive ? '<div class="actions"><a class="btn" href="/api/patients/' + esc(encodeURIComponent(archive.patient)) +
+        '/sws-history/' + esc(encodeURIComponent(archive.batch)) + '/ebz/' + esc(record.line) + '">XML-Datei herunterladen</a></div>' : '') +
+      (reference && archive?.editable && !record.ebzFile ? '<form data-history-ebz-form data-line="' + esc(record.line) + '">' +
+        '<label>Originale EBZ-XML-Datei <input type="file" name="file" accept=".xml,application/xml,text/xml" required></label> ' +
+        '<button class="btn" type="submit">Datei prüfen</button><div data-history-ebz-preview aria-live="polite"></div></form>' : '') : '';
     return '<details class="qm-review" data-history-entry="' + esc(record.line) + '" data-history-par-record><summary>' +
       esc(record.recordType + (measurement?.label ? ' · ' + measurement.label : '') + ' · Zeile ' + record.line) + '</summary>' +
-      measurementDetails + originalFields(record.fields) + '</details>';
+      measurementDetails + evidence + originalFields(record.fields) + '</details>';
   }).join('');
   return '<details class="qm-review" data-history-entry="' + esc(event.line) + '" data-history-par><summary>' +
     esc(displayDate(event.date) + ' · Archivierter PAR-Plan · ' + event.planReference + ' · Zeile ' + event.line) + '</summary>' +
     detailList([['Planidentifikation im Altsystem',event.planReference],['Plandatum',displayDate(event.date)]]) +
     '<details><summary>Originalfelder des Plans</summary>' + originalFields(event.planFields,planLabels) + '</details>' + records + '</details>';
 }
-function swsHistoryEvents(events) {
+function swsHistoryEvents(events,archive) {
   if (!events?.length) return empty('Keine Einträge vorhanden.');
   const value = item => Array.isArray(item) ? item.join(', ') : item;
   const billingModes = {a:'Abgerechnet',e:'Erbracht',k:'Kassenabgerechnet',o:'Ohne Berechnung'};
@@ -645,7 +660,7 @@ function swsHistoryEvents(events) {
   const quantityTypes = {'1':'Wegegeld','2':'Personen','3':'Kilometer','4':'Multiplikator-Wurzelbehandlung',
     '5':'Teilabrechnung','6':'Angefangene halbe Stunde','7':'Uhrzeit (hhmm)','8':'Betrag in Cent'};
   return events.map(event => {
-    if (event.recordType === 'P001') return swsHistoryParEvent(event);
+    if (event.recordType === 'P001') return swsHistoryParEvent(event,archive);
     if (event.recordType === 'L006') return swsHistoryPsiEvent(event);
     if (event.recordType === 'L002') {
       const findings = Array.isArray(event.findings) ? event.findings : [];
@@ -706,6 +721,7 @@ function setupSwsHistory(screen) {
   const serviceResult = screen.querySelector('[data-history-service-result]');
   const error = screen.querySelector('[data-history-error]');
   let preview = null, batch = null, busy = false;
+  let ebzPreview = null;
   let serviceFilters = {code:'',plan:'',invoice:''};
   const showError = message => { error.textContent = message; error.hidden = !message; };
   const setBusy = value => {
@@ -730,12 +746,14 @@ function setupSwsHistory(screen) {
         '<div class="actions"><button class="btn primary" type="submit">Gesamten Verlauf übernehmen</button></div></form>' : '');
   }
   async function loadBatch(id,page,line) {
+    ebzPreview = null;
     const query = new URLSearchParams(line ? {line} : {page:String(page)});
     const data = await api(path + '/' + encodeURIComponent(id) + '?' + query);
     if (!screen.isConnected) return;
     batch = id;
     batchResult.innerHTML = '<h3>Übernommener Verlauf</h3><p>Übernommen am ' + esc(displayDate(data.recorded)) + '.</p>' +
-      (data.hasClosingCounts ? '' : '<p>Im Export fehlte die Abschlusszählung.</p>') + '<p>' + esc(swsHistoryCounts(data)) + '</p>' + swsHistoryPages(data,'batch') + swsHistoryEvents(data.events);
+      (data.hasClosingCounts ? '' : '<p>Im Export fehlte die Abschlusszählung.</p>') + '<p>' + esc(swsHistoryCounts(data)) + '</p>' + swsHistoryPages(data,'batch') +
+      swsHistoryEvents(data.events,{patient:screen.dataset.patient,batch:id,editable:admin() && !state.recovery});
     if (line && /^\d+$/.test(line)) {
       const selected = batchResult.querySelector('[data-history-entry="' + line + '"]');
       if (selected) {
@@ -830,7 +848,27 @@ function setupSwsHistory(screen) {
       });
     });
   }
+  function clearEbzPreview() {
+    ebzPreview = null;
+    screen.querySelectorAll('[data-history-ebz-preview]').forEach(target => target.replaceChildren());
+  }
+  screen.addEventListener('change',event => {
+    if (event.target.closest('[data-history-ebz-form]')) clearEbzPreview();
+  });
   screen.addEventListener('click',event => {
+    const ebzConfirm = event.target.closest('[data-history-ebz-confirm]');
+    if (ebzConfirm) {
+      if (!ebzPreview || ebzPreview.form !== ebzConfirm.closest('[data-history-ebz-form]')) return;
+      const {file,line,digest,batch:batchId} = ebzPreview;
+      return run(async () => {
+        const query = new URLSearchParams({name:file.name,digest});
+        await api(path + '/' + encodeURIComponent(batchId) + '/ebz/' + encodeURIComponent(line) + '?' + query,'POST',file);
+        if (screen.isConnected) {
+          success('Die historische EBZ-XML-Datei wurde übernommen.');
+          await loadBatch(batchId,1,line);
+        }
+      });
+    }
     const parPage = event.target.closest('[data-history-par-page]');
     if (parPage) return run(() => loadPar(Number(parPage.dataset.historyParPage)));
     const servicePage = event.target.closest('[data-history-service-page]');
@@ -851,6 +889,28 @@ function setupSwsHistory(screen) {
     });
   });
   screen.addEventListener('submit',event => {
+    if (event.target.matches('[data-history-ebz-form]')) {
+      event.preventDefault(); event.stopPropagation();
+      if (busy) return;
+      const form = event.target;
+      const file = form.elements.file.files[0];
+      clearEbzPreview();
+      if (!file || !/\.xml$/i.test(file.name)) return showError('Wählen Sie die originale EBZ-XML-Datei aus.');
+      if (file.size > 256 * 1024) return showError('Die XML-Datei darf höchstens 256 KiB groß sein.');
+      const line = form.dataset.line;
+      const batchId = batch;
+      return run(async () => {
+        const query = new URLSearchParams({name:file.name});
+        const data = await api(path + '/' + encodeURIComponent(batchId) + '/ebz/' + encodeURIComponent(line) + '/preview?' + query,'POST',file);
+        if (!screen.isConnected || !form.isConnected) return;
+        ebzPreview = {file,line,digest:data.digest,batch:batchId,form};
+        form.querySelector('[data-history-ebz-preview]').innerHTML = '<p>Prüfen Sie die Zuordnung der historischen Datei.</p>' +
+          detailList([['Dateiname',data.name],['Auftragsnummer',data.orderNumber],['Nachrichtentyp',data.type],
+            ['EBZ-Kennzeichnung',data.mode === 'test' ? 'Testdaten' : 'Produktivdaten'],
+            ['Dateigröße',data.size + ' Bytes'],['SHA-256',data.digest]]) +
+          '<button class="btn primary" type="button" data-history-ebz-confirm>Originaldatei übernehmen</button>';
+      });
+    }
     if (!event.target.matches('[data-history-confirm]')) return;
     event.preventDefault(); event.stopPropagation();
     if (!preview || !event.target.elements.confirmed.checked) return;

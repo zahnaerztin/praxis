@@ -186,6 +186,17 @@ export function openDatabase(path) {
       BEGIN SELECT RAISE(ABORT,'SWS history import is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS sws_history_item_no_delete BEFORE DELETE ON sws_history_items
       BEGIN SELECT RAISE(ABORT,'SWS history import is append-only'); END;
+    CREATE TABLE IF NOT EXISTS sws_par_ebz_files (
+      batch TEXT NOT NULL REFERENCES records(id), line INTEGER NOT NULL CHECK(line > 0),
+      order_number TEXT NOT NULL, type TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('test','production')),
+      filename TEXT NOT NULL, xml BLOB NOT NULL CHECK(length(xml) BETWEEN 1 AND 262144), digest TEXT NOT NULL,
+      uploaded TEXT NOT NULL, author TEXT NOT NULL REFERENCES accounts(id), PRIMARY KEY(batch,line)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS sws_par_ebz_order ON sws_par_ebz_files(order_number);
+    CREATE TRIGGER IF NOT EXISTS sws_par_ebz_no_update BEFORE UPDATE ON sws_par_ebz_files
+      BEGIN SELECT RAISE(ABORT,'SWS EBZ evidence is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS sws_par_ebz_no_delete BEFORE DELETE ON sws_par_ebz_files
+      BEGIN SELECT RAISE(ABORT,'SWS EBZ evidence is append-only'); END;
     CREATE TABLE IF NOT EXISTS attachments (
       record TEXT PRIMARY KEY REFERENCES records(id), content BLOB NOT NULL
     ) STRICT;

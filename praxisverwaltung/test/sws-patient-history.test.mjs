@@ -8,10 +8,11 @@ import {test} from 'node:test';
 import {unzipSync} from 'fflate';
 import {saveBackup} from '../backup.mjs';
 import {createApp} from '../server.mjs';
+import {buildEbzTestPar} from '../ebz.mjs';
 
 // Ausschließlich künstliche Patientendaten und Leistungssätze.
 const header = ['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
-  'X005 987654321^Testpraxis','X015 n^1^1000'];
+  'X005 030000001^Testpraxis','X015 n^1^1000'];
 const bytes = lines => Buffer.from([...header,...lines,
   'X006 ' + [0,0,0,0,1,0,lines.filter(line => line.startsWith('L001 ')).length,
     lines.filter(line => line.startsWith('L002 ')).length,0,0,0,0,
@@ -58,7 +59,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   await request('accounts',{cookie:admin,body:{name:'Fiktiver Empfang',login:'sws-office',role:'office',password:'Test-Office-Only-123'}});
   const clinical = await login('sws-clinical','Test-Clinical-Only-123');
   const office = await login('sws-office','Test-Office-Only-123');
-  await request('migration/sws-settings',{cookie:admin,method:'PUT',body:{billingNumber:'987654321',sourceLabel:'Fiktives SWS-System'}});
+  await request('migration/sws-settings',{cookie:admin,method:'PUT',body:{billingNumber:'030000001',sourceLabel:'Fiktives SWS-System'}});
   const importedPreview = (await request('migration/sws-patients/preview?name=SWS-KART.001',
     {cookie:admin,body:patientFile,binary:true})).result;
   const imported = (await request('migration/sws-patients',{cookie:admin,body:{draft:importedPreview.draft,
@@ -387,6 +388,31 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const storedGroup = groupedArchive.entries.find(entry => entry.id === groupedBatch.id).versions[0].data.events[0];
   assert.deepEqual(storedGroup.supplements.map(item => Buffer.from(item.raw,'base64').toString('latin1')),supplementLines);
   assert.ok(storedGroup.supplements.every(item => /^[a-f0-9]{64}$/.test(item.rawDigest)));
+  const ebzApplication = buildEbzTestPar({
+    patient:{details:{insurance:'Gesetzlich',payer:'Musterkasse',member:'X000000001',first:'Adele',last:'Mustermann',birth:'1980-05-02'}},
+    practice:{street:'Musterweg 1',email:''},
+    input:{synthetic:true,patientAgreement:true,payerId:'100000001',billingNumber:'030000001',dentistNumber:'000000191',
+      dentistName:'Dr. Beispiel',practicePostal:'10115',practiceCity:'Berlin',practicePhone:'030 000000',patientStreet:'Musterweg',
+      patientHouse:'2',patientPostal:'10115',patientCity:'Berlin',country:'D',insuredType:'1',personGroup:'00',
+      submissionDate:'2027-01-02',issueDate:'2027-01-02',parodontitis:true,evidence:'bone',severity:'3',boneIndex:'2',
+      systemic:'0',other:'0',ait:[{tooth:'16',code:'AITb'}]},
+    status:{kind:'parstatus',data:{type:'Erstbefund',date:'2027-01-01',diagnosis:'Fiktive Parodontitis',extent:'Generalisiert',
+      tobacco:'Kein Konsum',diabetes:'Nein',toothLoss:0,stage:'III',grade:'B',
+      teeth:[1,2,3,4].flatMap(q => Array.from({length:8},(_,index) => {
+        const tooth = String(q * 10 + index + 1);
+        return tooth === '16' ? {tooth,status:'Zahn',sites:{MV:{depth:4,bleeding:true},DV:{depth:3,bleeding:false}}} :
+          {tooth,status:'Fehlt'};
+      }))}},
+  });
+  const ebzReplyName = 'Antwort.xml';
+  const productionName = ebzApplication.filename.replace('TEBZ0','EEBZ0');
+  const productionReplyName = 'Antwort-echt.xml';
+  const ebzReply = '<Nutzdaten xmlns="http://www.gkv-datenaustausch.de/xml-schema/EEBZ0-DAT/2.0"' +
+    ' xmlns:r="http://www.gkv-datenaustausch.de/XMLSchema/EEBZ0-ANW/2.0" ik_krankenkasse="100000001"' +
+    ' erstellungsdatum="20270103" erstellungszeit="10:00:00" verfahrenskennzeichen="TEBZ0" logische_version="3.0.0" nachrichtentyp="ANW">' +
+    '<Antwort><r:Verarbeitungskennzeichen>10</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>' + ebzApplication.orderNumber +
+    '</r:Antragsnummer_Mitteilungsnummer><r:Antwortkennzeichen>1</r:Antwortkennzeichen>' +
+    '<r:Datum_der_Entscheidung>20270103</r:Datum_der_Entscheidung></Antwort></Nutzdaten>';
   const measurementValues = ['0000','0125','    ','0450',...Array(27).fill('    '),'0600'].join('');
   const parChildren = [
     `P013 ${measurementValues}^03012020^1^1`,
@@ -404,6 +430,10 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     `P012 jn${' '.repeat(29)}j^03012020^1`,
     `P011 0${' '.repeat(31)}^03012020^1`,
     `P012 x${' '.repeat(31)}^03012020^1`,
+    `P100 ${ebzApplication.orderNumber}^${ebzApplication.filename}^1`,
+    `P100 ${ebzApplication.orderNumber}^${ebzReplyName}^4`,
+    `P100 ${ebzApplication.orderNumber}^${productionName}^1`,
+    `P100 ${ebzApplication.orderNumber}^${productionReplyName}^4`,
   ];
   const parHeader = 'P001 PLAN-PAR^02012020^1^2^5';
   const parFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
@@ -416,7 +446,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(parEvent.date,'2020-01-02');
   assert.equal(parEvent.planReference,'PLAN-PAR');
   assert.deepEqual(parEvent.parRecords.map(item => item.recordType),['P013','P013','P014','P014','P015','P016','P017','P015','P013','P044',
-    'P010','P011','P012','P011','P012']);
+    'P010','P011','P012','P011','P012','P100','P100','P100','P100']);
   assert.deepEqual(parEvent.parRecords.map(item => item.line),parChildren.map((_,index) => parEvent.line + index + 1));
   const sites = ['Mesial-vestibulär','Mesial-lingual','Distal-vestibulär','Distal-lingual','Vestibulär','Lingual',''];
   for (const [index,item] of parEvent.parRecords.slice(0,7).entries()) {
@@ -453,6 +483,81 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const parBatch = (await request(base,{cookie:admin,body:{draft:parPreview.id,token:parPreview.token,confirmed:true}})).result;
   assert.equal(parBatch.created,1);
   assert.deepEqual((await request(`${base}/${parBatch.id}`,{cookie:clinical})).result.events,[parEvent]);
+  const outgoingLine = parEvent.parRecords[15].line;
+  const replyLine = parEvent.parRecords[16].line;
+  const productionLine = parEvent.parRecords[17].line;
+  const productionReplyLine = parEvent.parRecords[18].line;
+  assert.deepEqual(parEvent.parRecords[15].ebzReference,{orderNumber:ebzApplication.orderNumber,
+    name:ebzApplication.filename,fileType:'1',dispatchStatus:''});
+  assert.deepEqual(parEvent.parRecords[16].ebzReference,{orderNumber:ebzApplication.orderNumber,
+    name:ebzReplyName,fileType:'4',dispatchStatus:''});
+  const outgoingPath = `${base}/${parBatch.id}/ebz/${outgoingLine}`;
+  const replyPath = `${base}/${parBatch.id}/ebz/${replyLine}`;
+  const xmlBytes = Buffer.from(ebzApplication.xml,'utf8');
+  const replyBytes = Buffer.from(ebzReply,'utf8');
+  const xmlName = encodeURIComponent(ebzApplication.filename);
+  const replyName = encodeURIComponent(ebzReplyName);
+  await request(`${replyPath}/preview?name=${replyName}`,{cookie:admin,body:replyBytes,binary:true,status:409});
+  await request(`${outgoingPath}/preview?name=falsch.xml`,{cookie:admin,body:xmlBytes,binary:true,status:409});
+  await request(`${base}/${parBatch.id}/ebz/99999/preview?name=${xmlName}`,{cookie:admin,body:xmlBytes,binary:true,status:404});
+  await request(`patients/${otherPatient}/sws-history/${parBatch.id}/ebz/${outgoingLine}/preview?name=${xmlName}`,
+    {cookie:admin,body:xmlBytes,binary:true,status:404});
+  const wrongIdentity = Buffer.from(ebzApplication.xml.replace('<bas:Vorname>Adele</bas:Vorname>','<bas:Vorname>Andere</bas:Vorname>'));
+  assert.notDeepEqual(wrongIdentity,xmlBytes);
+  await request(`${outgoingPath}/preview?name=${xmlName}`,{cookie:admin,body:wrongIdentity,binary:true,status:409});
+  const wrongBilling = Buffer.from(ebzApplication.xml.replace('<bas:Abrechnungsnummer>030000001</bas:Abrechnungsnummer>',
+    '<bas:Abrechnungsnummer>030000002</bas:Abrechnungsnummer>'));
+  assert.notDeepEqual(wrongBilling,xmlBytes);
+  await request(`${outgoingPath}/preview?name=${xmlName}`,{cookie:admin,body:wrongBilling,binary:true,status:400});
+  const amendment = Buffer.from(ebzApplication.xml.replace('<par:Verarbeitungskennzeichen>10</par:Verarbeitungskennzeichen>',
+    '<par:Verarbeitungskennzeichen>21</par:Verarbeitungskennzeichen>'));
+  assert.notDeepEqual(amendment,xmlBytes);
+  await request(`${outgoingPath}/preview?name=${xmlName}`,{cookie:admin,body:amendment,binary:true,status:409});
+  for (const cookie of [clinical,office,portal]) {
+    await request(`${outgoingPath}/preview?name=${xmlName}`,{cookie,body:xmlBytes,binary:true,status:403});
+  }
+  const ebzChecked = (await request(`${outgoingPath}/preview?name=${xmlName}`,{cookie:admin,body:xmlBytes,binary:true})).result;
+  assert.match(ebzChecked.digest,/^[a-f0-9]{64}$/);
+  assert.equal(ebzChecked.size,xmlBytes.length);
+  assert.equal(ebzChecked.name,ebzApplication.filename);
+  assert.equal(ebzChecked.orderNumber,ebzApplication.orderNumber);
+  await request(`${outgoingPath}?name=${xmlName}&digest=${'0'.repeat(64)}`,{cookie:admin,body:xmlBytes,binary:true,status:409});
+  for (const cookie of [clinical,office,portal]) {
+    await request(`${outgoingPath}?name=${xmlName}&digest=${ebzChecked.digest}`,{cookie,body:xmlBytes,binary:true,status:403});
+  }
+  await request(`${outgoingPath}?name=${xmlName}&digest=${ebzChecked.digest}`,{cookie:admin,body:xmlBytes,binary:true});
+  await request(`${outgoingPath}/preview?name=${xmlName}`,{cookie:admin,body:Buffer.from(ebzApplication.xml + '\n'),binary:true,status:409});
+  const ebzReplyChecked = (await request(`${replyPath}/preview?name=${replyName}`,{cookie:admin,body:replyBytes,binary:true})).result;
+  assert.equal(ebzReplyChecked.name,ebzReplyName);
+  assert.equal(ebzReplyChecked.orderNumber,ebzApplication.orderNumber);
+  await request(`${replyPath}?name=${replyName}&digest=${ebzReplyChecked.digest}`,{cookie:admin,body:replyBytes,binary:true});
+  const productionPath = `${base}/${parBatch.id}/ebz/${productionLine}`;
+  const productionReplyPath = `${base}/${parBatch.id}/ebz/${productionReplyLine}`;
+  const productionBytes = Buffer.from(ebzApplication.xml.replace('verfahrenskennzeichen="TEBZ0"','verfahrenskennzeichen="EEBZ0"'));
+  const productionReplyBytes = Buffer.from(ebzReply.replace('verfahrenskennzeichen="TEBZ0"','verfahrenskennzeichen="EEBZ0"'));
+  const prodName = encodeURIComponent(productionName);
+  const prodReplyName = encodeURIComponent(productionReplyName);
+  await request(`${productionReplyPath}/preview?name=${prodReplyName}`,{cookie:admin,body:productionReplyBytes,binary:true,status:409});
+  const productionChecked = (await request(`${productionPath}/preview?name=${prodName}`,{cookie:admin,body:productionBytes,binary:true})).result;
+  assert.equal(productionChecked.mode,'production');
+  await request(`${productionPath}?name=${prodName}&digest=${productionChecked.digest}`,{cookie:admin,body:productionBytes,binary:true});
+  const productionReplyChecked = (await request(`${productionReplyPath}/preview?name=${prodReplyName}`,{cookie:admin,body:productionReplyBytes,binary:true})).result;
+  assert.equal(productionReplyChecked.mode,'production');
+  await request(`${productionReplyPath}?name=${prodReplyName}&digest=${productionReplyChecked.digest}`,{cookie:admin,body:productionReplyBytes,binary:true});
+  const withEbz = (await request(`${base}/${parBatch.id}`,{cookie:clinical})).result.events[0];
+  assert.equal(withEbz.parRecords[15].ebzFile.digest,ebzChecked.digest);
+  assert.equal(withEbz.parRecords[15].ebzFile.size,xmlBytes.length);
+  assert.equal(withEbz.parRecords[16].ebzFile.digest,ebzReplyChecked.digest);
+  assert.equal(withEbz.parRecords[16].ebzFile.size,replyBytes.length);
+  for (const [path,original] of [[outgoingPath,xmlBytes],[replyPath,replyBytes],
+    [productionPath,productionBytes],[productionReplyPath,productionReplyBytes]]) {
+    const downloaded = await fetch(origin + '/api/' + path,{headers:{cookie:clinical}});
+    assert.equal(downloaded.status,200);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()),original);
+    for (const cookie of [office,portal]) {
+      assert.equal((await fetch(origin + '/api/' + path,{headers:{cookie}})).status,403);
+    }
+  }
   for (const child of parEvent.parRecords) {
     const referenced = (await request(`${base}/${parBatch.id}?line=${child.line}`,{cookie:clinical})).result;
     assert.equal(referenced.events[0].line,parEvent.line);
@@ -462,7 +567,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   assert.equal(parList.total,1);
   assert.equal(parList.page,1);
   assert.equal(parList.pages,1);
-  assert.deepEqual(parList.events,[{id:parBatch.id,line:parEvent.line,date:'2020-01-02',planReference:'PLAN-PAR',recordCount:15}]);
+  assert.deepEqual(parList.events,[{id:parBatch.id,line:parEvent.line,date:'2020-01-02',planReference:'PLAN-PAR',recordCount:19}]);
   for (const cookie of [office,portal]) await request(parPath,{cookie,status:403});
   assert.equal((await request(`patients/${otherPatient}/sws-par?page=1`,{cookie:clinical})).result.total,0);
   await request(`patients/${patient}/sws-par?page=0`,{cookie:clinical,status:400});
@@ -475,6 +580,10 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const parZip = await fetch(origin + '/api/patients/' + patient + '/archive',{headers:{cookie:clinical}});
   assert.equal(parZip.status,200);
   const parFiles = unzipSync(new Uint8Array(await parZip.arrayBuffer()));
+  assert.deepEqual(Buffer.from(parFiles[`SWS-EBZ/${parBatch.id}/${outgoingLine}.xml`]),xmlBytes);
+  assert.deepEqual(Buffer.from(parFiles[`SWS-EBZ/${parBatch.id}/${replyLine}.xml`]),replyBytes);
+  assert.deepEqual(Buffer.from(parFiles[`SWS-EBZ/${parBatch.id}/${productionLine}.xml`]),productionBytes);
+  assert.deepEqual(Buffer.from(parFiles[`SWS-EBZ/${parBatch.id}/${productionReplyLine}.xml`]),productionReplyBytes);
   const parHtml = new TextDecoder().decode(parFiles['Akte.html']);
   for (const label of ['Lockerungsgrad','Furkation','Vitalität','Grad 0','Grad 3']) assert.ok(parHtml.includes(label));
   const parArchive = JSON.parse(new TextDecoder().decode(parFiles['Akte.json']));
@@ -496,6 +605,17 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     const savedPsi = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(psiImported.id).data);
     assert.equal(Buffer.from(savedPsi.events[0].raw,'base64').toString('latin1'),psi);
   } finally { backup.close(); }
+  const damagedEbz = join(directory,'ebz-damaged.sqlite');
+  await saveBackup(database,damagedEbz);
+  const alteredEbz = new DatabaseSync(damagedEbz);
+  try {
+    const savedEbz = alteredEbz.prepare('SELECT xml,digest FROM sws_par_ebz_files WHERE batch=? AND line=?').get(parBatch.id,outgoingLine);
+    assert.deepEqual(Buffer.from(savedEbz.xml),xmlBytes);
+    assert.equal(savedEbz.digest,ebzChecked.digest);
+    alteredEbz.exec('DROP TRIGGER sws_par_ebz_no_update');
+    alteredEbz.prepare('UPDATE sws_par_ebz_files SET xml=? WHERE batch=? AND line=?').run(Buffer.from('verändert'),parBatch.id,outgoingLine);
+  } finally { alteredEbz.close(); }
+  await assert.rejects(saveBackup(damagedEbz,join(directory,'invalid-ebz.sqlite')));
   const damagedPar = join(directory,'par-damaged.sqlite');
   await saveBackup(database,damagedPar);
   const alteredPar = new DatabaseSync(damagedPar);

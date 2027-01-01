@@ -11,7 +11,8 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {transaction} from './db.mjs';
 import {prepareContinuationFeeReview} from './hkp-continuation-fees.mjs';
-import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader} from './ebz-reply.mjs';
+import {readEbzHkpParties,readEbzKfoNotice,readEbzKfoParties,readEbzTestExportHeader,readSwsParEbz} from './ebz-reply.mjs';
+import {swsParEbzReference} from './sws-par.mjs';
 import {day} from './domain.mjs';
 
 const execute = promisify(execFile);
@@ -185,6 +186,37 @@ function summary(db) {
       indexedTotal += indexed.length;
     }
     assert(db.prepare('SELECT count(*) AS total FROM sws_history_items').get().total === indexedTotal,invalid);
+  }
+  if (tables.has('sws_par_ebz_files')) {
+    const invalid = 'Ein historisches EBZ-Original stimmt nicht mit seiner PAR-Quellzeile überein.';
+    const duplicate = db.prepare(`SELECT f.order_number,f.mode FROM sws_par_ebz_files f JOIN records r ON r.id=f.batch
+      GROUP BY f.order_number,f.mode HAVING count(DISTINCT r.patient)>1 LIMIT 1`).get();
+    assert(!duplicate,invalid);
+    const outgoing = db.prepare(`SELECT 1 FROM sws_par_ebz_files WHERE batch=? AND line>? AND line<=? AND order_number=? AND mode=?
+      AND type IN ('PAR','UPT','PMB','MIT') LIMIT 1`);
+    const audit = db.prepare("SELECT 1 FROM audits WHERE action='sws.ebz.import' AND target=? AND actor=? LIMIT 1");
+    assert(db.prepare("SELECT count(*) AS total FROM audits WHERE action='sws.ebz.import'").get().total ===
+      db.prepare('SELECT count(*) AS total FROM sws_par_ebz_files').get().total,invalid);
+    const sources = db.prepare(`SELECT r.kind,v.data FROM records r JOIN revisions v ON v.record=r.id AND v.version=1 WHERE r.id=?`);
+    let activeBatch,source;
+    for (const file of db.prepare('SELECT * FROM sws_par_ebz_files ORDER BY batch,line').iterate()) {
+      if (activeBatch !== file.batch) {
+        activeBatch = file.batch;
+        const row = sources.get(file.batch);
+        assert(row?.kind === 'swshistory',invalid);
+        source = new Map(JSON.parse(row.data).events.filter(event => event.recordType === 'P001').flatMap(plan =>
+          plan.parRecords.filter(row => row.recordType === 'P100').map(row => [row.line,{plan,reference:swsParEbzReference(row)}])));
+      }
+      assert(createHash('sha256').update(file.xml).digest('hex') === file.digest,invalid);
+      const {plan,reference} = source.get(file.line) || {};
+      let evidence;
+      try { evidence = readSwsParEbz(file.xml); }
+      catch { throw new Error(invalid); }
+      assert(reference && reference.name === file.filename && reference.orderNumber === file.order_number &&
+        evidence.orderNumber === file.order_number && evidence.type === file.type && evidence.mode === file.mode &&
+        reference.fileType === evidence.fileType && audit.get(file.batch + ':' + file.line + ':' + file.digest,file.author),invalid);
+      if (!evidence.patient) assert(outgoing.get(file.batch,plan.line,plan.parRecords.at(-1).line,file.order_number,file.mode),invalid);
+    }
   }
   const mode = db.prepare("SELECT data FROM settings WHERE key='mode'").get()?.data;
   assert(['demo','test'].includes(mode),'Die Datenbank enthält keinen gültigen Praxiszimmer-Betriebsmodus.');

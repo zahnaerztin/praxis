@@ -108,6 +108,7 @@ const labels = {
   ...Object.fromEntries(anamnesisQuestions.map(([key,label]) => [key,label])),
 };
 const additional = {
+  swsParEbzFiles:'EBZ-Originaldateien aus dem Altsystem',
   ebz:'EBZ-Testanträge',ebzReplies:'EBZ-Testrückmeldungen',ebzDispatches:'EBZ-Testübergaben',
   ebzTherapyGroups:'EBZ-Testgruppen für Therapieschritte',
   ebzDeliveryReports:'Technische EBZ-Testzustellberichte',ebzHkpExtensions:'EBZ-Testmitteilungen zur HKP-Verlängerung',uptOrigins:'Referenzen zu UPT-Testanträgen',

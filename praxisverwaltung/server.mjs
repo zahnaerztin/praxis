@@ -9550,14 +9550,22 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   }
   const hkpAmendmentLinks = `SELECT h.*,o.order_number AS original_order_number,o.plan_version AS original_version
     FROM ebz_hkp_amendments h JOIN ebz_exports e ON e.id=h.amendment JOIN ebz_exports o ON o.id=h.original_export`;
+  const hkpAmendmentConflict = 'Für einen früheren Änderungstest derselben Planfassung gibt es inzwischen eine Testübergabe oder Rückmeldung. Prüfen Sie beide Testvorgänge im Verlauf.';
   function hkpAmendmentOrigin(plan) {
     const applications = all(`SELECT e.*,a.amendment,
+      (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id) OR
+       EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id)) AS has_activity,
       (SELECT count(*) FROM ebz_test_replies t WHERE t.export=e.id AND t.kind='FEH') AS technical_errors
       FROM ebz_exports e LEFT JOIN ebz_hkp_amendments a ON a.amendment=e.id
       WHERE e.plan=? AND e.plan_version<? AND substr(e.order_number,14,2)='ZE'
       AND NOT EXISTS (SELECT 1 FROM ebz_hkp_extensions h WHERE h.notice=e.id)
       ORDER BY e.plan_version DESC,e.simulated_date DESC,e.rowid DESC`,plan.id,plan.version);
     for (const original of applications) {
+      if (original.amendment) {
+        const activeAttempts = applications.filter(item => item.plan_version === original.plan_version && item.amendment && item.has_activity);
+        if (activeAttempts.length > 1) return {blocked:hkpAmendmentConflict};
+        if (!original.has_activity) continue;
+      }
       const approval = latestTestAnswer(original.id);
       if (approvedHkpTest(approval)) return {original,approval};
       if (approval?.outcome === 'Genehmigung beendet') return {blocked:'Genehmigung beendet'};
@@ -9574,21 +9582,62 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     return get('SELECT group_id FROM ebz_hkp_therapy_members WHERE plan=?',id);
   }
   function currentHkpAmendment(plan) {
-    return get(`SELECT e.id,e.order_number,e.simulated_date,h.original_export,h.reason FROM ebz_exports e
-      JOIN ebz_hkp_amendments h ON h.amendment=e.id WHERE e.plan=? AND e.plan_version=?`,plan.id,plan.version);
+    return get(`SELECT e.id,e.order_number,e.simulated_date,h.original_export,h.approval_reply,h.reason,
+      (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=e.id) OR
+       EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=e.id)) AS has_activity,
+      EXISTS (SELECT 1 FROM ebz_exports old JOIN ebz_hkp_amendments a ON a.amendment=old.id
+        WHERE old.plan=e.plan AND old.plan_version=e.plan_version AND old.rowid<e.rowid AND
+          (EXISTS (SELECT 1 FROM ebz_test_dispatches d WHERE d.export=old.id) OR
+           EXISTS (SELECT 1 FROM ebz_test_replies r WHERE r.export=old.id))) AS earlier_activity
+      FROM ebz_exports e JOIN ebz_hkp_amendments h ON h.amendment=e.id WHERE e.plan=? AND e.plan_version=?
+      ORDER BY e.rowid DESC LIMIT 1`,plan.id,plan.version);
+  }
+  function hkpAmendmentBasis(plan) {
+    if (plan.data.status !== 'Angenommen') return {blocked:'Für diese Planfassung muss die Zustimmung dokumentiert sein.'};
+    const found = hkpAmendmentOrigin(plan);
+    if (!found?.original) return found;
+    const {original,approval} = found;
+    const prior = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',plan.id,original.plan_version));
+    if (hkpEbzContent(prior.data.hkp) === hkpEbzContent(plan.data.hkp))
+      return {blocked:'Die aktuelle Fassung enthält keine Änderungen an den HKP-Antragsdaten.'};
+    if (plan.data.date < approval.decided)
+      return {blocked:'Das Plandatum liegt vor der maßgeblichen Testgenehmigung. Prüfen Sie Ausstellungsdatum und Planfassung.'};
+    return found;
+  }
+  function hkpAmendmentMatches(amendment,basis) {
+    return basis?.original?.id === amendment.original_export && basis.approval.id === amendment.approval_reply;
+  }
+  function hkpAmendmentDispatchProblem(request,amendment) {
+    const plan = readRecord(request.plan);
+    if (plan?.version !== request.plan_version || plan.data.status !== 'Angenommen')
+      return 'Der Änderungstest gehört zu einer früheren oder nicht mehr angenommenen HKP-Fassung.';
+    const current = currentHkpAmendment(plan);
+    if (current?.id !== request.id)
+      return 'Ein neuerer Änderungstest zu dieser Planfassung ist vorhanden.';
+    const basis = hkpAmendmentBasis(plan);
+    if (!hkpAmendmentMatches(amendment,basis))
+      return basis?.blocked || 'Die ursprüngliche Testbewilligung ist für diesen Änderungstest nicht mehr maßgeblich.';
+    if (current.earlier_activity) return hkpAmendmentConflict;
+    return null;
   }
   route('GET', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-amendment$/, clinicalRoles, ({account,match}) => {
     const plan = hkpAmendmentPlan(account,match[1]);
     if (hkpTherapyMember(plan.id)) {
       audit(account.id,'ebz.hkp_amendment.read',plan.id);
-      return {origin:null,blocked:'Ein Plan aus einer Therapieschrittgruppe benötigt einen eigenen Gruppenänderungsablauf.',existing:null};
+      return {version:plan.version,origin:null,blocked:'Ein Plan aus einer Therapieschrittgruppe benötigt einen eigenen Gruppenänderungsablauf.',existing:null};
     }
-    const found = plan.data.status === 'Angenommen' ? hkpAmendmentOrigin(plan) : null;
+    const found = hkpAmendmentBasis(plan);
+    const existing = currentHkpAmendment(plan) || null;
     audit(account.id,'ebz.hkp_amendment.read',plan.id);
-    if (!found?.original) return {origin:null,blocked:found?.blocked || null,existing:currentHkpAmendment(plan) || null};
+    const current = existing && hkpAmendmentMatches(existing,found);
+    const problem = existing?.earlier_activity ? hkpAmendmentConflict : existing && !current ?
+      found?.blocked || 'Die Bezugsbewilligung des gespeicherten Änderungstests hat sich geändert.' : null;
+    if (!found?.original || existing?.earlier_activity || problem && existing.has_activity)
+      return {version:plan.version,origin:null,blocked:found?.blocked || problem || null,existing};
     const {id,order_number,plan_version,simulated_date} = found.original;
-    return {origin:{id,order_number,plan_version,simulated_date,decided:found.approval.decided},
-      existing:currentHkpAmendment(plan) || null};
+    return {version:plan.version,origin:{id,order_number,plan_version,simulated_date,approval:found.approval.id,decided:found.approval.decided,
+      approvalDate:found.approval.date},
+      existing,canReplace:Boolean(existing && !current),blocked:problem};
   });
   route('POST', /^\/api\/hkp\/([0-9a-f-]+)\/ebz-amendment$/, clinicalRoles, async ({req,account,match}) => {
     const input = await requestBody(req);
@@ -9604,16 +9653,20 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         'Wählen Sie die aktuelle angenommene HKP-Fassung.',409);
       const previous = get('SELECT plan FROM ebz_exports WHERE id=?',originalId);
       check(previous?.plan === plan.id,'Der Vorantrag gehört nicht zu diesem Heil- und Kostenplan.',404);
+      const found = hkpAmendmentBasis(plan);
+      check(found?.original?.id === originalId,found?.blocked || 'Der zuletzt gültig genehmigte Zahnersatz-Testantrag ist nicht verfügbar oder wurde geändert.',409);
+      const {original,approval} = found;
+      check(input.approval === approval.id,'Die Testbewilligung wurde inzwischen geändert. Prüfen Sie die aktuelle Testantwort.',409);
       const existing = currentHkpAmendment(plan);
-      if (existing) {
-        check(existing.original_export === originalId && existing.simulated_date === submission && existing.reason === reason,
+      check(!existing?.earlier_activity,hkpAmendmentConflict,409);
+      if (existing && hkpAmendmentMatches(existing,found)) {
+        check(existing.simulated_date === submission && existing.reason === reason,
           'Diese Planfassung hat bereits einen Änderungsantrag.',409);
         return {id:existing.id,orderNumber:existing.order_number,existing:true};
       }
-      const found = hkpAmendmentOrigin(plan);
-      check(found?.original?.id === originalId,found?.blocked || 'Der zuletzt gültig genehmigte Zahnersatz-Testantrag ist nicht verfügbar oder wurde geändert.',409);
-      const {original,approval} = found;
-      check(submission >= original.simulated_date && submission >= approval.decided,
+      check(!existing?.has_activity,'Zum bisherigen Änderungstest wurde bereits eine Testübergabe oder Rückmeldung dokumentiert. Prüfen Sie den Vorgang im Verlauf.',409);
+      check(!existing || submission >= existing.simulated_date,'Der neue Änderungstest liegt vor der bisherigen Testdatei.',409);
+      check(submission >= original.simulated_date && submission >= approval.decided && submission >= approval.date,
         'Die simulierte Erstellung liegt vor dem Vorantrag oder seiner Testgenehmigung.');
       const originalHeader = readEbzTestExportHeader(original.xml);
       const firstIssued = hkpFirstIssueDate({id:original.id,plan:original.plan,issued:originalHeader.issued},id => {
@@ -9621,9 +9674,6 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
           JOIN ebz_exports e ON e.id=h.original_export WHERE h.amendment=?`,id);
         return row ? {id:row.id,plan:row.plan,issued:readEbzTestExportHeader(row.xml).issued} : null;
       });
-      const prior = parseRecord(get('SELECT data FROM revisions WHERE record=? AND version=?',plan.id,original.plan_version));
-      check(hkpEbzContent(prior.data.hkp) !== hkpEbzContent(plan.data.hkp),
-        'Die aktuelle Fassung enthält keine Änderungen an den HKP-Antragsdaten.',409);
       const artifact = buildEbzTestHkp({plan,patient:readPatient(plan.patient),input:{...input,patientAgreement:true},original:{orderNumber:original.order_number,
         issued:originalHeader.issued,firstIssued,approved:approval.decided,parties:readEbzHkpParties(original.xml)}});
       const id = saveEbzArtifact(plan,account,artifact);
@@ -10236,7 +10286,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   });
   function therapyGroupItems(id) {
     return all(`SELECT m.export AS id,m.plan,m.plan_version AS version,m.number,e.order_number AS orderNumber,
-      e.schema_version AS schema FROM ebz_hkp_therapy_members m JOIN ebz_exports e ON e.id=m.export
+      e.schema_version AS schema,json_extract(v.data,'$.title') AS title,
+      c.version AS currentVersion,json_extract(c.data,'$.status') AS currentStatus,
+      json_type(c.data,'$.hkp.approvalWaiver')='object' AS approvalWaiver
+      FROM ebz_hkp_therapy_members m JOIN ebz_exports e ON e.id=m.export
+      JOIN revisions v ON v.record=m.plan AND v.version=m.plan_version JOIN current_records c ON c.id=m.plan
       WHERE m.group_id=? ORDER BY m.number`,id).map(item => ({...item,download:'/api/ebz/' + item.id + '/download'}));
   }
   function withdrawnTherapyExport(id) {
@@ -10257,8 +10311,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       FROM ebz_hkp_therapy_groups g JOIN ebz_hkp_therapy_members m ON m.group_id=g.id
       LEFT JOIN ebz_hkp_therapy_withdrawals w ON w.group_id=g.id
       LEFT JOIN ebz_hkp_therapy_successors s ON s.previous_group=g.id
-      WHERE m.plan=? ORDER BY g.created,g.id`,plan.id).map(group => ({...group,items:therapyGroupItems(group.id),
-        canWithdraw:!group.withdrawnAt && !therapyGroupHasActivity(group.id)}));
+      WHERE m.plan=? ORDER BY g.created,g.id`,plan.id).map(group => {
+      const items = therapyGroupItems(group.id);
+      return {...group,items,canWithdraw:!group.withdrawnAt && !therapyGroupHasActivity(group.id),
+        canPrepareSuccessor:Boolean(group.withdrawnAt && !group.successor &&
+          items.every(item => item.currentStatus === 'Angenommen' && !item.approvalWaiver))};
+    });
     audit(account.id,'ebz.hkp_therapy.read',plan.id);
     return {groups};
   });
@@ -10917,6 +10975,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       .map(row => ({...row,report:JSON.parse(row.report)}));
     const hkpExtension = get(hkpExtensionLinks + ' WHERE h.notice=?',entry.id) || null;
     const amendment = get(hkpAmendmentLinks + ' WHERE h.amendment=?',entry.id) || null;
+    const amendmentDispatchProblem = amendment ? hkpAmendmentDispatchProblem(entry,amendment) : null;
     const kbCase = ['KG','KB'].includes(entry.area);
     const kbAmendment = kbCase ? get(ebzKbAmendmentLinks + ' WHERE m.amendment=?',entry.id) || null : null;
     const kbBasis = kbCase ? ebzKbPredecessor(entry.plan,entry.area) : null;
@@ -11011,7 +11070,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
     const originSnapshot = sourceOrigin ? parseRecord(get('SELECT version,timestamp,data FROM revisions WHERE record=? AND version=?',
       sourceOrigin.original_record,sourceOrigin.original_version)) : null;
     audit(account.id,'ebz.history.read',entry.id);
-    return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,
+    return {entry,snapshot,replies,dispatches,deliveryReports,hkpExtension,hkpExtensions,canExtendHkp,amendment,amendmentDispatchProblem,
       kbAmendment,canAmendKb:Boolean(kbAmendmentDate),kbAmendmentDate,kbInput,
       parAmendment,canAmendPar:Boolean(parAmendmentDate),parAmendmentDate,parInput,
       parTransferCandidate,parTransferReviews,hkpTransferCandidate,hkpTransferReviews,
@@ -11036,6 +11095,13 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         check(existing.export === request.id && existing.simulated_date === date && existing.reference === reference,
           'Diese KIM-Message-ID ist bereits mit einer anderen Testübergabe verknüpft.',409);
         return {id:existing.id,existing:true};
+      }
+      if (request.message_type === 'ZER') {
+        const amendment = get(hkpAmendmentLinks + ' WHERE h.amendment=?',request.id);
+        if (amendment) {
+          const problem = hkpAmendmentDispatchProblem(request,amendment);
+          check(!problem,problem,409);
+        }
       }
       if (['KG','KB'].includes(request.area)) {
         const kbAmendment = get(ebzKbAmendmentLinks + ' WHERE m.amendment=?',request.id);

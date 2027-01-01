@@ -82,6 +82,7 @@ test('local therapy groups can be withdrawn and replaced only without transmissi
   await call(withdraw,{...confirmation,confirmedExports:[saved.items[0].id]},400);
   await call(withdraw,confirmation);
   assert.equal((await call(path)).groups[0].canWithdraw,false);
+  assert.equal((await call(path)).groups[0].canPrepareSuccessor,true);
   await call(withdraw,confirmation,409);
   await call('ebz/'+saved.items[0].id+'/test-dispatches',{date,synthetic:true,messageId:'old@praxis.invalid',reference:'Test'},409);
   const dsn = ['Date: Sat, 02 Jan 2027 12:00:00 +0100','Message-ID: <notice@example.invalid>',
@@ -104,7 +105,17 @@ test('local therapy groups can be withdrawn and replaced only without transmissi
   const rejected=await fetch(origin+'/api/ebz/replies',{method:'POST',headers:{origin,cookie:auth,'content-type':'application/xml'},body:responseXml});
   assert.equal(rejected.status,409,await rejected.text());
   await call(path,request,409);
-  const replacement=await call(path,{...request,previousGroup:saved.groupId});
+  const secondActions='hkp/'+second.id+'/action';
+  const revised=await call(secondActions,{version:second.version,action:'revise',reason:'Fiktive Überarbeitung'});
+  const groupInReview=(await call(path)).groups[0];
+  assert.equal(groupInReview.canPrepareSuccessor,false);
+  assert.deepEqual(groupInReview.items.map(item=>[item.version,item.currentVersion,item.currentStatus]),
+    [[first.version,first.version,'Angenommen'],[second.version,revised.version,'Entwurf']]);
+  await call(path,{...request,previousGroup:saved.groupId},409);
+  const discussed=await call(secondActions,{version:revised.version,action:'discuss',date,confirmed:true});
+  const acceptedAgain=await call(secondActions,{version:discussed.version,action:'accept',date,confirmed:true,reference:'Zustimmung bestätigt'});
+  assert.equal((await call(path)).groups[0].canPrepareSuccessor,true);
+  const replacement=await call(path,{...request,steps:[request.steps[0],{id:second.id,version:acceptedAgain.version}],previousGroup:saved.groupId});
   assert.notEqual(replacement.items[0].orderNumber,saved.items[0].orderNumber);
   assert.equal((await call(path)).groups.find(g=>g.id===saved.groupId).successor,replacement.groupId);
   await call(path,{...request,previousGroup:saved.groupId},409);

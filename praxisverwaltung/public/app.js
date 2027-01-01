@@ -4338,7 +4338,7 @@ function ebzDeliveryPanel(id,dispatches,reports,kbr = false,cpt = false,pmb = fa
       button('Test-Zustellbericht importieren','ebz-dsn:' + id,'plus') : '');
 }
 async function ebzDetail(id) {
-  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,amendment,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse} = await api('/ebz/' + id);
+  const {entry,replies,dispatches,deliveryReports,origin,cptOrigin,canAmendCpt,pmbBasis,pmbAmendment,canAmendPmb,hkpExtension,hkpExtensions,canExtendHkp,amendment,amendmentDispatchProblem,kbAmendment,canAmendKb,parAmendment,canAmendPar,parTransferCandidate,parTransferReviews = [],hkpTransferCandidate,hkpTransferReviews = [],kfoEnding,kfoCourse} = await api('/ebz/' + id);
   const par = entry.source_kind === 'parstatus';
   const cpt = entry.message_type === 'MIT' && entry.area === 'PA';
   const pmb = entry.message_type === 'PMB' && entry.area === 'PM';
@@ -4417,7 +4417,7 @@ async function ebzDetail(id) {
       (kfoCourse ? link('Ursprünglichen Testantrag öffnen','ebz/' + kfoCourse.originalId) +
         (kfoCourse.basisId !== kfoCourse.originalId ? link('Zuletzt genehmigten Testantrag öffnen','ebz/' + kfoCourse.basisId) : '') +
         (kfoCourse.previousId ? link('Vorherige Testmitteilung öffnen','ebz/' + kfoCourse.previousId) : '') : '') +
-      (amendment ? link('Vorherigen genehmigten Testantrag öffnen','ebz/' + amendment.original_export) : '') +
+      (amendment ? link('Vorherigen Testantrag und Rückmeldungen öffnen','ebz/' + amendment.original_export) : '') +
       (kbAmendment ? link(kbr ? 'Vorherige Testanzeige öffnen' : 'Vorherigen Testantrag öffnen','ebz/' + kbAmendment.original_export) : '') +
       (parAmendment ? link('Vorherigen genehmigten PAR-Testantrag öffnen','ebz/' + parAmendment.original_export) : '') +
       (pmbAmendment ? link('Vorherige PMB-Testanzeige öffnen','ebz/' + pmbAmendment.original_export) : '') +
@@ -4465,7 +4465,8 @@ async function ebzDetail(id) {
     ]) + '<div class="panel-copy actions">' + button('Ursprüngliche Befundfassung ansehen','ebz-upt-origin:' + entry.id,'file') +
       (cptOrigin.original_export ? link('Ursprünglichen Testantrag öffnen','ebz/' + cptOrigin.original_export,'plan') : '') + '</div>') : '') +
     panel('Dokumentierte Testübergaben',
-      dispatches.length ? dispatches.map(dispatch => '<section class="ebz-reply"><div class="panel-heading"><h3>' +
+      (amendmentDispatchProblem ? '<p class="panel-copy" role="status">' + esc(amendmentDispatchProblem) + '</p>' : '') +
+      (dispatches.length ? dispatches.map(dispatch => '<section class="ebz-reply"><div class="panel-heading"><h3>' +
         esc(displayDate(dispatch.simulated_date)) + '</h3>' +
         status(dispatch.revoked_at ? 'Aufgehoben' : 'Testübergabe erfasst') +
         '</div>' + detailList([
@@ -4478,8 +4479,8 @@ async function ebzDetail(id) {
           ] : []),
         ]) + (!dispatch.revoked_at && !dispatch.has_reply && !dispatch.has_delivery_report && !state.recovery ? '<div class="panel-copy">' +
           button('Zuordnung aufheben','ebz-dispatch-revoke:' + entry.id + ':' + dispatch.id) + '</div>' : '') + '</section>').join('') :
-        empty('Noch keine Testübergabe dokumentiert.'),
-      state.recovery ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
+        empty('Noch keine Testübergabe dokumentiert.')),
+      state.recovery || amendmentDispatchProblem ? '' : button('Testübergabe dokumentieren','ebz-dispatch:' + entry.id,'plus')) +
     ebzDeliveryPanel(entry.id,dispatches,deliveryReports,kbr,cpt,pmb) +
     panel('Test-Rückmeldungen',replies.length ? replies.map(({id:replyId,imported_at,imported_by,message:m}) => (
       '<section class="ebz-reply"><div class="panel-heading"><h3>' + esc(m.outcome) + ' · ' + esc(m.type) + '</h3>' +
@@ -4529,11 +4530,20 @@ async function ebzHkpExtensionForm(id,previous) {
   }
 }
 async function ebzHkpAmendmentForm(id) {
-  const [row,{origin}] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/ebz-amendment')]);
-  if (!origin) throw new Error('Für diesen Plan liegt kein geeigneter genehmigter vorheriger Testantrag vor.');
-  const earliest = [state.today,row.data.date,origin.decided,origin.simulated_date].filter(Boolean).sort().at(-1);
+  const [row,{version,origin,existing,canReplace,blocked}] = await Promise.all([api('/records/' + id),api('/hkp/' + id + '/ebz-amendment')]);
+  if (row.version !== version) throw new Error('Der HKP wurde beim Öffnen geändert. Laden Sie die Planansicht erneut.');
+  if (!origin || existing && !canReplace) {
+    modal('EBZ-Änderungsantrag für Zahnersatz',
+      '<p>' + esc(blocked || (existing ? 'Für diese Fassung wurde bereits ein Änderungstest erstellt.' :
+        'Für diesen Plan fehlt ein geeigneter genehmigter vorheriger Testantrag.')) + '</p>' +
+      (existing ? link('Gespeicherten Änderungstest öffnen','ebz/' + existing.id,'file') : ''));
+    return;
+  }
+  const firstPossible = [row.data.date,origin.decided,origin.approvalDate,origin.simulated_date,existing?.simulated_date].filter(Boolean).sort().at(-1);
+  const earliest = state.today > firstPossible ? state.today : firstPossible;
   modal('EBZ-Änderungsantrag für Zahnersatz',
     '<p>Die unsignierte XML-Datei ist für einen Test mit ausschließlich erfundenen Versicherten-, Praxis- und Kostenträgerdaten bestimmt.</p>' +
+    (canReplace ? '<p>' + esc(blocked) + ' Die frühere Testdatei bleibt im Verlauf.</p>' : '') +
     detailList([['Aktuelle Planfassung',row.version],['Vorheriger Testantrag',origin.order_number],
       ['Vorherige Planfassung',origin.plan_version],['Testgenehmigung vom',displayDate(origin.decided)]]) +
     '<p>Der Änderungsantrag enthält die vollständigen Angaben der aktuellen Planfassung und verweist auf den vorherigen genehmigten Testantrag.</p>' +
@@ -4542,10 +4552,14 @@ async function ebzHkpAmendmentForm(id) {
     boolField('confirmed','Die aktuelle Planfassung, der Bezug zum genehmigten Testantrag und die unveränderten Beteiligten sind geprüft.') +
     boolField('synthetic','Alle Angaben sind fiktiv.'),'Änderungstestdatei erstellen',async form => {
     const saved = await api('/hkp/' + id + '/ebz-amendment','POST',{...serialize(form),version:row.version,
-      original:origin.id,confirmed:form.elements.confirmed.checked,synthetic:form.elements.synthetic.checked});
+      original:origin.id,approval:origin.approval,confirmed:form.elements.confirmed.checked,synthetic:form.elements.synthetic.checked});
     success(saved.existing ? 'Der Änderungstest ist bereits vorhanden.' : 'EBZ-Änderungstest erstellt.');
     go('ebz/' + saved.id);
   });
+  const form = dialog.querySelector('form');
+  form.elements.submissionDate.min = firstPossible;
+  form.elements.confirmed.required = true;
+  form.elements.synthetic.required = true;
 }
 function ebzDeliveryReportForm(id) {
   modal('EBZ-Test-Zustellbericht importieren',
@@ -4565,7 +4579,11 @@ function ebzDeliveryReportForm(id) {
   dialog.querySelector('[name="synthetic"]').required = true;
 }
 async function ebzDispatchForm(id) {
-  const {entry} = await api('/ebz/' + id);
+  const {entry,amendmentDispatchProblem} = await api('/ebz/' + id);
+  if (amendmentDispatchProblem) {
+    modal('EBZ-Testübergabe dokumentieren','<p>' + esc(amendmentDispatchProblem) + '</p>');
+    return;
+  }
   modal('EBZ-Testübergabe dokumentieren',
     '<p>Übernehmen Sie die KIM-Message-ID aus dem Versandnachweis der Testumgebung. Die Dokumentation löst keinen Versand aus.</p>' +
     grid(input('messageId','KIM-Message-ID','','text',true) +
@@ -6371,15 +6389,20 @@ function hkpTherapyGroups(groups) {
   return panel('EBZ-Testgruppen für Therapieschritte',groups.length ? groups.map(group =>
     '<article class="panel-copy"><h3>Testgruppe vom ' + esc(displayDate(group.submissionDate)) + '</h3>' +
     '<p>' + (group.withdrawnAt ? 'Intern zurückgestellt · ' + esc(group.withdrawalReason) + (group.successor ? ' · Nachfolgegruppe erstellt' : '') : 'Aktive Testgruppe') + '</p>' +
+    (!group.withdrawnAt && !group.canWithdraw ? '<p>Für mindestens einen Schritt wurde eine Testübergabe oder Rückmeldung dokumentiert. Die Gruppe ist deshalb für eine interne Zurückstellung gesperrt.</p>' : '') +
+    (group.withdrawnAt && !group.successor && !group.canPrepareSuccessor ? '<p>Für die Nachfolgegruppe werden alle zugehörigen Pläne als aktuell angenommene, genehmigungspflichtige HKPs benötigt. Prüfen Sie die unten aufgeführten Fassungen.</p>' : '') +
     (group.downloads ? '<p>Für diese Gruppe wurden Testdateien heruntergeladen. Eine externe Weitergabe kann die Anwendung nicht ausschließen.</p>' : '') +
     detailList([['Begründung',group.reason],['Geprüfter Gesamtzuschuss',money(group.totalSubsidy)],
       ['Nachweis',group.totalSubsidyReference]]) + '<h4>Schritte in Reihenfolge</h4><ol>' +
-    group.items.map(item => '<li><p class="long-text">' + esc('Planfassung ' + item.version + ' · ' + item.orderNumber +
-      ' · Schema ' + item.schema) + '</p><div class="actions">' + link('Plan öffnen','record/' + item.plan,'plan','quiet') +
+    group.items.map(item => '<li><p class="long-text"><strong>' + esc('Schritt ' + item.number + ' · ' + item.title) + '</strong> · ' +
+      esc('Exportierte Fassung ' + item.version + ' · ' + item.orderNumber + ' · Schema ' + item.schema) + '</p>' +
+      (item.currentVersion !== item.version ? '<p>' + esc('Aktuelle Fassung ' + item.currentVersion + ' · ' + item.currentStatus) + '</p>' : '') +
+      '<div class="actions">' + link('Plan zu Schritt ' + item.number + ' öffnen','record/' + item.plan,'plan','quiet') +
+      link('Testvorgang zu Schritt ' + item.number + ' öffnen','ebz/' + item.id,'file','quiet') +
       '<a class="text-link" href="' + esc(item.download) + '">Testdatei herunterladen</a></div></li>').join('') +
     '</ol><div class="actions">' + (!state.recovery && group.canWithdraw ?
       button('Testgruppe intern zurückstellen','ebz-therapy-withdraw:' + group.items[0].plan + ':' + group.id,'quiet') :
-      !state.recovery && group.withdrawnAt && !group.successor ?
+      !state.recovery && group.canPrepareSuccessor ?
         button('Neue Testgruppe erstellen','ebz-therapy-replace:' + group.items[0].plan + ':' + group.id,'quiet') : '') +
     '</div></article>').join('') : empty('Es wurde noch keine Testgruppe für Therapieschritte erstellt.'));
 }
@@ -6544,9 +6567,11 @@ async function hkpView(row) {
       if (!partialReview.active && !decisions.invoice) partialActions += button('Behandlungsabbruch dokumentieren','hkp-partial-review:' + row.id,'file');
       if (!therapySteps.groups.length && !applications.length) testActions += button('Therapieschritte als EBZ-Testgruppe','ebz-therapy-steps:' + row.id,'file');
       if (amendment?.existing) testActions += link('EBZ-Änderungstest öffnen','ebz/' + amendment.existing.id,'file');
-      else if (amendment?.origin) testActions += button('EBZ-Änderungstest erstellen','ebz-hkp-amendment:' + row.id,'file');
-      else if (!amendment?.blocked) testActions += button('EBZ-Testdatei erstellen','ebz:' + row.id,'file');
+      if (amendment?.origin && (!amendment.existing || amendment.canReplace)) testActions += button(amendment.canReplace ?
+        'Änderungstest mit neuer Bewilligung erstellen' : 'EBZ-Änderungstest erstellen','ebz-hkp-amendment:' + row.id,'file');
+      else if (!amendment?.existing && !amendment?.blocked) testActions += button('EBZ-Testdatei erstellen','ebz:' + row.id,'file');
     }
+    if (therapySteps.groups.length) testActions += button('Therapieschritt-Testgruppen anzeigen','hkp-jump:therapy','file');
     if (['Besprochen','Angenommen','Abgelehnt'].includes(d.status)) planActions += action('revise');
     if (d.status !== 'Zurückgezogen') planActions += action('withdraw');
     if (['Besprochen','Angenommen'].includes(d.status) && row.sharedVersion !== row.version) planActions += button('Im Portal bereitstellen','publish:' + row.id,'arrow');
@@ -6609,7 +6634,7 @@ async function hkpView(row) {
         link('Unterlage öffnen','record/' + doc.id,'file'),
       ]),'Zu diesem Heil- und Kostenplan wurde noch keine Besprechungsunterlage festgeschrieben.','Besprechungsunterlagen')) +
       hkpSignedFormPanel(row,formEvidence.evidence) +
-      ebzApplications(applications,row.version,'Planfassung','EBZ-Testanträge und Mitteilungen') + hkpTherapyGroups(therapySteps.groups);
+      ebzApplications(applications,row.version,'Planfassung','EBZ-Testanträge und Mitteilungen') + hkpSection('therapy',hkpTherapyGroups(therapySteps.groups));
   }
   return '<a class="text-link back" href="#' + (portal ? 'documents' : 'plans') + '">‹ ' + (portal ? 'Meine Dokumente' : 'Behandlungspläne') + '</a>' +
     pageHead(d.title,[name,d.status,'Fassung ' + row.version].filter(Boolean).join(' · '),actions) +

@@ -4566,7 +4566,8 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   const amendmentOrigin = await admin(amendmentPath);
   assert.equal(amendmentOrigin.origin.id,ebz.id);
   assert.equal(amendmentOrigin.origin.plan_version,acceptedPlan.version);
-  const readyAmendment = {...amendmentInput,version:amendedPlan.version};
+  assert.equal(amendmentOrigin.origin.approval,imported.id);
+  const readyAmendment = {...amendmentInput,version:amendedPlan.version,approval:amendmentOrigin.origin.approval};
   await admin(amendmentPath,{...readyAmendment,synthetic:false},400);
   await admin(amendmentPath,{...readyAmendment,confirmed:false},400);
   await admin(amendmentPath,{...readyAmendment,original:randomUUID()},404);
@@ -4582,8 +4583,62 @@ test('self-hosted workflow, role boundaries, portal delivery and restoration',as
   assert.equal(amendmentDetail.amendment.original_export,ebz.id);
   assert.equal(amendmentDetail.amendment.approval_reply,imported.id);
   assert.equal(amendmentDetail.amendment.reason,readyAmendment.reason);
+  assert.equal(amendmentDetail.amendmentDispatchProblem,null);
+  assert.equal((await admin(amendmentPath,readyAmendment)).id,amendment.id);
+  const updatedApproval = await importReply(ebzReply({order:ebz.orderNumber,version:'3.0.0',made:'20270102'})
+    .replace('<r:Verarbeitungskennzeichen>10','<r:Verarbeitungskennzeichen>24')
+    .replace('<r:Datum_der_Entscheidung>20270102','<r:Datum_der_Entscheidung>20261231'));
+  const obsolete = await admin('ebz/' + amendment.id);
+  assert.match(obsolete.amendmentDispatchProblem,/Testbewilligung.*nicht mehr maßgeblich/);
+  const amendmentDispatch = {synthetic:true,messageId:'aenderung-zer@praxis.invalid',date:'2027-01-03',reference:'Fiktive Testübergabe'};
+  await admin('ebz/' + amendment.id + '/test-dispatches',amendmentDispatch,409);
+  await admin(amendmentPath,readyAmendment,409);
+  const updatedBasis = await admin(amendmentPath);
+  assert.equal(updatedBasis.canReplace,true);
+  assert.equal(updatedBasis.origin.approval,updatedApproval.id);
+  const replacementAmendment = await admin(amendmentPath,{...readyAmendment,approval:updatedBasis.origin.approval});
+  assert.notEqual(replacementAmendment.id,amendment.id);
+  assert.equal((await admin('ebz/' + replacementAmendment.id)).amendmentDispatchProblem,null);
+  const recordedAmendmentDispatch = await admin('ebz/' + replacementAmendment.id + '/test-dispatches',amendmentDispatch);
+  await importReply(ebzReply({order:amendment.orderNumber,version:'3.0.0',made:'20270103'}));
+  const conflicting = await admin('ebz/' + replacementAmendment.id);
+  assert.match(conflicting.amendmentDispatchProblem,/früheren Änderungstest derselben Planfassung/);
+  await admin('ebz/' + replacementAmendment.id + '/test-dispatches',{...amendmentDispatch,messageId:'doppelte-aenderung@praxis.invalid'},409);
+  assert.equal((await admin(amendmentPath)).origin,null);
+  assert.equal((await admin('ebz/' + amendment.id)).replies.length,1);
+  const endedApproval = ebzReply({version:'3.0.0',made:'20270103',body:
+    '<r:Verarbeitungskennzeichen>26</r:Verarbeitungskennzeichen><r:Antragsnummer_Mitteilungsnummer>' + ebz.orderNumber +
+    '</r:Antragsnummer_Mitteilungsnummer><r:Antwortkennzeichen>1</r:Antwortkennzeichen><r:Datum_der_Entscheidung>20270103</r:Datum_der_Entscheidung>' +
+    '<r:Endedatum>20270103</r:Endedatum>'});
+  await importReply(endedApproval);
+  assert.match((await admin('ebz/' + replacementAmendment.id)).amendmentDispatchProblem,/Genehmigung beendet/);
+  await admin('ebz/' + replacementAmendment.id + '/test-dispatches',{...amendmentDispatch,messageId:'neue-uebergabe@praxis.invalid'},409);
+  assert.equal((await admin('ebz/' + replacementAmendment.id + '/test-dispatches',amendmentDispatch)).id,recordedAmendmentDispatch.id);
+  assert.equal(await admin('ebz/' + amendment.id + '/download'),amendmentXml);
   const caseAfterAmendment = await admin('patients/' + first.id + '/export');
   assert.ok(caseAfterAmendment.ebzAmendments.some(row => row.amendment === amendment.id && row.original_export === ebz.id));
+  const secondHkp = await admin('records/plan',{...planForm,patient:first.id,title:'Fiktiver HKP mit unbearbeitetem Änderungstest'});
+  const secondHkpAction = (action,version,values) => admin('hkp/' + secondHkp.id + '/action',{action,version,...values});
+  const approveSecondHkp = async draft => {
+    const discussed = await secondHkpAction('discuss',draft.version,discussion);
+    return secondHkpAction('accept',discussed.version,agreement);
+  };
+  const secondHkpAccepted = await approveSecondHkp(secondHkp);
+  const secondOrigin = await admin('ebz/plans/' + secondHkp.id,{...ebzInput,version:secondHkpAccepted.version});
+  const secondApproval = await importReply(ebzReply({order:secondOrigin.orderNumber}));
+  const extraAmendmentPath = 'hkp/' + secondHkp.id + '/ebz-amendment';
+  const reviseSecondHkp = async (version,materials) => {
+    const revised = await secondHkpAction('revise',version,{reason:'Fiktive neue Planung'});
+    const draft = await admin('records/' + secondHkp.id,{...planForm,materials,version:revised.version},200,'PUT');
+    return approveSecondHkp(draft);
+  };
+  const secondHkpRevised = await reviseSecondHkp(secondHkpAccepted.version,'930');
+  const unsent = await admin(extraAmendmentPath,{...readyAmendment,version:secondHkpRevised.version,original:secondOrigin.id,approval:secondApproval.id});
+  const secondHkpLatest = await reviseSecondHkp(secondHkpRevised.version,'940');
+  assert.equal((await admin(extraAmendmentPath)).origin.id,secondOrigin.id);
+  assert.match((await admin('ebz/' + unsent.id)).amendmentDispatchProblem,/früheren.*HKP-Fassung/);
+  const latestAmendment = await admin(extraAmendmentPath,{...readyAmendment,version:secondHkpLatest.version,original:secondOrigin.id,approval:secondApproval.id});
+  assert.notEqual(latestAmendment.id,unsent.id);
   const draft = await office('records/invoice',{...invoice,patient:first.id});
   assert.equal(draft.data.amount,1294);
   await ada('records/' + draft.id,undefined,404);

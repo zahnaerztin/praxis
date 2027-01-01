@@ -171,11 +171,11 @@ Die Übernahme umfasst Namen, Geburtsdatum und die abbildbaren Kontakt- und Adre
 
 Übernommene Patienten erscheinen im nachstehenden Abgleich. Bei Nachlieferungen prüft der Server die Quell-Patientenkennung je Abrechnungs- und Stempelnummer.
 
-### Leistungen aus dem Altsystem in der Patientenakte ablegen
+### Leistungen und 01-Befunde aus dem Altsystem in der Patientenakte ablegen
 
-Für Akten mit einer übernommenen SWS-Patientenkennung kann die Praxisleitung unter **Verlauf aus Altsystem** bis zu 2.500 historische Leistungssätze aus einem SWS-Export vorprüfen und bestätigen. Die Vorschau zeigt Leistungsdatum, ursprüngliche Bezeichnung, Zahnbezug und Bemerkungen. Der Server prüft die Patientenkennung und erkennt bereits übernommene Leistungssätze in weiteren Dateien. Fehlt im Export die Abschlusszählung, gleicht die Praxisleitung den Umfang vor der Bestätigung mit dem Altsystem ab. Das Behandlungsteam kann den bestätigten Verlauf in der Akte und im internen Aktenexport einsehen. Die Originalzeilen bleiben in der geschützten Aktenfassung erhalten.
+Für Akten mit einer übernommenen SWS-Patientenkennung kann die Praxisleitung unter **Verlauf aus Altsystem** bis zu 2.500 historische Leistungen und 01-Befunde aus einem SWS-Export vorprüfen und bestätigen. Der Server prüft die Patientenkennung und erkennt bereits übernommene Einträge in weiteren Dateien. Fehlt im Export die Abschlusszählung, gleicht die Praxisleitung den Umfang vor der Bestätigung mit dem Altsystem ab. Das Behandlungsteam sieht zu historischen 01-Befunden das Datum, die Zahn- oder Kieferposition und die Originalsymbole. Die Originalzeilen bleiben in der geschützten Aktenfassung und im internen Aktenexport erhalten. [KZBV-Spezifikation zur Systemwechselschnittstelle](https://www.ina.gematik.de/detailansicht/standard/spezifikation-der-systemwechselschnittstelle-10199)
 
-Die Übernahme legt einen historischen Nachweis an. Abrechnungen, aktuelle Zahnbefunde, Versicherungsnachweise, Behandlungspläne und Anhänge werden in diesem Schritt nicht angelegt.
+Historische Zahnpositionen lassen sich im **2D- und 3D-Zahnschema** des jeweiligen 01-Befunds auswählen. Im aktuellen Zahnschema führt **Archivbefunde für Zahn …** zum früheren Befund dieses Zahns. Kieferpositionen und überzählige Zahnpositionen sind in der Liste der Originalangaben lesbar. Die Übernahme legt einen historischen Nachweis an. Für aktuelle Zahnbefunde und die Abrechnung gelten die jeweiligen Erfassungsabläufe.
 
 Unter **Einstellungen → Datenübernahme** wählt die Praxisleitung den Prüfzeitraum. Die Übersicht summiert die übernommenen Patientenstammdaten, Altunterlagen und Altforderungen. Bei den Altforderungen wird der beim Import belegte Restbetrag berücksichtigt. Die letzten Importereignisse führen zur jeweiligen Akte oder zum Beleg.
 

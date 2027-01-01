@@ -503,14 +503,18 @@ async function patientView(id, tab = 'entries', tooth = '') {
 }
 async function swsHistoryPage(id,patient,selected) {
   const data = await api('/patients/' + encodeURIComponent(id) + '/sws-history');
-  const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryPeriod(batch.from,batch.to)),
+  const toothFilter = selected?.startsWith('tooth-') ? selected.slice(6) : '';
+  const [selectedBatch,selectedLine] = toothFilter ? ['',''] : (selected || '').split('~',2);
+  const rows = (data.batches || []).map(batch => [esc(displayDate(batch.recorded)),esc(batch.count),esc(swsHistoryCounts(batch) || '–'),esc(swsHistoryPeriod(batch.from,batch.to)),
     '<button class="btn" type="button" data-history-batch="' + esc(batch.id) + '">Einträge ansehen</button>']);
-  return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selected || '') + '">' +
+  return '<div data-sws-history data-patient="' + esc(id) + '" data-selected="' + esc(selectedBatch) +
+    '" data-selected-line="' + esc(selectedLine || '') + '" data-tooth-filter="' + esc(toothPositions.includes(toothFilter) ? toothFilter : '') + '">' +
     panel('Historischer Verlauf dieser Akte','<div class="panel-copy"><p>Diese Einträge stammen aus dem Altsystem und gehören zur Akte von ' +
       esc(patient.name) + ' (#' + esc(patient.number) + '). Die Angaben dienen als historischer Beleg in der Akte.</p>' +
       (data.linked ? '' : '<p>Für diese Akte besteht keine Zuordnung zum Altsystem.</p>') + '</div>' +
-      table(['Übernommen am','Einträge','Zeitraum',''],rows,'Noch kein historischer Verlauf übernommen.','Übernommene Verläufe') +
+      table(['Übernommen am','Einträge','Satzarten','Zeitraum',''],rows,'Noch kein historischer Verlauf übernommen.','Übernommene Verläufe') +
       '<div class="panel-copy" data-history-batch-result></div>') +
+    (toothPositions.includes(toothFilter) ? panel('Archivbefunde für Zahn ' + esc(toothFilter),'<div class="panel-copy" data-history-tooth-result aria-live="polite"></div>') : '') +
     (admin() && data.linked && !state.recovery ? panel('Verlauf aus Datei übernehmen',
       '<div class="panel-copy"><p>Wählen Sie die zu dieser Akte gehörende Datei SWS-KART.nnn. Prüfen Sie die Vorschau und den gesamten Zeitraum vor der Übernahme.</p>' +
       '<form data-history-file><label>Systemwechseldatei <input type="file" name="file" required></label> <button class="btn" type="submit">Datei prüfen</button></form>' +
@@ -520,11 +524,29 @@ async function swsHistoryPage(id,patient,selected) {
 function swsHistoryPeriod(from,to) {
   return from || to ? (from ? displayDate(from) : '–') + ' bis ' + (to ? displayDate(to) : '–') : 'Kein Datum';
 }
+function swsHistoryCounts(data) {
+  const parts = [];
+  if (data.servicesCount != null) parts.push(data.servicesCount + ' Leistungssätze');
+  if (data.findingsCount != null) parts.push(data.findingsCount + ' 01-Befunde');
+  return parts.join(' · ');
+}
 function swsHistoryEvents(events) {
   if (!events?.length) return empty('Keine Einträge vorhanden.');
   const value = item => Array.isArray(item) ? item.join(', ') : item;
   const billingModes = {a:'Abgerechnet',e:'Erbracht',k:'Kassenabgerechnet',o:'Ohne Berechnung'};
   return events.map(event => {
+    if (event.recordType === 'L002') {
+      const findings = Array.isArray(event.findings) ? event.findings : [];
+      const stateLabel = code => ({j:'Ja',n:'Nein'}[code] || 'Ohne Angabe');
+      const details = [['Zahnstein',stateLabel(event.calculus)],['Munderkrankung',stateLabel(event.oralDisease)],['Bemerkungen',event.remarks]]
+        .filter(([,v]) => v !== null && v !== undefined && String(v) !== '');
+      const chartFindings = findings.filter(finding => toothPositions.includes(finding.position));
+      return '<details class="qm-review" data-history-entry="' + esc(event.line) + '" data-history-finding><summary>' +
+        esc((event.date ? displayDate(event.date) : 'Ohne Datum') + ' · 01-Befund · Zeile ' + event.line) + '</summary>' +
+        detailList(details) + (chartFindings.length ? '<div data-history-chart-host data-findings="' + esc(JSON.stringify(chartFindings)) + '"></div>' +
+          '<p data-history-chart-detail>Wählen Sie einen markierten Zahn, um dessen Originalcodes zu sehen.</p>' : '') +
+        table(['Position','Originalcode'],findings.map(finding => [esc(finding.position),esc(finding.symbol)]),'Keine Positionsangaben vorhanden.','Alle ursprünglichen Positionsangaben') + '</details>';
+    }
     const details = [['Zahnbezug',value(event.teeth)],['Flächen',value(event.surfaces)],['Leistungscode',event.code],
       ['Anzahl',event.quantity],['Kennzeichnung im Altsystem',billingModes[event.mode] || event.mode],
       ['Behandlerkennung',event.practitioner],['Sitzung',event.session],['Bemerkungen',value(event.remarks)]]
@@ -563,18 +585,40 @@ function setupSwsHistory(screen) {
   }
   function renderPreview() {
     previewResult.innerHTML = '<h3>Vorschau des historischen Verlaufs</h3><p>Die Übernahme umfasst alle ' + esc(preview.total) +
-      ' neuen Einträge dieser Vorschau für die ausgewählte Akte, auch auf anderen Seiten. ' + esc(preview.duplicates ?? 0) + ' Einträge sind bereits übernommen.</p>' +
+      ' neuen Einträge dieser Vorschau für die ausgewählte Akte, einschließlich aller Leistungssätze und 01-Befunde auf anderen Seiten. ' + esc(preview.duplicates ?? 0) + ' Einträge sind bereits übernommen.</p>' +
       (preview.hasClosingCounts ? '' : '<p class="notice">Im Export fehlt die Abschlusszählung. Gleichen Sie vor der Bestätigung den Umfang mit dem Altsystem ab.</p>') +
-      swsHistoryPages(preview,'preview') + swsHistoryEvents(preview.events) +
+      '<p>' + esc(swsHistoryCounts(preview)) + '</p>' + swsHistoryPages(preview,'preview') + swsHistoryEvents(preview.events) +
       (preview.total ? '<form data-history-confirm><label class="check-field"><input type="checkbox" name="confirmed" required> Ich habe die Zuordnung zur angezeigten Patientenakte und den gesamten Umfang geprüft und bestätige die Übernahme.</label>' +
         '<div class="actions"><button class="btn primary" type="submit">Gesamten Verlauf übernehmen</button></div></form>' : '');
   }
-  async function loadBatch(id,page) {
-    const data = await api(path + '/' + encodeURIComponent(id) + '?' + new URLSearchParams({page:String(page)}));
+  async function loadBatch(id,page,line) {
+    const query = new URLSearchParams(line ? {line} : {page:String(page)});
+    const data = await api(path + '/' + encodeURIComponent(id) + '?' + query);
     if (!screen.isConnected) return;
     batch = id;
     batchResult.innerHTML = '<h3>Übernommener Verlauf</h3><p>Übernommen am ' + esc(displayDate(data.recorded)) + '.</p>' +
-      (data.hasClosingCounts ? '' : '<p>Im Export fehlte die Abschlusszählung.</p>') + swsHistoryPages(data,'batch') + swsHistoryEvents(data.events);
+      (data.hasClosingCounts ? '' : '<p>Im Export fehlte die Abschlusszählung.</p>') + '<p>' + esc(swsHistoryCounts(data)) + '</p>' + swsHistoryPages(data,'batch') + swsHistoryEvents(data.events);
+    if (line && /^\d+$/.test(line)) {
+      const selected = batchResult.querySelector('[data-history-entry="' + line + '"]');
+      if (selected) {
+        selected.open = true;
+        selected.querySelector('summary').focus();
+      }
+    }
+  }
+  async function loadTooth(page) {
+    const tooth = screen.dataset.toothFilter;
+    const data = await api('/patients/' + encodeURIComponent(screen.dataset.patient) + '/sws-findings?' + new URLSearchParams({tooth,page:String(page)}));
+    if (!screen.isConnected) return;
+    const target = screen.querySelector('[data-history-tooth-result]');
+    target.innerHTML = '<p>Historische Originalcodes für Zahn ' + esc(tooth) + ' · ' + esc(data.total) + ' Einträge</p>' +
+      table(['Datum','Zeile','Position','Originalcode',''],(data.findings || []).map(item => [
+        esc(displayDate(item.date)),esc(item.line),esc(item.position),esc(item.symbol),
+        link('Befund öffnen','patient/' + screen.dataset.patient + '/sws-history/' + item.id + '~' + item.line,'file'),
+      ]),'Keine Archivbefunde für diesen Zahn vorhanden.') +
+      '<nav aria-label="Archivbefundseiten"><p>Seite ' + esc(data.page) + ' von ' + esc(data.pages) + '</p><div class="actions">' +
+      '<button class="btn" type="button" data-history-tooth-page="' + (data.page - 1) + '"' + (data.page <= 1 ? ' disabled' : '') + '>Vorherige Seite</button>' +
+      '<button class="btn" type="button" data-history-tooth-page="' + (Number(data.page) + 1) + '"' + (data.page >= data.pages ? ' disabled' : '') + '>Nächste Seite</button></div></nav>';
   }
   if (fileForm) {
     fileForm.elements.file.addEventListener('change',() => { preview = null; previewResult.replaceChildren(); showError(''); });
@@ -594,6 +638,8 @@ function setupSwsHistory(screen) {
     });
   }
   screen.addEventListener('click',event => {
+    const toothPage = event.target.closest('[data-history-tooth-page]');
+    if (toothPage) return run(() => loadTooth(Number(toothPage.dataset.historyToothPage)));
     const batchButton = event.target.closest('[data-history-batch]');
     const pageButton = event.target.closest('[data-history-page]');
     if (batchButton) return run(() => loadBatch(batchButton.dataset.historyBatch,1));
@@ -617,8 +663,29 @@ function setupSwsHistory(screen) {
       }
     });
   });
-  if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1));
+  if (screen.dataset.toothFilter) run(() => loadTooth(1));
+  else if (screen.dataset.selected) run(() => loadBatch(screen.dataset.selected,1,screen.dataset.selectedLine));
 }
+root.addEventListener('toggle',event => {
+  const details = event.target;
+  if (!details.matches?.('[data-history-finding]')) return;
+  const host = details.querySelector('[data-history-chart-host]');
+  if (!host) return;
+  if (!details.open) {
+    host.replaceChildren();
+    return;
+  }
+  if (host.firstElementChild) return;
+  const findings = JSON.parse(host.dataset.findings);
+  const marks = new Map(findings.map(({position}) => [position,{status:'Vorhandener Befund',detail:'Historischer 01-Befund'}]));
+  const chart = document.createElement('dental-chart');
+  chart.setAttribute('mixed','');
+  chart.dataset.historyChart = '';
+  chart.dataset.findings = host.dataset.findings;
+  chart.dataset.chartStates = JSON.stringify([...marks]);
+  host.append(chart);
+  details.querySelector('[data-history-chart-detail]').textContent = 'Wählen Sie einen markierten Zahn, um dessen Originalcodes zu sehen.';
+},true);
 function toothSurfaceMap(tooth,surfaces,interactive = false,active='') {
   const place = toothSurfacePositions(tooth);
   const tag = interactive ? 'button' : 'span';
@@ -719,6 +786,7 @@ function renderWorkspaceTooth(chart,workspace,tooth,site) {
   const patient = chart.dataset.workspaceTooth;
   preview.innerHTML = '<div class="actions"><strong tabindex="-1" data-tooth-selection-heading>Zahn ' + esc(tooth) + '</strong>' +
     (row ? link('Befund vom ' + displayDate(row.data.date),'record/' + row.id,'file') : '') +
+    (clinical() ? link('Archivbefunde für Zahn ' + tooth,'patient/' + patient + '/sws-history/tooth-' + tooth,'file') : '') +
     (state.recovery || workspace.historical ? '' : button(selectedLabel ? 'Flächenbefund erfassen' : 'Neuen Befund erfassen',
       'tooth-exam:' + patient + ':' + tooth + ':' + site,'plus') +
       button('Diagnose erfassen','diagnosis-tooth-new:' + patient + ':' + tooth +
@@ -11752,6 +11820,14 @@ document.addEventListener('click',e => {
 root.addEventListener('tooth-pick',event => {
   const observation = event.target.closest('[data-par-observation]');
   const {tooth,site} = event.detail;
+  const historyChart = event.target.closest('[data-history-chart]');
+  if (historyChart) {
+    historyChart.setState(historyChart.states,tooth);
+    const findings = JSON.parse(historyChart.dataset.findings).filter(item => item.position === tooth);
+    historyChart.closest('[data-history-finding]').querySelector('[data-history-chart-detail]').textContent = findings.length ?
+      'Originalcodes für Zahn ' + tooth + ' · ' + findings.map(item => item.symbol).join(', ') : 'Für Zahn ' + tooth + ' ist kein Originalcode angegeben.';
+    return;
+  }
   const trend = event.target.closest('[data-par-trend-chart]');
   if (trend) {
     const detail = trend.parentElement.querySelector('[data-par-trend-tooth]');

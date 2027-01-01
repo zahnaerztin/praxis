@@ -1,5 +1,5 @@
 import {backup,DatabaseSync} from 'node:sqlite';
-import {readSwsHistoryRecord} from './sws-patient-import.mjs';
+import {readSwsHistoryRecord,swsHistoryFingerprintInput} from './sws-patient-import.mjs';
 import {existsSync} from 'node:fs';
 import {chmod,link,lstat,mkdir,mkdtemp,open,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
@@ -112,10 +112,11 @@ function summary(db) {
           event.raw.length <= 1368,invalid);
         const bytes = Buffer.from(event.raw,'base64');
         const projected = readSwsHistoryRecord(bytes,data.format);
-        assert(event.date >= priorDate && Object.entries(projected).every(([key,value]) => JSON.stringify(event[key]) === JSON.stringify(value)) &&
+        assert(event.date >= priorDate && event.recordType === projected.recordType &&
+          Object.entries(projected).every(([key,value]) => JSON.stringify(event[key]) === JSON.stringify(value)) &&
           bytes.toString('base64') === event.raw &&
           createHash('sha256').update(bytes).digest('hex') === event.rawDigest &&
-          createHash('sha256').update(JSON.stringify([event.fields,event.occurrence])).digest('hex') === event.fingerprint &&
+          createHash('sha256').update(JSON.stringify(swsHistoryFingerprintInput(projected,event.occurrence))).digest('hex') === event.fingerprint &&
           fingerprints.delete(event.fingerprint),invalid);
         priorDate = event.date;
       }

@@ -22,7 +22,7 @@ function decode(raw, encoding) {
   check(!/[\u0000-\u001f\u007f-\u009f\ufffd]/u.test(text), 'Die Datei enthält unzulässige Steuerzeichen.');
   return text;
 }
-function split(payload, separator, escape) {
+function split(payload, separator, escape, trim = true) {
   const fields = [''];
   for (let i=0; i<payload.length; i++) {
     const c = payload[i];
@@ -32,7 +32,7 @@ function split(payload, separator, escape) {
     } else if (c === separator) fields.push('');
     else fields[fields.length-1] += c;
   }
-  return fields.map(x => x.trim());
+  return trim ? fields.map(x => x.trim()) : fields;
 }
 function date(value) {
   if (!/^\d{8}$/.test(value)) return '';
@@ -46,20 +46,36 @@ function swsPayload(raw,separator,characterParameter = false) {
   if (payload.startsWith(' ')) return payload.slice(1);
   return payload;
 }
-function swsFields(payload,separator,escape,encoding) {
-  return split(payload,separator,escape).map(value => decode(Uint8Array.from(value,character => character.charCodeAt(0)),encoding));
+function swsFields(payload,separator,escape,encoding,trim = true) {
+  return split(payload,separator,escape,trim).map(value => decode(Uint8Array.from(value,character => character.charCodeAt(0)),encoding));
 }
 export function readSwsHistoryRecord(raw,{encoding,separator,escape}) {
-  check(raw instanceof Uint8Array && raw.length <= 1024 && String.fromCharCode(...raw.subarray(0,4)) === 'L001' &&
+  const recordType = raw instanceof Uint8Array ? String.fromCharCode(...raw.subarray(0,4)) : '';
+  check(raw instanceof Uint8Array && raw.length <= 1024 && ['L001','L002'].includes(recordType) &&
     ['ANSI','ASCII','C850','C437'].includes(encoding) &&
     typeof separator === 'string' && /^[!-~]$/.test(separator) && typeof escape === 'string' && /^[!-~]$/.test(escape) &&
     separator !== escape,'Der historische Leistungssatz ist ungültig.');
+  if (recordType === 'L002') {
+    const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding,false);
+    while (fields.length > 4 && fields.at(-1) === '') fields.pop();
+    const findingDate = date(fields[0] || '');
+    check(fields.length >= 4 && findingDate && ['', 'j', 'n'].includes(fields[1]) && ['', 'j', 'n'].includes(fields[2]),
+      'Ein Befundsatz enthält ein ungültiges Datum oder ungültige Ja/Nein-Angaben.');
+    const findings = fields.slice(4).map(field => {
+      check(/^\d{2}[\s\S]+$/u.test(field), 'Ein Befundsatz enthält eine ungültige Zahnangabe oder ein fehlendes Befundsymbol.');
+      return {position:field.slice(0,2),symbol:field.slice(2)};
+    });
+    return {recordType,date:findingDate,calculus:fields[1],oralDisease:fields[2],remarks:fields[3],findings,fields};
+  }
   const fields = swsFields(swsPayload(raw,separator),separator,escape,encoding);
   while (fields.at(-1) === '') fields.pop();
   const serviceDate = date(fields[0] || '');
   check(serviceDate && fields[5],'Ein Leistungssatz enthält kein gültiges Datum oder keine Leistungsbezeichnung.');
   return {date:serviceDate,session:fields[1] || '',practitioner:fields[2] || '',quantity:fields[3] || '',
     mode:fields[4] || '',code:fields[5],teeth:fields[6] || '',surfaces:fields[7] || '',remarks:fields.slice(16),fields};
+}
+export function swsHistoryFingerprintInput(event,occurrence) {
+  return event.recordType === 'L002' ? ['L002',event.fields,occurrence] : [event.fields,occurrence];
 }
 function patientKeyFormat([kind,min,max,length]) {
   if (kind === 'n' && /^\d+$/.test(min) && /^\d+$/.test(max) && BigInt(min) <= BigInt(max)) {
@@ -85,7 +101,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
   let separator='^', escape='\\', encoding='', stamp=null, current=null, started=false, ended=false, line=0;
   let patientCount=0, declaredPatientCount=null, keyFormat=null;
   let historySelected=false, historyScope=false, matchedSourceId=null;
-  let serviceCount=0, declaredServiceCount=null;
+  let serviceCount=0, declaredServiceCount=null, findingCount=0, declaredFindingCount=null;
   const history=[];
   const seen=new Set(), ids=new Set(), rows=[];
   const unique=new Set(['X000','X001','X002','X003','X004','X005','X006','X015']);
@@ -110,7 +126,7 @@ function createSwsParser(name, billingNumber, historyMatch) {
       historyScope=false;
     }
     if (code[0]!=='S' && code[0]!=='X') current=null;
-    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code==='L000' || code==='L001'))) {
+    if (code[0]!=='S' && !unique.has(code) && !(historyMatch && (code==='L000' || code==='L001' || code==='L002'))) {
       if (code[0]!=='X') current=null;
       return;
     }
@@ -141,6 +157,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       if (historyMatch) {
         check(/^\d{1,15}$/.test(f[6] || ''),'Der Leistungszähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
         declaredServiceCount=Number(f[6]);
+        check(/^\d{1,15}$/.test(f[7] || '') && Number.isSafeInteger(Number(f[7])), 'Der Befundzähler im SWS-Abschlusssatz fehlt oder ist ungültig.');
+        declaredFindingCount=Number(f[7]);
       }
       ended=true; current=null;
     } else if (code==='L000') {
@@ -162,6 +180,13 @@ function createSwsParser(name, billingNumber, historyMatch) {
       serviceCount++;
       if (historySelected) {
         check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Leistungssätze.', 413);
+        history.push({line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')});
+      }
+    } else if (code==='L002') {
+      check(historyScope,'Ein Befundsatz steht außerhalb eines zugeordneten Patientenblocks.');
+      findingCount++;
+      if (historySelected) {
+        check(history.length < 2500, 'Der Behandlungsverlauf enthält mehr als 2.500 Einträge.', 413);
         history.push({line,...readSwsHistoryRecord(raw,{encoding,separator,escape}),raw:Buffer.from(raw).toString('base64')});
       }
     } else if (code==='S000') {
@@ -204,6 +229,8 @@ function createSwsParser(name, billingNumber, historyMatch) {
       'Der Patientenzähler im SWS-Abschlusssatz stimmt nicht mit den Patientensätzen überein.');
     check(declaredServiceCount === null || declaredServiceCount === serviceCount,
       'Der Leistungszähler im SWS-Abschlusssatz stimmt nicht mit den Leistungssätzen überein.');
+    check(declaredFindingCount === null || declaredFindingCount === findingCount,
+      'Der Befundzähler im SWS-Abschlusssatz stimmt nicht mit den Befundsätzen überein.');
     const filename = typeof name === 'string' ? /^SWS-KART\.(\d{1,3})$/i.exec(name) : null;
     check(filename, 'Der Dateiname muss dem SWS-Format SWS-KART.nnn entsprechen.');
     check(Number(filename[1]) === stamp, 'Die Stempelnummer stimmt nicht mit dem Dateinamen überein.');

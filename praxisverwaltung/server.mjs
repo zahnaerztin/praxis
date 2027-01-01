@@ -62,7 +62,7 @@ import { draftLabOrder,applyLabOrderAction } from './lab-order.mjs';
 import { digitalLabOrderNumber,labInvoiceLimit,readLabInvoice } from './lab-invoice.mjs';
 import { practiceTemplates } from './practice-templates.mjs';
 import { parsePatientImport,patientImportHeader } from './patient-import.mjs';
-import { parseSwsPatientStream,swsSourceLimit } from './sws-patient-import.mjs';
+import { parseSwsPatientStream,swsHistoryFingerprintInput,swsSourceLimit } from './sws-patient-import.mjs';
 import { demoWebsite,hasFirstVisit,normalizeWebsite,renderPracticeWebsite,websiteDays } from './practice-website.mjs';
 import { maxStlBytes } from './public/stl-geometry.js';
 import { validateScan } from './scan-validation.mjs';
@@ -2645,11 +2645,12 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   const swsHistoryPageSize = 50;
   const swsHistoryPage = (events,page) => {
     const total = events.length;
+    const findingsCount = events.filter(event => event.recordType === 'L002').length;
     const pages = Math.max(1,Math.ceil(total / swsHistoryPageSize));
     check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
     const offset = (page - 1) * swsHistoryPageSize;
     return {events:events.slice(offset,offset + swsHistoryPageSize).map(({fields,raw,fingerprint,rawDigest,occurrence,...event}) => event),
-      page,pages,total,from:events[0]?.date || '',to:events.at(-1)?.date || ''};
+      page,pages,total,findingsCount,servicesCount:total-findingsCount,from:events[0]?.date || '',to:events.at(-1)?.date || ''};
   };
   function checkSwsHistory(draft,page) {
     const known = new Set(all('SELECT fingerprint FROM sws_history_items WHERE patient=?',draft.patient).map(row => row.fingerprint));
@@ -2664,9 +2665,11 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history$/, clinicalRoles, ({account,match}) => {
     const patient = readPatient(match[1]);
     audit(account.id,'sws.history.list',patient.id);
-    const batches = all(`SELECT id,timestamp AS recorded,json_extract(data,'$.count') AS count,
-      json_extract(data,'$.from') AS "from",json_extract(data,'$.to') AS "to"
-      FROM current_records WHERE patient=? AND kind='swshistory' ORDER BY timestamp DESC,id`,patient.id);
+    const batches = all(`SELECT c.id,c.timestamp AS recorded,json_extract(c.data,'$.count') AS count,
+      json_extract(c.data,'$.from') AS "from",json_extract(c.data,'$.to') AS "to",
+      (SELECT count(*) FROM json_each(c.data,'$.events') e WHERE json_extract(e.value,'$.recordType')='L002') AS findingsCount
+      FROM current_records c WHERE c.patient=? AND c.kind='swshistory' ORDER BY c.timestamp DESC,c.id`,patient.id)
+      .map(batch => ({...batch,servicesCount:batch.count-batch.findingsCount}));
     return {linked:Boolean(swsHistoryLink(patient.id)),batches};
   });
   route('POST', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/preview$/, ['admin'], async ({req,account,url,token,match}) => {
@@ -2683,14 +2686,15 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
         ['first','last'].every(key => swsIdentityName(identity.input[key]) === swsIdentityName(current.details[key]));
       check(identity && !identity.issue && (fileDigest === source.file_digest || matches),
         'Identität und Quellkennung dieser Akte konnten im Export nicht bestätigt werden.',409);
-      if (current.details.birth) check(history.every(event => event.date >= current.details.birth && event.date <= localDay()),
-        'Mindestens ein Leistungsdatum liegt außerhalb der plausiblen Zeitspanne dieser Akte.');
+      check(history.every(event => (!current.details.birth || event.date >= current.details.birth) && event.date <= localDay()),
+        'Mindestens ein Leistungs- oder Befunddatum liegt außerhalb der plausiblen Zeitspanne dieser Akte.');
       const occurrences = new Map();
       const events = history.map(event => {
-        const canonical = JSON.stringify(event.fields);
+        const canonical = JSON.stringify(swsHistoryFingerprintInput(event,0));
         const occurrence = (occurrences.get(canonical) || 0) + 1;
         occurrences.set(canonical,occurrence);
-        return {...event,occurrence,fingerprint:sha(JSON.stringify([event.fields,occurrence])),rawDigest:sha(Buffer.from(event.raw,'base64'))};
+        return {...event,occurrence,fingerprint:sha(JSON.stringify(swsHistoryFingerprintInput(event,occurrence))),
+          rawDigest:sha(Buffer.from(event.raw,'base64'))};
       }).sort((a,b) => a.date.localeCompare(b.date) || a.line - b.line);
       return {purpose:'history',patient:patient.id,events,fileDigest,stamp,format,hasClosingCounts,patientVersion:current.version};
     });
@@ -2718,8 +2722,8 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       check(typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) &&
         timingSafeEqual(Buffer.from(token,'hex'),Buffer.from(current.preview.token,'hex')),
         'Die Vorschau ist nicht mehr aktuell. Prüfen Sie die Datei erneut.',409);
-      check(current.events.length,'In diesem Export liegen keine weiteren Leistungssätze für diese Akte vor.',409);
-      const row = saveRecord('swshistory',draft.patient,{title:'Leistungen aus Altsystem',
+      check(current.events.length,'In diesem Export liegen keine weiteren historischen Einträge für diese Akte vor.',409);
+      const row = saveRecord('swshistory',draft.patient,{title:'Verlauf aus Altsystem',
         date:current.preview.to,from:current.preview.from,to:current.preview.to,count:current.events.length,
         fileDigest:draft.fileDigest,stamp:draft.stamp,format:draft.format,hasClosingCounts:draft.hasClosingCounts,
         events:current.events},account.id);
@@ -2733,9 +2737,34 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
   route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-history\/([0-9a-f-]+)$/, clinicalRoles, ({account,match,url}) => {
     const row = recordAccess(account,match[2]);
     check(row.patient === match[1] && row.kind === 'swshistory','Historischer Verlauf nicht gefunden.',404);
-    const page = swsHistoryPage(row.data.events,Number(url.searchParams.get('page') ?? 1));
+    const requestedLine = url.searchParams.get('line');
+    let pageNumber = Number(url.searchParams.get('page') ?? 1);
+    if (requestedLine !== null) {
+      check(/^\d+$/.test(requestedLine),'Die Zeilennummer ist ungültig.');
+      const index = row.data.events.findIndex(event => event.line === Number(requestedLine));
+      check(index >= 0,'Die Zeile gehört nicht zu diesem Verlauf.',404);
+      pageNumber = Math.floor(index / swsHistoryPageSize) + 1;
+    }
+    const page = swsHistoryPage(row.data.events,pageNumber);
     audit(account.id,'sws.history.read',row.id);
     return {id:row.id,recorded:row.timestamp,hasClosingCounts:row.data.hasClosingCounts,...page};
+  });
+  route('GET', /^\/api\/patients\/([0-9a-f-]+)\/sws-findings$/, clinicalRoles, ({account,match,url}) => {
+    const patient = readPatient(match[1]);
+    const tooth = one(url.searchParams.get('tooth'),toothPositions,'Zahnposition');
+    const page = Number(url.searchParams.get('page') ?? 1);
+    const from = ` FROM current_records c, json_each(c.data,'$.events') e, json_each(e.value,'$.findings') f
+      WHERE c.patient=? AND c.kind='swshistory' AND json_extract(e.value,'$.recordType')='L002'
+      AND json_extract(f.value,'$.position')=?`;
+    const {total} = get('SELECT count(*) AS total' + from,patient.id,tooth);
+    const pageSize = 30;
+    const pages = Math.max(1,Math.ceil(total/pageSize));
+    check(Number.isSafeInteger(page) && page >= 1 && page <= pages,'Wählen Sie eine vorhandene Seite.');
+    const findings = all(`SELECT c.id,json_extract(e.value,'$.date') AS date,json_extract(e.value,'$.line') AS line,
+      json_extract(f.value,'$.position') AS position,json_extract(f.value,'$.symbol') AS symbol` + from +
+      ' ORDER BY date DESC,c.timestamp DESC,c.id,line,f.key LIMIT ? OFFSET ?',patient.id,tooth,pageSize,(page-1)*pageSize);
+    audit(account.id,'sws.finding.read',patient.id + ':' + tooth);
+    return {findings,total,page,pages};
   });
   route('POST', /^\/api\/patients$/, staffRoles, async ({ req,account }) => {
     const details = patientFields(await requestBody(req));

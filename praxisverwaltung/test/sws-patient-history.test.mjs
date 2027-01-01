@@ -13,12 +13,14 @@ import {createApp} from '../server.mjs';
 const header = ['X000 ANSI','X003 Testprogramm^01012024^1200^2.0','X004 1',
   'X005 987654321^Testpraxis','X015 n^1^1000'];
 const bytes = lines => Buffer.from([...header,...lines,
-  'X006 0^0^0^0^1^0^' + lines.filter(line => line.startsWith('L001 ')).length + '^0^0^0^0^0^0^0',''].join('\n'),'latin1');
+  'X006 0^0^0^0^1^0^' + lines.filter(line => line.startsWith('L001 ')).length + '^' + lines.filter(line => line.startsWith('L002 ')).length + '^0^0^0^0^0^0',''].join('\n'),'latin1');
 const patientFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980']);
 const service = i => `L001 02012020^${i}^ZA^1^e^KN01^16^mo^^^^^^^^^Fiktive Notiz ${i}`;
+const finding = 'L002 02012020^j^n^Fiktiver Befund^16c^54m^01G^19q';
 const historyFile = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',
   // Die Nachbarschaft zum Stammsatz darf nicht als Zuordnung dienen.
-  'L000 2',service('FREMD'),'L000 0001',...Array.from({length:151},(_,i) => service(i+1))]);
+  'L000 2',service('FREMD'),'L002 02012020^n^n^Fremder Befund^16x',
+  'L000 0001',...Array.from({length:151},(_,i) => service(i+1)),finding]);
 
 test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen und gesichert',async t => {
   const directory = await mkdtemp(join(tmpdir(),'praxis-sws-history-'));
@@ -71,6 +73,7 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1','L001 32012020^^^^^01']),admin,400);
   await preview(bytes(['S000 1','S001 Mustermann^Adele','S002 02051980',service(1)]),admin,400);
   await preview(Buffer.from(historyFile.toString('latin1').replace('Mustermann^Adele','Andere^Person'),'latin1'),admin,409);
+  await preview(Buffer.from(historyFile.toString('latin1').replace(/(X006 (?:[^\n^]*\^){7})2\^/,(_,prefix) => prefix + '1^'),'latin1'),admin,400);
   await request(base + '/preview?name=invalid',{cookie:admin,body:historyFile,binary:true,status:400});
 
   const db = new DatabaseSync(database,{readOnly:true});
@@ -79,7 +82,9 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const checked = (await preview()).result;
   assert.ok(checked.id && checked.token);
   assert.equal(checked.page,1);
-  assert.equal(checked.total,151);
+  assert.equal(checked.total,152);
+  assert.equal(checked.servicesCount,151);
+  assert.equal(checked.findingsCount,1);
   assert.equal(checked.hasClosingCounts,true);
   assert.ok(checked.pages > 1);
   assert.equal(checked.from,'2020-01-02');
@@ -92,6 +97,14 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const last = (await request(draftPath + '?page=' + checked.pages,{cookie:admin})).result;
   assert.equal(last.page,checked.pages);
   assert.ok(last.events.length);
+  const findingEvent = last.events.find(event => event.recordType === 'L002');
+  assert.ok(findingEvent);
+  assert.equal(findingEvent.date,'2020-01-02');
+  assert.equal(findingEvent.calculus,'j');
+  assert.equal(findingEvent.oralDisease,'n');
+  assert.equal(findingEvent.remarks,'Fiktiver Befund');
+  assert.deepEqual(findingEvent.findings,[{position:'16',symbol:'c'},{position:'54',symbol:'m'},
+    {position:'01',symbol:'G'},{position:'19',symbol:'q'}]);
   await request(draftPath + '?page=0',{cookie:admin,status:400});
   await request(draftPath + '?page=1',{cookie:otherAdmin,status:404});
   await request(`patients/${otherPatient}/sws-history/previews/${checked.id}?page=1`,{cookie:admin,status:404});
@@ -101,20 +114,43 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   await request(base,{cookie:admin,body:{...body,token:'invalid'},status:409});
   const result = (await request(base,{cookie:admin,body})).result;
   assert.ok(result.id);
-  assert.equal(result.created,151);
+  assert.equal(result.created,152);
   await request(base,{cookie:admin,body,status:409});
   const index = (await request(base,{cookie:clinical})).result;
   assert.equal(index.batches.length,1);
   assert.equal(index.batches[0].id,result.id);
-  assert.equal(index.batches[0].count,151);
+  assert.equal(index.batches[0].count,152);
+  assert.equal(index.batches[0].servicesCount,151);
+  assert.equal(index.batches[0].findingsCount,1);
   const batch = (await request(`${base}/${result.id}?page=1`,{cookie:clinical})).result;
-  assert.equal(batch.total,151);
+  assert.equal(batch.total,152);
   assert.deepEqual(batch.events,checked.events);
   assert.equal(batch.from,checked.from);
   assert.equal(batch.to,checked.to);
   assert.ok(batch.recorded);
   await request(`patients/${otherPatient}/sws-history/${result.id}?page=1`,{cookie:admin,status:404});
   for (const cookie of [office,portal]) await request(`${base}/${result.id}?page=1`,{cookie,status:403});
+  const toothPath = `patients/${patient}/sws-findings?tooth=16&page=1`;
+  const tooth = (await request(toothPath,{cookie:clinical})).result;
+  assert.equal(tooth.total,1);
+  assert.equal(tooth.page,1);
+  assert.equal(tooth.pages,1);
+  assert.deepEqual(tooth.findings.map(({date,line,position,symbol}) => ({date,line,position,symbol})),
+    [{date:'2020-01-02',line:findingEvent.line,position:'16',symbol:'c'}]);
+  assert.equal(tooth.findings[0].id,result.id);
+  const exactFinding = (await request(`${base}/${result.id}?line=${tooth.findings[0].line}`,{cookie:clinical})).result;
+  assert.equal(exactFinding.page,last.page);
+  assert.ok(exactFinding.events.some(event => event.recordType === 'L002' && event.line === findingEvent.line));
+  await request(`${base}/${result.id}?line=99999`,{cookie:clinical,status:404});
+  assert.equal((await request(toothPath,{cookie:admin})).result.total,1);
+  for (const [position,symbol] of [['54','m']]) {
+    const found = (await request(`patients/${patient}/sws-findings?tooth=${position}&page=1`,{cookie:clinical})).result;
+    assert.equal(found.total,1);
+    assert.equal(found.findings[0].symbol,symbol);
+    assert.equal(found.findings[0].position,position);
+  }
+  for (const cookie of [office,portal]) await request(toothPath,{cookie,status:403});
+  assert.equal((await request(`patients/${otherPatient}/sws-findings?tooth=16&page=1`,{cookie:clinical})).result.total,0);
   const after = new DatabaseSync(database,{readOnly:true});
   assert.deepEqual(after.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before);
   after.close();
@@ -126,14 +162,30 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
   const archived = data.entries.find(entry => entry.id === result.id);
   const firstOriginal = archived.versions[0].data.events[0];
   assert.equal(Buffer.from(firstOriginal.raw,'base64').toString('latin1'),service(1));
-  assert.equal(archived.versions[0].data.events.length,151);
+  assert.equal(archived.versions[0].data.events.length,152);
+  assert.equal(Buffer.from(archived.versions[0].data.events.find(event => event.recordType === 'L002').raw,'base64').toString('latin1'),finding);
   // Ein anderer Export mit gleichem Inhalt muss als bereits importiert erkannt werden.
-  const nextExport = historyFile.toString('latin1').replace('Testprogramm','Testprogramm2').replace(/^L001 .*$/gm,'$&^^');
+  const nextExport = historyFile.toString('latin1').replace('Testprogramm','Testprogramm2').replace(/^L00[12] .*$/gm,'$&^^');
   const duplicate = (await preview(Buffer.from(nextExport,'latin1'))).result;
-  assert.equal(duplicate.duplicates,151);
+  assert.equal(duplicate.duplicates,152);
   assert.equal(duplicate.total,0);
   const withoutCounts = (await preview(Buffer.from(nextExport.replace(/^X006 .*\n/m,''),'latin1'))).result;
   assert.equal(withoutCounts.hasClosingCounts,false);
+  const manyFindings = bytes(['S000 1','S001 Mustermann^Adele','S002 02051980','L000 1',
+    ...Array.from({length:31},(_,i) => `L002 03012020^n^n^Weiterer Befund ${i}^16z${i}`)]);
+  const manyPreview = (await preview(manyFindings)).result;
+  assert.equal(manyPreview.findingsCount,31);
+  await request(base,{cookie:admin,body:{draft:manyPreview.id,token:manyPreview.token,confirmed:true}});
+  const toothFirst = (await request(toothPath,{cookie:clinical})).result;
+  const toothLast = (await request(`patients/${patient}/sws-findings?tooth=16&page=2`,{cookie:clinical})).result;
+  assert.equal(toothFirst.total,32);
+  assert.equal(toothFirst.pages,2);
+  assert.equal(toothFirst.findings.length,30);
+  assert.equal(toothLast.findings.length,2);
+  assert.equal(new Set([...toothFirst.findings,...toothLast.findings].map(row => row.symbol)).size,32);
+  const afterMany = new DatabaseSync(database,{readOnly:true});
+  try { assert.deepEqual(afterMany.prepare("SELECT * FROM records WHERE patient=? AND kind<>'swshistory' ORDER BY id").all(patient),before); }
+  finally { afterMany.close(); }
   const archive = join(directory,'backup.sqlite');
   await saveBackup(database,archive);
   const backup = new DatabaseSync(archive,{readOnly:true});
@@ -141,6 +193,8 @@ test('Historische SWS-Leistungen werden patientenbezogen geprüft, übernommen u
     const tables = backup.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sws%history%'").all();
     assert.ok(tables.length > 0);
     assert.ok(tables.some(({name}) => backup.prepare(`SELECT count(*) AS n FROM "${name.replaceAll('"','""')}"`).get().n > 0));
+    const saved = JSON.parse(backup.prepare('SELECT data FROM revisions WHERE record=? AND version=1').get(result.id).data);
+    assert.equal(Buffer.from(saved.events.find(event => event.recordType === 'L002').raw,'base64').toString('latin1'),finding);
   } finally { backup.close(); }
   const corrupted = new DatabaseSync(archive);
   try {

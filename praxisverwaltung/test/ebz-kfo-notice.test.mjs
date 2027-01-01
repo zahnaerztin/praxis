@@ -24,18 +24,18 @@ test('KFO completion, abandonment and resumption notices validate against both o
   if (dir) t.after(() => rm(dir,{recursive:true,force:true}));
   const validator=fileURLToPath(new URL('./validate-ebz.ps1',import.meta.url));
   for (const [schema,submissionDate] of [['2.1.0','2026-12-12'],['3.0.0','2027-01-02']]) {
-    for (const kind of ['completion','abandonment','resumption']) {
-      const notice = build({input:{...input,kind,submissionDate,...(kind === 'abandonment' ? {reasons:['2','6'],explanation:'Fiktiver Grund & Hinweis'} : {})}});
+    for (const kind of ['completion','abandonment','resumption','unplanned']) {
+      const notice = build({input:{...input,kind,submissionDate,...(kind === 'abandonment' ? {reasons:['2','6'],explanation:'Fiktiver Grund & Hinweis'} : kind === 'unplanned' ? {reasons:['2','10'],explanation:'Fiktiver Grund & Hinweis'} : {})}});
       assert.equal(notice.schema,schema);
       assert.deepEqual(notice.input,{kind,eventDate:'2026-12-01',issueDate:'2026-12-02',
-        reasons:kind === 'abandonment' ? ['2','6'] : [],explanation:kind === 'abandonment' ? 'Fiktiver Grund & Hinweis' : ''});
+        reasons:kind === 'abandonment' ? ['2','6'] : kind === 'unplanned' ? ['2','10'] : [],explanation:['abandonment','unplanned'].includes(kind) ? 'Fiktiver Grund & Hinweis' : ''});
       const parsed = readEbzKfoNotice(notice.xml);
       assert.equal(parsed.orderNumber,notice.orderNumber);
       assert.equal(parsed.originalOrderNumber,origin.orderNumber);
       assert.equal(parsed.originalIssued,origin.issued);
       assert.equal(parsed.input.kind,kind);
       assert.equal(parsed.input.eventDate,kind === 'completion' ? input.eventDate : undefined);
-      assert.deepEqual(parsed.input.reasons,kind === 'abandonment' ? ['2','6'] : []);
+      assert.deepEqual(parsed.input.reasons,kind === 'abandonment' ? ['2','6'] : kind === 'unplanned' ? ['2','10'] : []);
       assert.match(notice.orderNumber,/^0300000012612KF[A-Za-z0-9]{15}$/);
       assert.notEqual(notice.orderNumber,origin.orderNumber);
       assert.ok(notice.xml.includes(`<mit:Antragsnummer_urspruenglicher_Behandlungsplan>${origin.orderNumber}</mit:Antragsnummer_urspruenglicher_Behandlungsplan>`));
@@ -48,6 +48,10 @@ test('KFO completion, abandonment and resumption notices validate against both o
         assert.match(notice.xml,/<mit:Gruende><mit:Grund>2<\/mit:Grund><mit:Grund>6<\/mit:Grund><\/mit:Gruende>/);
         assert.match(notice.xml,/<mit:Erlaeuterung>Fiktiver Grund &amp; Hinweis<\/mit:Erlaeuterung>/);
         assert.doesNotMatch(notice.xml,/20261201/);
+      } else if (kind === 'unplanned') {
+        assert.match(notice.xml,/<mit:Art_der_Mitteilung>2<\/mit:Art_der_Mitteilung>/);
+        assert.match(notice.xml,/<mit:Unplanmaessiger_Verlauf>/);
+        assert.doesNotMatch(notice.xml,/20261201|Mitteilungsnummer_urspruengliche_Mitteilung/);
       } else {
         assert.match(notice.xml,/<mit:Art_der_Mitteilung>5<\/mit:Art_der_Mitteilung>/);
         assert.doesNotMatch(notice.xml,/<mit:Behandlungsabbruch>|<mit:Datum_Behandlungsabschluss>|20261201/);
@@ -72,6 +76,11 @@ test('KFO notices reject inconsistent dates, missing identity and invalid abando
   assert.throws(() => build({input:{...input,kind:'abandonment',reasons:['6']}}),/Erläuterung/);
   assert.throws(() => build({input:{...input,reasons:['1']}}),/Abbruchgründe/);
   assert.throws(() => build({input:{...input,kind:'resumption',reasons:['1']}}),/Abbruchgründe/);
+  for (const reason of ['8','10']) assert.throws(() => build({input:{...input,kind:'unplanned',reasons:[reason]}}),/Erläuterung/);
+  assert.throws(() => build({input:{...input,kind:'unplanned',reasons:['1','1']}}),/unplanmäßigen Verlauf/);
+  const unplanned = build({input:{...input,kind:'unplanned',reasons:['10'],explanation:'Fiktiv'}}).xml;
+  assert.throws(() => readEbzKfoNotice(unplanned.replace('<mit:Erlaeuterung>Fiktiv</mit:Erlaeuterung>','')),/Erläuterung/);
+  assert.throws(() => readEbzKfoNotice(unplanned.replace('<mit:Art_der_Mitteilung>2','<mit:Art_der_Mitteilung>5')),/widersprechen/);
   const notice = build().xml;
   assert.throws(() => readEbzKfoNotice(notice.replace('<mit:Verarbeitungskennzeichen>10','<mit:Verarbeitungskennzeichen>21')),/Verarbeitungskennzeichen/);
   assert.throws(() => readEbzKfoNotice(notice.replace('<mit:Datum_Behandlungsabschluss>','<mit:Datum_Behandlungsplan>')),/ungültiges XML|unerwartet/i);

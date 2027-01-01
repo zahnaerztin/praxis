@@ -401,7 +401,7 @@ function summary(db) {
     assert(!incomplete,'In der Sicherung fehlt mindestens eine UPT-Verlaufsfassung.');
   }
   if (tables.has('ebz_exports') && db.prepare('PRAGMA table_xinfo(ebz_exports)').all().some(column => column.name === 'message_type')) {
-    const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions'].filter(table => tables.has(table));
+    const kfoNoticeTables = ['ebz_kfo_endings','ebz_kfo_resumptions','ebz_kfo_course_notices'].filter(table => tables.has(table));
     const linkedKfoEnding = kfoNoticeTables.length ? "(e.message_type IS 'MIT' AND substr(e.order_number,14,2) IS 'KF' AND (" +
       kfoNoticeTables.map(table => `EXISTS (SELECT 1 FROM ${table} k WHERE k.notice=e.id)`).join(' OR ') + '))' : '0';
     const invalid = db.prepare(`SELECT e.id FROM ebz_exports e JOIN records r ON r.id=e.plan
@@ -523,6 +523,62 @@ function summary(db) {
         ['Name','Vorname','Geburtsdatum','Krankenversichertennummer','Ersatznummer'].every(key =>
           (original.insured[key] || '') === (previous.insured[key] || '')),
       'Eine KFO-Testmitteilung hat widersprüchliche XML-Kopf-, Datums- oder Stammdaten.');
+    }
+  }
+  if (tables.has('ebz_kfo_course_notices')) {
+    const invalid = db.prepare(`SELECT n.notice FROM ebz_kfo_course_notices n
+      LEFT JOIN ebz_exports e ON e.id=n.notice LEFT JOIN ebz_exports o ON o.id=n.original_export
+      LEFT JOIN ebz_exports b ON b.id=n.basis_export LEFT JOIN ebz_test_replies a ON a.id=n.basis_reply
+      LEFT JOIN records er ON er.id=e.plan LEFT JOIN records orc ON orc.id=o.plan LEFT JOIN records br ON br.id=b.plan
+      LEFT JOIN revisions ov ON ov.record=o.plan AND ov.version=o.plan_version
+      LEFT JOIN revisions bv ON bv.record=b.plan AND bv.version=b.plan_version
+      LEFT JOIN ebz_kfo_course_notices p ON p.notice=n.previous_notice
+      LEFT JOIN ebz_exports pe ON pe.id=p.notice LEFT JOIN ebz_test_dispatches d ON d.id=n.previous_dispatch
+      WHERE e.id IS NULL OR e.message_type IS NOT 'MIT' OR substr(e.order_number,14,2) IS NOT 'KF'
+        OR o.id IS NULL OR o.message_type IS NOT 'KFO' OR b.id IS NULL OR b.message_type IS NOT 'KFO'
+        OR er.kind IS NOT 'kfoplan' OR orc.kind IS NOT 'kfoplan' OR br.kind IS NOT 'kfoplan'
+        OR er.patient IS NOT orc.patient OR er.patient IS NOT br.patient
+        OR e.plan IS NOT b.plan OR e.plan_version IS NOT b.plan_version
+        OR ov.data IS NULL OR bv.data IS NULL OR json_type(ov.data,'$.followup') IS NOT NULL
+        OR json_extract(ov.data,'$.caseId') IS NOT json_extract(bv.data,'$.caseId')
+        OR (b.id IS NOT o.id AND json_extract(bv.data,'$.followup.originalId') IS NOT o.id)
+        OR a.id IS NULL OR a.export IS NOT b.id OR a.kind IS NOT 'ANW'
+        OR json_extract(a.message,'$.code') IS NOT '10' OR json_extract(a.message,'$.outcome') IS NOT 'Genehmigt'
+        OR json_extract(a.message,'$.orderNumber') IS NOT b.order_number
+        OR json_extract(a.message,'$.decided') IS NULL OR n.event_date<json_extract(a.message,'$.decided')
+        OR json_type(n.reasons) IS NOT 'array' OR json_array_length(n.reasons) NOT BETWEEN 1 AND 10
+        OR EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.type<>'text' OR j.value NOT IN ('1','2','3','4','5','6','7','8','9','10'))
+        OR (SELECT count(DISTINCT j.value) FROM json_each(n.reasons) j)<>json_array_length(n.reasons)
+        OR (EXISTS (SELECT 1 FROM json_each(n.reasons) j WHERE j.value IN ('8','10')) AND length(trim(n.explanation))=0)
+        OR length(n.explanation)>600 OR n.event_date>e.simulated_date OR length(n.correction_evidence)>1000
+        OR (n.previous_notice IS NULL AND (n.previous_dispatch IS NOT NULL OR n.correction_evidence<>''))
+        OR (n.previous_notice IS NOT NULL AND (p.notice IS NULL OR d.id IS NULL OR d.export IS NOT p.notice
+          OR p.original_export IS NOT n.original_export OR p.basis_export IS NOT n.basis_export OR p.basis_reply IS NOT n.basis_reply
+          OR p.event_date IS NOT n.event_date OR pe.rowid>=e.rowid OR d.simulated_date<pe.simulated_date
+          OR d.simulated_date>e.simulated_date OR length(trim(n.correction_evidence))=0
+          OR (d.revoked_at IS NOT NULL AND EXISTS (SELECT 1 FROM ebz_test_dispatches child
+            WHERE child.export=n.notice AND child.revoked_at IS NULL)))) LIMIT 1`).get();
+    assert(!invalid,'Eine KFO-Verlaufsmitteilung hat einen widersprüchlichen Plan- oder Berichtigungsbezug.');
+    for (const row of db.prepare(`SELECT n.*,e.xml,e.order_number,e.simulated_date,o.order_number AS original_order_number,
+      o.xml AS original_xml,b.xml AS basis_xml,d.simulated_date AS previous_sent_on FROM ebz_kfo_course_notices n JOIN ebz_exports e ON e.id=n.notice
+      LEFT JOIN ebz_test_dispatches d ON d.id=n.previous_dispatch
+      JOIN ebz_exports o ON o.id=n.original_export JOIN ebz_exports b ON b.id=n.basis_export`).iterate()) {
+      const notice = readEbzKfoNotice(row.xml), header = readEbzTestExportHeader(row.xml);
+      const originalHeader = readEbzTestExportHeader(row.original_xml), basisHeader = readEbzTestExportHeader(row.basis_xml);
+      const original = readEbzKfoParties(row.original_xml), basis = readEbzKfoParties(row.basis_xml);
+      const eventDate = day(row.event_date,'KFO-Verlaufsdatum');
+      const sameFields = (a,b) => JSON.stringify(Object.entries(a).sort(([left],[right]) => left.localeCompare(right))) ===
+        JSON.stringify(Object.entries(b).sort(([left],[right]) => left.localeCompare(right)));
+      assert(notice.input.kind === 'unplanned' && header.date === row.simulated_date && notice.orderNumber === row.order_number &&
+        notice.originalOrderNumber === row.original_order_number && notice.originalIssued === originalHeader.issued &&
+        notice.payerId === original.payerId && notice.payerId === basis.payerId &&
+        sameFields(notice.parties.insured,original.insured) && sameFields(notice.parties.provider,original.provider) &&
+        original.provider.Abrechnungsnummer === basis.provider.Abrechnungsnummer &&
+        ['Name','Vorname','Geburtsdatum','Krankenversichertennummer','Ersatznummer'].every(key => (original.insured[key] || '') === (basis.insured[key] || '')) &&
+        originalHeader.issued <= basisHeader.issued && basisHeader.issued <= eventDate && eventDate <= notice.input.issueDate &&
+        (!row.previous_sent_on || day(row.previous_sent_on,'KFO-Übergabedatum') <= notice.input.issueDate) &&
+        JSON.stringify([...notice.input.reasons].sort()) === JSON.stringify(JSON.parse(row.reasons).sort()) && notice.input.explanation === row.explanation,
+      'Eine KFO-Verlaufsmitteilung hat widersprüchliche XML-, Datums- oder Stammdaten.');
     }
   }
   if (tables.has('ebz_kfo_resumptions')) {

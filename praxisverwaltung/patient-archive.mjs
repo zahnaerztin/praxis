@@ -121,6 +121,7 @@ const additional = {
   cptOrigins:'PAR-Bezugsnachweise der CPT-Testmitteilungen',
   ebzKfoEndings:'KFO-Testmitteilungen zu Abschluss und Abbruch',
   ebzKfoResumptions:'KFO-Testmitteilungen zur Wiederaufnahme',
+  ebzKfoCourseNotices:'KFO-Testmitteilungen zum unplanmäßigen Verlauf',
   pmbBases:'Anspruchsnachweise der PMB-Testanzeigen',
   pmbAmendments:'EBZ-Teständerungen zur angepassten Parodontitisbehandlung',
   uptCourses:'UPT-Verlaufsfassungen und externe Leistungsdaten',
@@ -533,6 +534,23 @@ function overview(archive,files) {
       'Erstantrag · Fassung ' + item.original_version) + '</dd><dt>Genehmigter Bezugsplan</dt><dd>' +
       revisionReference(item.basis_plan,item.basis_version,'Bezugsplan · Fassung ' + item.basis_version) + '</dd></dl></li>').join('') + '</ol>';
   }
+  function kfoCourseFields(items) {
+    const displayDay = value => value ? value.split('-').reverse().join('.') : '';
+    const labels = {'1':'Schlechte Mundhygiene','2':'Mangelnde Kooperation des Kindes bzw. der Eltern',
+      '3':'Behandlungsapparatur nicht den Anweisungen gemäß getragen','4':'Vereinbarte Termine wiederholt nicht eingehalten',
+      '5':'Behandlungsapparatur nicht sorgfältig behandelt und Reparatur notwendig','6':'Längere Unterbrechung wegen Auslandsaufenthalt',
+      '7':'Längere Unterbrechung wegen Wachstum oder Zahnwechsel','8':'Längere Unterbrechung aus sonstigem Grund',
+      '9':'Verlust der Behandlungsapparatur','10':'Sonstiges'};
+    return '<ol>' + items.map(item => '<li>' + valueHtml({
+      'Mitteilungsnummer':item.order_number,'Ereignisdatum':displayDay(item.event_date),
+      'Gründe':(Array.isArray(item.reasons) ? item.reasons : []).map(code => labels[code] || code).join('; '),
+      'Erläuterung':item.explanation,'Vorherige Mitteilung':item.previous_order_number,
+      'Nachweis der Kassenabsprache':item.correction_evidence,'Ursprüngliche Antragsnummer':item.original_order_number,
+      'Antragsnummer des Bezugsplans':item.basis_order_number,
+    }) + '<dl><dt>Ursprünglicher KFO-Plan</dt><dd>' + revisionReference(item.original_plan,item.original_version,
+      'Erstantrag · Fassung ' + item.original_version) + '</dd><dt>Genehmigter Bezugsplan</dt><dd>' +
+      revisionReference(item.basis_plan,item.basis_version,'Bezugsplan · Fassung ' + item.basis_version) + '</dd></dl></li>').join('') + '</ol>';
+  }
   const fieldRenderers = new Map([
     ['diagnosis',diagnosisFields],['laborder',labFields],['patientinfo',patientInformationFields],['followup',followupFields],
     ['parstatus',periodontalFields],['scan',scanFields],['instrumentuse',instrumentUseFields],
@@ -589,6 +607,7 @@ function overview(archive,files) {
         key === 'instrumentBatchEvidence' ? instrumentBatchEvidenceFields(archive[key]) :
         key === 'ebzKfoEndings' ? kfoEndingFields(archive[key]) :
         key === 'ebzKfoResumptions' ? kfoResumptionFields(archive[key]) :
+        key === 'ebzKfoCourseNotices' ? kfoCourseFields(archive[key]) :
         valueHtml(archive[key])) + '</details>').join('');
   return archivePageStart +
     '<title>Patientenakte</title><style>body{margin:2rem auto;max-width:65rem;padding:0 1.25rem;font:1rem/1.5 system-ui;color:#14282d}' +

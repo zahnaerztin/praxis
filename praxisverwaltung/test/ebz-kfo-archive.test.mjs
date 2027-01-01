@@ -111,3 +111,22 @@ test('KFO resumption archive preserves the abandonment handoff and original plan
   assert.match(text,/<a href="#eintrag-basis-fassung-2">Bezugsplan · Fassung 2<\/a>/);
   assert.deepEqual(JSON.parse(json.bytes),archive);
 });
+
+test('KFO unplanned course archive explains the corrected notice and exact plans',() => {
+  const timestamp='2031-02-01T10:00:00Z';
+  const data={title:'Fiktiver Plan',date:'2027-01-01',plannedStart:'2027-01-02',clinical:{}};
+  const archive={patient:{number:1,details:{}},exported:timestamp,entries:[
+    {id:'original',kind:'kfoplan',versions:[{version:1,timestamp,author:'Praxis',data}]},
+    {id:'basis',kind:'kfoplan',versions:[{version:2,timestamp,author:'Praxis',data}]},
+  ],ebzKfoCourseNotices:[{event_date:'2031-01-04',order_number:'neu',previous_order_number:'alt',
+    reasons:['1','10'],explanation:'Fiktiv <Text>',correction_evidence:'Absprache <fiktiv>',
+    original_order_number:'erstnummer',basis_order_number:'folgenummer',original_plan:'original',original_version:1,basis_plan:'basis',basis_version:2}]};
+  const [html,json]=archiveDocuments(archive,[]), text=html.bytes.toString();
+  assert.match(text,/KFO-Testmitteilungen zum unplanmäßigen Verlauf/);
+  assert.match(text,/Schlechte Mundhygiene; Sonstiges/);
+  assert.match(text,/Absprache &lt;fiktiv&gt;/);
+  assert.match(text,/Fiktiv &lt;Text&gt;/);
+  assert.match(text,/<a href="#eintrag-original-fassung-1">Erstantrag · Fassung 1<\/a>/);
+  assert.match(text,/<a href="#eintrag-basis-fassung-2">Bezugsplan · Fassung 2<\/a>/);
+  assert.deepEqual(JSON.parse(json.bytes),archive);
+});

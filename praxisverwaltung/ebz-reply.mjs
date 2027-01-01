@@ -468,9 +468,13 @@ export function readEbzKfoNotice(xml) {
     scalar('Verarbeitungskennzeichen',value => one(value,['10'],'Verarbeitungskennzeichen')),
     scalar('Mitteilungsnummer',number),scalar('Antragsnummer_urspruenglicher_Behandlungsplan',number),
     scalar('Ausstellungsdatum',value => date(value,'Ausstellungsdatum')),
-    scalar('Art_der_Mitteilung',value => one(value,['1','3','5'],'Art der KFO-Mitteilung')),
+    scalar('Art_der_Mitteilung',value => one(value,['1','2','3','5'],'Art der KFO-Mitteilung')),
     scalar('Datum_Behandlungsplan',value => date(value,'Datum des ursprünglichen Behandlungsplans')),
     scalar('Datum_Behandlungsabschluss',value => date(value,'Datum des Behandlungsabschlusses'),0),
+    ['Unplanmaessiger_Verlauf',0,1,item => fields(item,namespace,[
+      ['Gruende',1,1,group => fields(group,namespace,[['Grund',1,10,reason => one(elementText(reason),['1','2','3','4','5','6','7','8','9','10'],'Grund des unplanmäßigen Verlaufs')]])],
+      scalar('Erlaeuterung',value => text(value,600,'Erläuterung'),0),
+    ])],
     ['Behandlungsabbruch',0,1,item => fields(item,namespace,[
       ['Gruende',1,1,group => fields(group,namespace,[['Grund',1,6,reason => one(elementText(reason),['1','2','3','4','5','6'],'Abbruchgrund')]])],
       scalar('Erlaeuterung',value => text(value,600,'Erläuterung'),0),
@@ -478,13 +482,16 @@ export function readEbzKfoNotice(xml) {
   ]);
   const completion = data.Art_der_Mitteilung === '1';
   const abandonment = data.Art_der_Mitteilung === '3';
-  check(completion ? Boolean(data.Datum_Behandlungsabschluss) && !data.Behandlungsabbruch : abandonment ?
-    Boolean(data.Behandlungsabbruch) && !data.Datum_Behandlungsabschluss :
-    !data.Behandlungsabbruch && !data.Datum_Behandlungsabschluss,'Mitteilungsart und KFO-Abschlussangaben widersprechen sich.');
-  const reasons = data.Behandlungsabbruch?.Gruende.Grund || [];
-  const explanation = data.Behandlungsabbruch?.Erlaeuterung || '';
-  check(new Set(reasons).size === reasons.length && (!reasons.includes('6') || explanation),
-    'Die KFO-Abbruchgründe sind doppelt oder die Erläuterung fehlt.');
+  const unplanned = data.Art_der_Mitteilung === '2';
+  check(Number(Boolean(data.Datum_Behandlungsabschluss)) + Number(Boolean(data.Behandlungsabbruch)) +
+    Number(Boolean(data.Unplanmaessiger_Verlauf)) === (completion || abandonment || unplanned ? 1 : 0) &&
+    (!completion || data.Datum_Behandlungsabschluss) && (!abandonment || data.Behandlungsabbruch) &&
+    (!unplanned || data.Unplanmaessiger_Verlauf),'Mitteilungsart und KFO-Angaben widersprechen sich.');
+  const details = unplanned ? data.Unplanmaessiger_Verlauf : data.Behandlungsabbruch;
+  const reasons = details?.Gruende.Grund || [];
+  const explanation = details?.Erlaeuterung || '';
+  check(new Set(reasons).size === reasons.length && (!(unplanned ? reasons.some(code => ['8','10'].includes(code)) : reasons.includes('6')) || explanation),
+    'Die KFO-Gründe sind doppelt oder die Erläuterung fehlt.');
   const parties = readEbzApplicationParties(root,header);
   check(data.Mitteilungsnummer.startsWith(parties.provider.Abrechnungsnummer) &&
     data.Antragsnummer_urspruenglicher_Behandlungsplan.startsWith(parties.provider.Abrechnungsnummer) &&
@@ -497,7 +504,7 @@ export function readEbzKfoNotice(xml) {
   'Die Daten der KFO-Testmitteilung sind widersprüchlich.');
   return {orderNumber:data.Mitteilungsnummer,originalOrderNumber:data.Antragsnummer_urspruenglicher_Behandlungsplan,
     originalIssued:data.Datum_Behandlungsplan,payerId:header.payerId,parties,
-    input:{kind:completion ? 'completion' : abandonment ? 'abandonment' : 'resumption',issueDate:data.Ausstellungsdatum,
+    input:{kind:completion ? 'completion' : abandonment ? 'abandonment' : unplanned ? 'unplanned' : 'resumption',issueDate:data.Ausstellungsdatum,
       ...(completion ? {eventDate:data.Datum_Behandlungsabschluss} : {}),reasons,explanation}};
 }
 

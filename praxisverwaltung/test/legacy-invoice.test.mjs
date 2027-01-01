@@ -89,6 +89,8 @@ test('opening receivables preserve original evidence and subsequent financial ac
   await portal(path + '/pdf',undefined,404);
   await office(path + '/action',{action:'Bereitstellen',version:detail.row.version},409);
   await office(path + '/action',{action:'Stornieren',version:detail.row.version,reason:'Fiktiver Grund'},409);
+  await office(path + '/deliveries',{target:'invoice',channel:'Per Post versandt',date:today,
+    reference:'Fiktiver Versand',id:randomUUID(),version:detail.row.version},409);
   await office(path + '/payment-notices',{title:'Zahlungserinnerung',deadline:'2099-12-31',due:'2020-02-01',
     proofType:'external',accessDate:'2020-01-04',reference:'Fiktiver Nachweis',issueKey:randomUUID(),
     confirmed:true,version:detail.row.version,expectedOpen:4000},409);

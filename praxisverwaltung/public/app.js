@@ -11582,7 +11582,7 @@ function minimumFeeDuration(type,code) {
 const inputGoaeCode = value => value.trim().replace(/\s+/gu,'').replace(/^0+(?=\d)/u,'')
   .replace(/^[a-z]/u,letter => letter.toUpperCase()).replace(/(?<=\d)[A-Z]$/u,letter => letter.toLowerCase());
 function updateInvoiceItem(item) {
-  const {type,code,fee,factor,description,minutes,goaeBasis,goaeContext,goaeConfirmed,agreement} =
+  const {type,code,fee,factor,description,minutes,goaeBasis,goaeContext,goaeConfirmed,agreement,completion,partialBasis} =
     Object.fromEntries(Array.from(item.querySelectorAll('[name]'),control => [control.name,control]));
   const goae = ['GOÄ','GOÄ analog'].includes(type.value);
   const goz = ['GOZ','GOZ analog'].includes(type.value);

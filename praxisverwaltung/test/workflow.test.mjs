@@ -186,6 +186,9 @@ test('patient archive includes pending intake and periodontal dates respect birt
   const pendingFiles = unzipSync(new Uint8Array(await pendingResponse.arrayBuffer()));
   assert.deepEqual(Buffer.from(pendingFiles[path]),pdf.stdout);
   assert.deepEqual(Buffer.from(pendingFiles[secondPath]),pdf.stdout);
+  const pendingIndex = JSON.parse(Buffer.from(pendingFiles['Dateiverzeichnis.json']).toString());
+  assert.equal(pendingIndex.files.find(file => file.path === path).version,incoming.version);
+  assert.ok(Buffer.from(pendingFiles['Akte.html']).toString().includes('href="#eintrag-' + incoming.id + '-fassung-' + incoming.version + '"'));
   assert.equal(pendingFiles['PDF/' + accepted.data.attachment + '.pdf'],undefined);
   const files = await archive();
   assert.equal(files[path],undefined);
@@ -1751,6 +1754,14 @@ test('STL scans keep the original bytes, clinical scope, metadata history and ba
   assert.deepEqual(Buffer.from(archive['Scans/' + first.row.id + '.stl']),ascii);
   assert.deepEqual(Buffer.from(archive['Scans/' + second.row.id + '.stl']),binary);
   assert.deepEqual(Buffer.from(archive['PDF/' + attachment.id + '.pdf']),multiChunkPdf);
+  for (const [path,record,version] of [
+    ['Scans/' + first.row.id + '.stl',first.row.id,first.row.version],
+    ['PDF/' + attachment.id + '.pdf',attachment.id,attachment.version],
+  ]) {
+    assert.equal(index.files.find(file => file.path === path).version,version);
+    assert.equal(caseData.archiveFiles.find(file => file.path === path).version,version);
+    assert.ok(mainPage.includes('href="#eintrag-' + record + '-fassung-' + version + '"'));
+  }
   assert.equal(index.files.length,Object.keys(archive).length-1);
   for (const file of index.files) {
     assert.equal(file.size,archive[file.path].length);
@@ -3217,6 +3228,13 @@ test('DICOM stores immutable scoped originals and renders supported native grays
   assert.equal(revisions.at(-1).data.identityReview,undefined);
   const archive = unzipSync((await req('patients/' + first.id + '/archive',{cookie:admin})).data);
   assert.deepEqual(Buffer.from(archive['Roentgen/' + saved.id + '.dcm']),original);
+  const imagePath = 'Roentgen/' + saved.id + '.dcm';
+  const imageIndex = JSON.parse(Buffer.from(archive['Dateiverzeichnis.json']).toString());
+  const imageCase = JSON.parse(Buffer.from(archive['Akte.json']).toString());
+  assert.equal(imageIndex.files.find(file => file.path === imagePath).version,saved.version);
+  assert.equal(imageCase.archiveFiles.find(file => file.path === imagePath).version,saved.version);
+  assert.equal(imageCase.entries.find(entry => entry.id === saved.id).versions.length,revisions.length);
+  assert.ok(Buffer.from(archive['Akte.html']).toString().includes('href="#eintrag-' + saved.id + '-fassung-' + saved.version + '"'));
   assert.equal((await saveBackup(database,join(directory,'snapshot.sqlite'))).dicoms,2);
 });
 

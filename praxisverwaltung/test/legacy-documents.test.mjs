@@ -102,6 +102,17 @@ test('historical PDF imports preserve originals, provenance and patient scope',a
   assert.equal((await team('records/' + otherCase.created[0].id)).patient,stranger.id);
   const exported = await team('patients/' + own.id + '/export');
   assert.ok(saved.created.every(entry => exported.entries.some(row => row.id === entry.id)));
+  const archive = unzipSync(await team('patients/' + own.id + '/archive'));
+  const index = JSON.parse(Buffer.from(archive['Dateiverzeichnis.json']).toString());
+  const archivedCase = JSON.parse(Buffer.from(archive['Akte.json']).toString());
+  const page = Buffer.from(archive['Akte.html']).toString();
+  for (const [position,entry] of saved.created.entries()) {
+    const path = 'PDF/' + entry.id + '.pdf';
+    assert.deepEqual(Buffer.from(archive[path]),originals[position]);
+    assert.equal(index.files.find(file => file.path === path).version,1);
+    assert.equal(archivedCase.archiveFiles.find(file => file.path === path).version,1);
+    assert.ok(page.includes('href="#eintrag-' + entry.id + '-fassung-1"'));
+  }
   await saveBackup(database,join(directory,'backup.sqlite'));
   const backup = new DatabaseSync(join(directory,'backup.sqlite'),{readOnly:true});
   try {

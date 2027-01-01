@@ -1743,7 +1743,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const details = entry.versions[0]?.data;
       if (entry.kind === 'attachment') {
         const signed = signedForms.get(entry.id);
-        const original = file('PDF/' + entry.id + '.pdf',details?.filename || 'PDF-Unterlage',entry.id,
+        const original = versioned(entry.versions[0].version,'PDF/' + entry.id + '.pdf',details?.filename || 'PDF-Unterlage',entry.id,
           'attachments','content','record=?',[entry.id],false,details?.size);
         if (details?.legacyImport) original.digest = details.legacyImport.digest;
         files.push(signed ? {...original,digest:original.digest || signed.digest,references:[{record:entry.id,version:entry.versions[0].version},
@@ -1752,7 +1752,7 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       }
       const current = entry.versions.at(-1)?.data;
       if (entry.kind === 'incomingdocument' && pendingDocumentStates.includes(current?.status)) {
-        const {read,...pending} = file('PDF/Eingang-' + entry.id + '.pdf',details?.filename || 'Eingereichte PDF-Unterlage',entry.id,
+        const {read,...pending} = versioned(entry.versions[0].version,'PDF/Eingang-' + entry.id + '.pdf',details?.filename || 'Eingereichte PDF-Unterlage',entry.id,
           'attachments','content','record=?',[entry.id],false,details?.size);
         // Intake may move or remove these bounded PDFs after the archive snapshot is prepared.
         const bytes = read(0,pending.size);
@@ -1765,9 +1765,9 @@ export function createApp({ database = ':memory:', origin = 'http://localhost:30
       const issuedLetter = entry.kind === 'letter' && entry.versions.find(version => version.data.released);
       if (issuedLetter) files.push(versioned(issuedLetter.version,'Praxisbriefe/' + issuedLetter.data.number + '.pdf',issuedLetter.data.title,entry.id,
         'correspondence_documents','pdf','record=?',[entry.id],true));
-      if (entry.kind === 'scan') files.push(file('Scans/' + entry.id + '.stl',details?.filename || 'STL-Original',entry.id,
+      if (entry.kind === 'scan') files.push(versioned(entry.versions[0].version,'Scans/' + entry.id + '.stl',details?.filename || 'STL-Original',entry.id,
         'scan_assets','content','record=? AND patient=?',[entry.id,data.patient.id],true,details?.size));
-      if (entry.kind === 'radiograph') files.push(file('Roentgen/' + entry.id + '.dcm',details?.filename || 'DICOM-Original',entry.id,
+      if (entry.kind === 'radiograph') files.push(versioned(entry.versions[0].version,'Roentgen/' + entry.id + '.dcm',details?.filename || 'DICOM-Original',entry.id,
         'dicom_assets','content','record=? AND patient=?',[entry.id,data.patient.id],true,details?.size));
     }
     for (const entry of data.invoiceDocuments) {
